@@ -116,7 +116,7 @@ Counts and expressions: `docs/dependency-audit.md`. In short: almost everything 
 | SQLite (bundled by `libsqlite3-sys 0.40.0`, SQLite 3.54.1) | wrapper `MIT`; the SQLite source states "The author disclaims copyright to this source code" with a blessing (read in `sqlite3/sqlite3.c`) | public-domain dedication |
 | `ring 0.17.14` (rustls) | `Apache-2.0 AND ISC`; its tree also has `LICENSE-BoringSSL`, `LICENSE-other-bits` | include in notices |
 | `webpki-roots` | `CDLA-Permissive-2.0` | Mozilla root certificate data |
-| `age 0.12.1` | `MIT OR Apache-2.0` | passphrase-encrypted identity export only |
+| `age 0.11.5` | `MIT OR Apache-2.0` | passphrase-encrypted identity export only (age v1 scrypt) |
 | `bindgen`, `clang-sys`, `lalrpop` ... | build-time only, not linked | permissive; not in the binary |
 | `Unicode-3.0` crates | data tables | include licence text |
 | `OR LGPL-2.1-or-later`, `OR GPL-2.0-only` alternatives (3 crates) | dual-licensed with a permissive option | the permissive option is the one used |

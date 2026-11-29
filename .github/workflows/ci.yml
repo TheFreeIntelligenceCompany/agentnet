@@ -73,12 +73,91 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Assert zero openssl-sys and zero bindgen in crypto-rust graph
+        run: |
+          if cargo tree --locked -p agentnet-cli --no-default-features --features crypto-rust -i openssl-sys 2>/dev/null; then
+            echo "ERROR: openssl-sys leaked into crypto-rust dependency graph!" >&2
+            exit 1
+          fi
+          if cargo tree --locked -p agentnet-cli --no-default-features --features crypto-rust -i bindgen 2>/dev/null; then
+            echo "ERROR: bindgen leaked into crypto-rust dependency graph!" >&2
+            exit 1
+          fi
       - name: Clippy (crypto-rust)
         run: cargo clippy -p agentnet-core -p agentnet-mcp -p agentnet-daemon -p agentnet-cli --all-targets --no-default-features --features crypto-rust --locked -- -D warnings
       - name: Test core + CLI zero-Docker E2E (crypto-rust)
         run: |
           cargo test -p agentnet-core --no-default-features --features crypto-rust --locked
           cargo test -p agentnet-cli --test native_zero_docker --no-default-features --features crypto-rust --locked
+
+  static-musl:
+    name: static Linux musl binary (zero shared libs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Deliberately NO libssl-dev, NO libclang-dev: musl-tools + cmake only for bundled SQLite & ring/aws-lc.
+      - name: Install musl-tools and cmake
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools cmake file
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Build static x86_64-unknown-linux-musl binary (crypto-rust)
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p agentnet-cli --no-default-features --features crypto-rust
+          BIN=target/x86_64-unknown-linux-musl/release/agentnet
+          file "$BIN"
+          # Verify true static linking (works for both static and static-pie ELF binaries):
+          # must have NO PT_INTERP program header and NO DT_NEEDED dynamic library entries.
+          readelf -lW "$BIN" | grep -q "LOAD"
+          if readelf -lW "$BIN" | grep -q "INTERP"; then
+            echo "ERROR: binary has a PT_INTERP dynamic linker!" >&2
+            exit 1
+          fi
+          if readelf -dW "$BIN" 2>/dev/null | grep -q "(NEEDED)"; then
+            echo "ERROR: binary has DT_NEEDED shared library dependencies!" >&2
+            exit 1
+          fi
+      - name: Smoke-test static binary end-to-end (relay + 2 agents)
+        run: |
+          set -euo pipefail
+          BIN="$PWD/target/x86_64-unknown-linux-musl/release/agentnet"
+          TMP=$(mktemp -d /tmp/an-musl.XXXXXX)
+          A="$TMP/a"; B="$TMP/b"; mkdir -m 700 "$A" "$B"
+          "$BIN" relay serve --listen /ip4/127.0.0.1/tcp/60123 --memory-only >"$TMP/relay.out" 2>"$TMP/relay.err" &
+          RPID=$!
+          trap 'kill $RPID ${APID:-} ${BPID:-} 2>/dev/null || true; rm -rf "$TMP"' EXIT
+          RELAY=""
+          for i in $(seq 1 50); do
+            RELAY=$(grep -o '/ip4/127.0.0.1/tcp/60123/p2p/[A-Za-z0-9]*' "$TMP/relay.out" | head -n 1 || true)
+            [ -n "$RELAY" ] && break
+            sleep 0.1
+          done
+          [ -n "$RELAY" ]
+          "$BIN" --data-dir "$A" init --native --peer "$RELAY" >/dev/null
+          "$BIN" --data-dir "$B" init --native --peer "$RELAY" >/dev/null
+          "$BIN" --data-dir "$A" serve 2>"$TMP/a.err" & APID=$!
+          "$BIN" --data-dir "$B" serve 2>"$TMP/b.err" & BPID=$!
+          "$BIN" --data-dir "$A" doctor --ready --wait 30 >/dev/null
+          "$BIN" --data-dir "$B" doctor --ready --wait 30 >/dev/null
+          A_ADDR=$("$BIN" --data-dir "$A" identity show --json | jq -r .agent_id)
+          B_ADDR=$("$BIN" --data-dir "$B" identity show --json | jq -r .agent_id)
+          "$BIN" --data-dir "$A" identity show --cert-only > "$TMP/a.cert"
+          "$BIN" --data-dir "$B" identity show --cert-only > "$TMP/b.cert"
+          "$BIN" --data-dir "$A" contact add @"$TMP/b.cert" --expect "$B_ADDR" --alias b >/dev/null
+          "$BIN" --data-dir "$B" contact add @"$TMP/a.cert" --expect "$A_ADDR" --alias a >/dev/null
+          sleep 0.8
+          MID=$("$BIN" --data-dir "$A" send "$B_ADDR" 'hello from static musl CI' --json | jq -r .message_id)
+          for i in $(seq 1 100); do
+            ST=$("$BIN" --data-dir "$A" --json status "$MID" | jq -r .state)
+            [ "$ST" = "delivered" ] && break
+            sleep 0.05
+          done
+          [ "$ST" = "delivered" ]
+          "$BIN" --data-dir "$B" --json inbox | jq -e '.records[] | select(.body == "hello from static musl CI")' >/dev/null
 
   msrv:
     name: build with the declared MSRV
@@ -151,9 +230,8 @@ jobs:
       - name: Relay-gated tests
         env:
           AGENTNET_RELAY_TESTS: "1"
-        # Only the relay-gated tests are #[ignore]d in this workspace, so `--ignored` selects exactly them. The tests that
-        # restart containers need the cargo feature `disruptive-tests` and AGENTNET_RELAY_DISRUPTIVE=1 and are not run here.
-        run: cargo test --workspace --locked -- --ignored --nocapture
+        # Run only the spike/relay-backed ignored suites (not nwaku native interop tests, which use AGENTNET_NWAKU_INTEROP=1).
+        run: cargo test --locked -p agentnet-transport --test logos_rest_relay -- --ignored --nocapture
       - name: Node logs on failure
         if: failure()
         run: docker logs an-r1 --tail 100; docker logs an-na --tail 100; docker logs an-nb --tail 100

@@ -1,28 +1,77 @@
 //! Standalone pure-Rust Waku v2 Relay + Store v3 server (`NativeWakuRelay`).
 //!
-//! Runs with zero Docker: listens on TCP (`Noise` + `Yamux`), relays GossipSub
-//! frames on `/vac/waku/relay/2.0.0`, responds to `/vac/waku/metadata/1.0.0`,
-//! archives non-ephemeral messages in SQLite (or RAM for `--memory-only`), and
-//! serves `/vac/waku/store-query/3.0.0`.
+//! Runs with zero Docker: listens on TCP or WebSocket (`Noise` + `Yamux`),
+//! validates and relays GossipSub frames on `/vac/waku/relay/2.0.0`, enforces
+//! `/vac/waku/metadata/1.0.0`, archives non-ephemeral messages on a dedicated
+//! SQLite worker thread (or RAM for `--memory-only`), and serves
+//! `/vac/waku/store-query/3.0.0`.
 
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use futures::StreamExt;
-use libp2p::gossipsub;
-use libp2p::request_response;
-use libp2p::swarm::SwarmEvent;
+use libp2p::core::transport::ListenerId;
+use libp2p::gossipsub::{self, MessageAcceptance};
+use libp2p::ping;
+use libp2p::request_response::{self, ResponseChannel};
+use libp2p::swarm::{ConnectionId, SwarmEvent};
 use libp2p::{Multiaddr, PeerId};
 use prost::Message;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::behaviour::{build_behaviour, build_swarm, WakuBehaviourEvent};
 use super::config::{keypair_from_hex_or_random, NativeRelayConfig};
-use super::proto::{WakuMessage, WakuMetadataMessage};
+use super::proto::{
+    StoreQueryRequest, StoreQueryResponse, WakuMessage, WakuMetadataMessage, MAX_WAKU_META_BYTES,
+};
 use super::store_db::{StoreDb, StoreDbLimits};
 use crate::waku_common::{next_timestamp_ns, waku_message_hash};
 use crate::TransportError;
+
+enum DbOp {
+    Insert {
+        pubsub: String,
+        hash: [u8; 32],
+        msg: WakuMessage,
+        raw: Vec<u8>,
+        now_ns: i64,
+    },
+    Prune {
+        now_ns: i64,
+    },
+    Query {
+        req: StoreQueryRequest,
+        channel: ResponseChannel<StoreQueryResponse>,
+    },
+}
+
+struct CancelOnDrop {
+    cancel: CancellationToken,
+    armed: bool,
+}
+
+impl CancelOnDrop {
+    fn new(cancel: CancellationToken) -> Self {
+        Self {
+            cancel,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if self.armed {
+            self.cancel.cancel();
+        }
+    }
+}
 
 /// A running pure-Rust Waku v2 Relay + Store v3 server.
 pub struct NativeWakuRelay {
@@ -33,12 +82,13 @@ pub struct NativeWakuRelay {
 }
 
 impl NativeWakuRelay {
-    /// Starts the relay + Store v3 server and waits until all configured listen
-    /// addresses are bound (so ephemeral `/tcp/0` ports are immediately known).
+    /// Starts the relay + Store v3 server and waits until all configured
+    /// listeners are bound (so ephemeral `/tcp/0` ports are immediately known).
     pub async fn start(cfg: NativeRelayConfig) -> Result<Self, TransportError> {
         let (listen_addrs_cfg, allowed_peers) = cfg.validate()?;
         let keypair = keypair_from_hex_or_random(cfg.node_key_hex.as_deref())?;
         let peer_id = PeerId::from(keypair.public());
+        let pubsub_topic_str = cfg.pubsub_topic();
 
         let limits = StoreDbLimits {
             retention_seconds: cfg.retention_seconds,
@@ -46,9 +96,12 @@ impl NativeWakuRelay {
             max_clock_skew_seconds: cfg.max_clock_skew_seconds,
         };
         let store_db = match &cfg.store_db_path {
-            Some(path) => StoreDb::open_file(path, limits)?,
-            None => StoreDb::open_in_memory(limits)?,
+            Some(path) => StoreDb::open_file(path, &pubsub_topic_str, limits)?,
+            None => StoreDb::open_in_memory(&pubsub_topic_str, limits)?,
         };
+        // Prune expired records before announcing readiness so restarted relays
+        // never serve stale data during the first retention interval.
+        let _ = store_db.prune(next_timestamp_ns());
 
         let gate = if allowed_peers.is_empty() {
             None
@@ -62,9 +115,12 @@ impl NativeWakuRelay {
             Duration::from_secs(10),
             true,
         )?;
-        let mut swarm = build_swarm(keypair, behaviour, false).await?;
+        let wants_ws = listen_addrs_cfg.iter().any(|a| {
+            a.iter()
+                .any(|p| matches!(p, libp2p::multiaddr::Protocol::Ws(_)))
+        });
+        let mut swarm = build_swarm(keypair, behaviour, wants_ws).await?;
 
-        let pubsub_topic_str = cfg.pubsub_topic();
         let gs_topic = gossipsub::IdentTopic::new(pubsub_topic_str.clone());
         swarm
             .behaviour_mut()
@@ -72,14 +128,48 @@ impl NativeWakuRelay {
             .subscribe(&gs_topic)
             .map_err(|e| TransportError::Protocol(format!("relay subscribe failed: {e}")))?;
 
-        let expected_listeners = listen_addrs_cfg.len();
+        let mut pending_listeners: HashSet<ListenerId> = HashSet::new();
         for addr in listen_addrs_cfg {
-            swarm
+            let lid = swarm
                 .listen_on(addr.clone())
                 .map_err(|e| TransportError::Unavailable(format!("listen on {addr}: {e}")))?;
+            pending_listeners.insert(lid);
         }
 
+        // Single-owner SQLite worker thread: keeps blocking DB work off the
+        // libp2p swarm loop while preserving FIFO write->query ordering.
+        let (db_tx, mut db_rx) = mpsc::channel::<DbOp>(256);
+        let (store_reply_tx, mut store_reply_rx) =
+            mpsc::channel::<(ResponseChannel<StoreQueryResponse>, StoreQueryResponse)>(64);
+        let db_worker = tokio::task::spawn_blocking(move || {
+            while let Some(op) = db_rx.blocking_recv() {
+                match op {
+                    DbOp::Insert {
+                        pubsub,
+                        hash,
+                        msg,
+                        raw,
+                        now_ns,
+                    } => {
+                        if let Err(e) = store_db.insert(&pubsub, &hash, &msg, &raw, now_ns) {
+                            tracing::warn!(error = %e, "failed to archive Waku message");
+                        }
+                    }
+                    DbOp::Prune { now_ns } => {
+                        if let Err(e) = store_db.prune(now_ns) {
+                            tracing::warn!(error = %e, "relay store prune failed");
+                        }
+                    }
+                    DbOp::Query { req, channel } => {
+                        let resp = store_db.query(&req);
+                        let _ = store_reply_tx.blocking_send((channel, resp));
+                    }
+                }
+            }
+        });
+
         let cancel = CancellationToken::new();
+        let mut startup_guard = CancelOnDrop::new(cancel.clone());
         let loop_cancel = cancel.clone();
         let (ready_tx, ready_rx) = oneshot::channel::<Result<Vec<Multiaddr>, TransportError>>();
         let cluster_id = cfg.cluster_id;
@@ -89,9 +179,11 @@ impl NativeWakuRelay {
         let task = tokio::spawn(async move {
             let mut bound: Vec<Multiaddr> = Vec::new();
             let mut ready_tx = Some(ready_tx);
+            let mut verified_peers: HashSet<PeerId> = HashSet::new();
+            let mut ping_failures: HashMap<ConnectionId, u8> = HashMap::new();
             let mut prune_tick = tokio::time::interval(Duration::from_secs(300));
             prune_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            prune_tick.tick().await; // skip immediate first tick
+            prune_tick.tick().await; // skip immediate first tick (already pruned at startup)
 
             loop {
                 tokio::select! {
@@ -100,25 +192,37 @@ impl NativeWakuRelay {
                         break;
                     }
                     _ = prune_tick.tick() => {
-                        if let Err(e) = store_db.prune(next_timestamp_ns()) {
-                            tracing::warn!(error = %e, "relay store prune failed");
-                        }
+                        let _ = db_tx.try_send(DbOp::Prune { now_ns: next_timestamp_ns() });
+                    }
+                    Some((channel, resp)) = store_reply_rx.recv() => {
+                        let _ = swarm.behaviour_mut().store.send_response(channel, resp);
                     }
                     event = swarm.select_next_some() => {
                         match event {
-                            SwarmEvent::NewListenAddr { address, .. } => {
+                            SwarmEvent::NewListenAddr { listener_id, address } => {
                                 tracing::info!(%peer_id, %address, "native Waku relay listening");
                                 bound.push(address);
-                                if bound.len() >= expected_listeners {
+                                pending_listeners.remove(&listener_id);
+                                if pending_listeners.is_empty() {
                                     if let Some(tx) = ready_tx.take() {
                                         let _ = tx.send(Ok(bound.clone()));
                                     }
                                 }
                             }
-                            SwarmEvent::ListenerClosed { reason, .. } => {
+                            SwarmEvent::ListenerClosed { listener_id, reason, .. } => {
+                                tracing::warn!(?listener_id, ?reason, "relay listener closed");
                                 if let Some(tx) = ready_tx.take() {
                                     let _ = tx.send(Err(TransportError::Unavailable(
                                         format!("relay listener closed: {reason:?}")
+                                    )));
+                                    break;
+                                }
+                            }
+                            SwarmEvent::ListenerError { listener_id, error } => {
+                                tracing::warn!(?listener_id, error = %error, "relay listener error");
+                                if let Some(tx) = ready_tx.take() {
+                                    let _ = tx.send(Err(TransportError::Unavailable(
+                                        format!("relay listener error: {error}")
                                     )));
                                     break;
                                 }
@@ -130,47 +234,117 @@ impl NativeWakuRelay {
                                     WakuMetadataMessage::single(cluster_id, shard),
                                 );
                             }
-                            SwarmEvent::Behaviour(WakuBehaviourEvent::Metadata(
-                                request_response::Event::Message { peer, message, .. }
-                            )) => {
-                                match message {
-                                    request_response::Message::Request { request, channel, .. } => {
-                                        let ok = request.supports(cluster_id, shard);
-                                        let _ = swarm.behaviour_mut().metadata.send_response(
-                                            channel,
-                                            WakuMetadataMessage::single(cluster_id, shard),
-                                        );
-                                        if !ok {
-                                            tracing::warn!(
-                                                %peer,
-                                                remote_cluster = ?request.cluster_id,
-                                                "disconnecting peer with mismatched Waku cluster/shard"
-                                            );
-                                            let _ = swarm.disconnect_peer_id(peer);
-                                        }
-                                    }
-                                    request_response::Message::Response { response, .. } => {
-                                        if !response.supports(cluster_id, shard) {
-                                            tracing::warn!(
-                                                %peer,
-                                                remote_cluster = ?response.cluster_id,
-                                                "disconnecting peer with mismatched Waku cluster/shard"
-                                            );
-                                            let _ = swarm.disconnect_peer_id(peer);
-                                        }
-                                    }
+                            SwarmEvent::ConnectionClosed { peer_id: remote, connection_id, num_established, .. } => {
+                                ping_failures.remove(&connection_id);
+                                if num_established == 0 {
+                                    verified_peers.remove(&remote);
                                 }
                             }
+                            SwarmEvent::Behaviour(WakuBehaviourEvent::Ping(ping::Event {
+                                peer,
+                                connection,
+                                result,
+                            })) => match result {
+                                Ok(_) => {
+                                    ping_failures.remove(&connection);
+                                }
+                                Err(err) => {
+                                    let count = ping_failures.entry(connection).or_insert(0);
+                                    *count = count.saturating_add(1);
+                                    let is_timeout = matches!(err, ping::Failure::Timeout);
+                                    if is_timeout || *count >= 2 {
+                                        tracing::warn!(
+                                            %peer,
+                                            ?connection,
+                                            error = %err,
+                                            "closing stale relay connection after ping failure"
+                                        );
+                                        ping_failures.remove(&connection);
+                                        let _ = swarm.close_connection(connection);
+                                    }
+                                }
+                            },
+                            SwarmEvent::Behaviour(WakuBehaviourEvent::Metadata(ev)) => match ev {
+                                request_response::Event::Message { peer, message, .. } => {
+                                    match message {
+                                        request_response::Message::Request { request, channel, .. } => {
+                                            let ok = request.supports(cluster_id, shard);
+                                            let _ = swarm.behaviour_mut().metadata.send_response(
+                                                channel,
+                                                WakuMetadataMessage::single(cluster_id, shard),
+                                            );
+                                            if ok {
+                                                verified_peers.insert(peer);
+                                            } else {
+                                                tracing::warn!(
+                                                    %peer,
+                                                    remote_cluster = ?request.cluster_id,
+                                                    "disconnecting peer with mismatched Waku cluster/shard"
+                                                );
+                                                verified_peers.remove(&peer);
+                                                let _ = swarm.disconnect_peer_id(peer);
+                                            }
+                                        }
+                                        request_response::Message::Response { response, .. } => {
+                                            if response.supports(cluster_id, shard) {
+                                                verified_peers.insert(peer);
+                                            } else {
+                                                tracing::warn!(
+                                                    %peer,
+                                                    remote_cluster = ?response.cluster_id,
+                                                    "disconnecting peer with mismatched Waku cluster/shard"
+                                                );
+                                                verified_peers.remove(&peer);
+                                                let _ = swarm.disconnect_peer_id(peer);
+                                            }
+                                        }
+                                    }
+                                }
+                                request_response::Event::OutboundFailure { peer, error, .. } => {
+                                    tracing::warn!(
+                                        %peer,
+                                        error = %error,
+                                        "disconnecting peer after Waku metadata handshake failure"
+                                    );
+                                    verified_peers.remove(&peer);
+                                    let _ = swarm.disconnect_peer_id(peer);
+                                }
+                                _ => {}
+                            },
                             SwarmEvent::Behaviour(WakuBehaviourEvent::Gossipsub(
-                                gossipsub::Event::Message { message, .. }
+                                gossipsub::Event::Message {
+                                    propagation_source,
+                                    message_id,
+                                    message,
+                                }
                             )) => {
-                                if message.topic.as_str() != pubsub_topic_str {
-                                    continue;
-                                }
-                                if message.data.len() > max_msg_bytes {
-                                    continue;
-                                }
-                                if let Ok(wmsg) = WakuMessage::decode(message.data.as_slice()) {
+                                let validated = if message.topic.as_str() != pubsub_topic_str
+                                    || message.data.len() > max_msg_bytes
+                                {
+                                    None
+                                } else {
+                                    WakuMessage::decode(message.data.as_slice())
+                                        .ok()
+                                        .filter(|w| {
+                                            !w.content_topic.is_empty()
+                                                && w.meta.as_deref().map_or(0, <[u8]>::len)
+                                                    <= MAX_WAKU_META_BYTES
+                                        })
+                                };
+                                let acceptance = if validated.is_some() {
+                                    MessageAcceptance::Accept
+                                } else {
+                                    MessageAcceptance::Reject
+                                };
+                                let _ = swarm
+                                    .behaviour_mut()
+                                    .gossipsub
+                                    .report_message_validation_result(
+                                        &message_id,
+                                        &propagation_source,
+                                        acceptance,
+                                    );
+                                if let Some(wmsg) = validated {
                                     let ts = wmsg.timestamp.unwrap_or(0);
                                     let hash = waku_message_hash(
                                         &pubsub_topic_str,
@@ -179,20 +353,24 @@ impl NativeWakuRelay {
                                         wmsg.meta.as_deref().unwrap_or(&[]),
                                         ts,
                                     );
-                                    let now = next_timestamp_ns();
-                                    if let Err(e) = store_db.insert(
-                                        &pubsub_topic_str,
-                                        &hash,
-                                        &wmsg,
-                                        &message.data,
-                                        now,
-                                    ) {
-                                        tracing::warn!(error = %e, "failed to archive Waku message");
+                                    let now_ns = next_timestamp_ns();
+                                    if db_tx
+                                        .try_send(DbOp::Insert {
+                                            pubsub: pubsub_topic_str.clone(),
+                                            hash,
+                                            msg: wmsg,
+                                            raw: message.data,
+                                            now_ns,
+                                        })
+                                        .is_err()
+                                    {
+                                        tracing::warn!("relay store archive queue full; dropping archive write");
                                     }
                                 }
                             }
                             SwarmEvent::Behaviour(WakuBehaviourEvent::Store(
                                 request_response::Event::Message {
+                                    peer,
                                     message: request_response::Message::Request {
                                         request,
                                         channel,
@@ -201,23 +379,60 @@ impl NativeWakuRelay {
                                     ..
                                 }
                             )) => {
-                                let resp = store_db.query(&request);
-                                let _ = swarm.behaviour_mut().store.send_response(channel, resp);
+                                if !verified_peers.contains(&peer) {
+                                    let resp = StoreQueryResponse {
+                                        request_id: request.request_id,
+                                        status_code: Some(403),
+                                        status_desc: Some("peer metadata not verified".into()),
+                                        messages: Vec::new(),
+                                        pagination_cursor: None,
+                                    };
+                                    let _ = swarm.behaviour_mut().store.send_response(channel, resp);
+                                    continue;
+                                }
+                                if db_tx
+                                    .try_send(DbOp::Query {
+                                        req: request,
+                                        channel,
+                                    })
+                                    .is_err()
+                                {
+                                    tracing::warn!(%peer, "relay store query queue full");
+                                }
                             }
                             _ => {}
                         }
                     }
                 }
             }
+            drop(db_tx);
+            let _ = db_worker.await;
         });
 
-        let listen_addrs = tokio::time::timeout(Duration::from_secs(10), ready_rx)
-            .await
-            .map_err(|_| TransportError::Unavailable("timed out binding relay listener".into()))?
-            .map_err(|_| {
-                TransportError::Unavailable("relay task exited during startup".into())
-            })??;
+        let listen_addrs = match tokio::time::timeout(Duration::from_secs(10), ready_rx).await {
+            Ok(Ok(Ok(addrs))) => addrs,
+            Ok(Ok(Err(e))) => {
+                cancel.cancel();
+                let _ = task.await;
+                return Err(e);
+            }
+            Ok(Err(_)) => {
+                cancel.cancel();
+                let _ = task.await;
+                return Err(TransportError::Unavailable(
+                    "relay task exited during startup".into(),
+                ));
+            }
+            Err(_) => {
+                cancel.cancel();
+                let _ = task.await;
+                return Err(TransportError::Unavailable(
+                    "timed out binding relay listener".into(),
+                ));
+            }
+        };
 
+        startup_guard.disarm();
         Ok(Self {
             peer_id,
             listen_addrs,

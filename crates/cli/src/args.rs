@@ -581,9 +581,12 @@ pub enum RelayCmd {
         /// Optional path to a mode-0600 file containing a 64-hex secp256k1 node key.
         #[arg(long, value_name = "FILE")]
         node_key_file: Option<PathBuf>,
-        /// Optional preventive peer-ID allowlist (repeatable; empty admits any peer matching cluster/shard).
+        /// Optional preventive peer-ID allowlist (repeatable; required when listening on a non-loopback address unless `--open` is passed).
         #[arg(long, value_name = "PEER_ID")]
         allow_peer: Vec<String>,
+        /// Explicitly allow listening on a non-loopback address without `--allow-peer` (admits any peer matching cluster/shard).
+        #[arg(long)]
+        open: bool,
         /// Store retention horizon in seconds (default 604800 = 7 days).
         #[arg(long, default_value_t = 604_800, value_name = "SECONDS")]
         retention_seconds: u64,

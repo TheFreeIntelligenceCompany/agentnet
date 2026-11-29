@@ -1,0 +1,22 @@
+# Static Linux musl E2E Verification in Bare alpine:3.20 (Zero OpenSSL, Zero glibc, Zero Docker)
+date: 2026-11-29T05:05:46Z
+uname: Linux 1a114ac9bbe3 6.8.0-117-generic #117-Ubuntu SMP PREEMPT_DYNAMIC Thu May  7 17:26:37 UTC 2026 aarch64 Linux
+unstripped_binary_bytes: 37103360
+stripped_binary_bytes: 26939760
+ldd: /lib/ld-musl-aarch64.so.1: /usr/local/bin/agentnet: Not a valid dynamic program
+version: agentnet 0.1.0
+
+relay_addr: /ip4/127.0.0.1/tcp/60000/p2p/16Uiu2HAmKwV4rTi8PDgpAvu4aYu9SEziT6VzDf4hPHqtRjzwHLem
+both agents ready!
+=== Linux VmRSS (idle) ===
+relay:  VmRSS:	   12000 kB
+agentA: VmRSS:	   15424 kB
+agentB: VmRSS:	   15428 kB
+sent A->B message_id: 7c5ac745-799f-4308-b181-c1ee087b853a
+A->B delivered! B inbox match count: 1
+B->A delivered! A inbox match count: 1
+=== Linux VmRSS (after bidirectional OpenPGP + receipts) ===
+relay:  VmRSS:	   12140 kB
+agentA: VmRSS:	   15884 kB
+agentB: VmRSS:	   15972 kB
+PASS: static Linux musl E2E succeeded in bare alpine:3.20

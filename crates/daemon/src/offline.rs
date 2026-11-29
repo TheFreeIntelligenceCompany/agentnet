@@ -24,6 +24,8 @@ pub struct InitReport {
     pub identity: IdentityInfo,
     /// True when the config has no peers yet (the daemon will refuse to start).
     pub peers_missing: bool,
+    /// Persistent native libp2p peer ID (present when initialized with `--native`).
+    pub peer_id: Option<String>,
 }
 
 /// Public information of an identity.
@@ -110,10 +112,21 @@ pub fn init_data_dir_with_backend(
     refuse_existing(&dir)?;
     let id = Identity::generate(SystemClock.now_ms()).map_err(ident_err)?;
     id.save(&dir.identity(), false).map_err(ident_err)?;
+    let peer_id = if native {
+        let (key_hex, pid) = agentnet_transport::waku_native::generate_node_key();
+        create_secret_file(
+            &dir.root().join("node.key"),
+            format!("{key_hex}\n").as_bytes(),
+        )?;
+        Some(pid.to_string())
+    } else {
+        None
+    };
     let peers_missing = write_support_files(&dir, &config_text, peers.is_empty())?;
     Ok(InitReport {
         identity: identity_info(&id),
         peers_missing,
+        peer_id,
     })
 }
 
@@ -224,10 +237,27 @@ pub fn import_identity_with_options(
         }
         return Err(e);
     }
+    let peer_id = if native {
+        let (key_hex, pid) = agentnet_transport::waku_native::generate_node_key();
+        if let Err(e) = create_secret_file(
+            &dir.root().join("node.key"),
+            format!("{key_hex}\n").as_bytes(),
+        ) {
+            let _ = std::fs::remove_file(dir.identity());
+            if replay_guard {
+                let _ = std::fs::remove_file(guard::sidecar_path(&dir.db()));
+            }
+            return Err(e);
+        }
+        Some(pid.to_string())
+    } else {
+        None
+    };
     let peers_missing = match write_support_files(&dir, &config_text, peers.is_empty()) {
         Ok(m) => m,
         Err(e) => {
             let _ = std::fs::remove_file(dir.identity());
+            let _ = std::fs::remove_file(dir.root().join("node.key"));
             if replay_guard {
                 let _ = std::fs::remove_file(guard::sidecar_path(&dir.db()));
             }
@@ -237,6 +267,7 @@ pub fn import_identity_with_options(
     Ok(InitReport {
         identity: identity_info(&id),
         peers_missing,
+        peer_id,
     })
 }
 

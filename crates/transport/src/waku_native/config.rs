@@ -60,7 +60,7 @@ pub(crate) struct ValidatedPeer {
 }
 
 /// Configuration for [`super::NativeWakuTransport`].
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NativeWakuConfig {
     /// Private (default, fail closed) or public.
@@ -96,6 +96,77 @@ pub struct NativeWakuConfig {
     pub redial_interval: Duration,
     /// Maximum queued live inbound frames per subscribed content topic.
     pub max_topic_queue: usize,
+}
+
+impl std::fmt::Debug for NativeWakuConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeWakuConfig")
+            .field("mode", &self.mode)
+            .field("allowed_peer_ids", &self.allowed_peer_ids)
+            .field("cluster_id", &self.cluster_id)
+            .field("shard", &self.shard)
+            .field("num_shards", &self.num_shards)
+            .field("static_peers", &self.static_peers)
+            .field("store_peer", &self.store_peer)
+            .field("enforce_peer_allowlist", &self.enforce_peer_allowlist)
+            .field("listen_addrs", &self.listen_addrs)
+            .field(
+                "node_key_hex",
+                &self.node_key_hex.as_ref().map(|_| "<redacted>"),
+            )
+            .field("request_timeout", &self.request_timeout)
+            .field("history_page_size", &self.history_page_size)
+            .field("max_message_bytes", &self.max_message_bytes)
+            .field("redial_interval", &self.redial_interval)
+            .field("max_topic_queue", &self.max_topic_queue)
+            .finish()
+    }
+}
+
+/// Returns true if `addr` contains a WebSocket or TLS multiaddr component.
+fn has_ws_or_tls(addr: &Multiaddr) -> bool {
+    addr.iter().any(|p| {
+        matches!(
+            p,
+            libp2p::multiaddr::Protocol::Ws(_)
+                | libp2p::multiaddr::Protocol::Wss(_)
+                | libp2p::multiaddr::Protocol::Tls
+        )
+    })
+}
+
+/// Returns true if `addr` is bound to a loopback literal IP (`127.0.0.0/8` or `::1`).
+pub fn multiaddr_is_loopback(addr: &Multiaddr) -> bool {
+    match addr.iter().next() {
+        Some(libp2p::multiaddr::Protocol::Ip4(ip)) => ip.is_loopback(),
+        Some(libp2p::multiaddr::Protocol::Ip6(ip)) => ip.is_loopback(),
+        _ => false,
+    }
+}
+
+/// Parses a multiaddr string and returns `Some(true)` if bound to loopback,
+/// `Some(false)` if non-loopback, or `None` if unparseable.
+pub fn multiaddr_str_is_loopback(s: &str) -> Option<bool> {
+    s.parse::<Multiaddr>()
+        .ok()
+        .map(|ma| multiaddr_is_loopback(&ma))
+}
+
+/// Returns true if `addr` starts with a private/loopback literal IP (not `0.0.0.0`/`::`).
+fn multiaddr_is_private_literal_ip(addr: &Multiaddr) -> bool {
+    match addr.iter().next() {
+        Some(libp2p::multiaddr::Protocol::Ip4(ip)) => {
+            !ip.is_unspecified()
+                && (ip.is_loopback()
+                    || ip.is_private()
+                    || ip.is_link_local()
+                    || (ip.octets()[0] == 100 && (ip.octets()[1] & 0b1100_0000) == 64))
+        }
+        Some(libp2p::multiaddr::Protocol::Ip6(ip)) => {
+            !ip.is_unspecified() && (ip.is_loopback() || (ip.segments()[0] & 0xfe00) == 0xfc00)
+        }
+        _ => false,
+    }
 }
 
 impl Default for NativeWakuConfig {
@@ -267,9 +338,12 @@ impl NativeWakuConfig {
         if self.request_timeout.is_zero() {
             return Err(protocol("request_timeout must be positive"));
         }
-        if self.max_message_bytes < 1024 || self.max_message_bytes > 16 * 1024 * 1024 {
+        if self.redial_interval.is_zero() {
+            return Err(protocol("redial_interval must be positive"));
+        }
+        if self.max_message_bytes < 1024 || self.max_message_bytes > 8 * 1024 * 1024 {
             return Err(protocol(
-                "max_message_bytes must be between 1024 and 16777216",
+                "max_message_bytes must be between 1024 and 8388608",
             ));
         }
         if self.max_topic_queue == 0 {
@@ -290,10 +364,24 @@ impl NativeWakuConfig {
         }
         let mut static_peers = Vec::with_capacity(self.static_peers.len());
         for sp in &self.static_peers {
-            static_peers.push(parse_peer_multiaddr(sp)?);
+            let vp = parse_peer_multiaddr(sp)?;
+            if self.mode == NetworkMode::Private && has_ws_or_tls(&vp.dial_addr) {
+                return Err(protocol(format!(
+                    "private mode native transport supports TCP only (got {sp:?}); use TCP in private mode or --public-relay for ws/wss"
+                )));
+            }
+            static_peers.push(vp);
         }
         let store_peer = match &self.store_peer {
-            Some(sp) => Some(parse_peer_multiaddr(sp)?),
+            Some(sp) => {
+                let vp = parse_peer_multiaddr(sp)?;
+                if self.mode == NetworkMode::Private && has_ws_or_tls(&vp.dial_addr) {
+                    return Err(protocol(format!(
+                        "private mode native transport supports TCP only for store_peer (got {sp:?})"
+                    )));
+                }
+                Some(vp)
+            }
             None => None,
         };
         let mut listen_addrs = Vec::with_capacity(self.listen_addrs.len());
@@ -301,6 +389,18 @@ impl NativeWakuConfig {
             let ma: Multiaddr = la
                 .parse()
                 .map_err(|e| protocol(format!("invalid listen multiaddr {la:?}: {e}")))?;
+            if self.mode == NetworkMode::Private {
+                if !multiaddr_is_private_literal_ip(&ma) {
+                    return Err(TransportError::Isolation(format!(
+                        "private mode listen_addr must be a specific loopback or private IP (not wildcard/public): {la:?}"
+                    )));
+                }
+                if has_ws_or_tls(&ma) {
+                    return Err(protocol(format!(
+                        "private mode native transport supports TCP listeners only: {la:?}"
+                    )));
+                }
+            }
             listen_addrs.push(ma);
         }
         Ok(ValidatedNativeConfig {
@@ -314,7 +414,7 @@ impl NativeWakuConfig {
 
 /// Configuration for [`super::NativeWakuRelay`], the standalone pure-Rust Waku v2
 /// Relay + Store v3 server.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct NativeRelayConfig {
     /// Listen multiaddrs (default `["/ip4/127.0.0.1/tcp/60000"]`).
     pub listen_addrs: Vec<String>,
@@ -337,6 +437,26 @@ pub struct NativeRelayConfig {
     pub max_message_bytes: usize,
     /// Maximum allowed absolute clock skew for Store archiving (default 20 s).
     pub max_clock_skew_seconds: i64,
+}
+
+impl std::fmt::Debug for NativeRelayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeRelayConfig")
+            .field("listen_addrs", &self.listen_addrs)
+            .field("cluster_id", &self.cluster_id)
+            .field("shard", &self.shard)
+            .field(
+                "node_key_hex",
+                &self.node_key_hex.as_ref().map(|_| "<redacted>"),
+            )
+            .field("allowed_peer_ids", &self.allowed_peer_ids)
+            .field("store_db_path", &self.store_db_path)
+            .field("retention_seconds", &self.retention_seconds)
+            .field("retention_capacity", &self.retention_capacity)
+            .field("max_message_bytes", &self.max_message_bytes)
+            .field("max_clock_skew_seconds", &self.max_clock_skew_seconds)
+            .finish()
+    }
 }
 
 impl Default for NativeRelayConfig {
@@ -369,10 +489,18 @@ impl NativeRelayConfig {
         }
         let mut addrs = Vec::with_capacity(self.listen_addrs.len());
         for a in &self.listen_addrs {
-            addrs.push(
-                a.parse::<Multiaddr>()
-                    .map_err(|e| protocol(format!("invalid listen_addr {a:?}: {e}")))?,
-            );
+            let ma = a
+                .parse::<Multiaddr>()
+                .map_err(|e| protocol(format!("invalid listen_addr {a:?}: {e}")))?;
+            if ma
+                .iter()
+                .any(|p| matches!(p, libp2p::multiaddr::Protocol::Wss(_)))
+            {
+                return Err(protocol(format!(
+                    "relay listen_addr {a:?} uses /wss, but NativeWakuRelay has no built-in TLS server; listen on /ws behind a TLS-terminating edge (e.g. Caddy, nginx, or Instabox port publish)"
+                )));
+            }
+            addrs.push(ma);
         }
         let mut allowed = Vec::with_capacity(self.allowed_peer_ids.len());
         for p in &self.allowed_peer_ids {
@@ -381,9 +509,9 @@ impl NativeRelayConfig {
                     .map_err(|e| protocol(format!("invalid allowed peer id {p:?}: {e}")))?,
             );
         }
-        if self.max_message_bytes < 1024 || self.max_message_bytes > 16 * 1024 * 1024 {
+        if self.max_message_bytes < 1024 || self.max_message_bytes > 8 * 1024 * 1024 {
             return Err(protocol(
-                "max_message_bytes must be between 1024 and 16777216",
+                "max_message_bytes must be between 1024 and 8388608",
             ));
         }
         Ok((addrs, allowed))
