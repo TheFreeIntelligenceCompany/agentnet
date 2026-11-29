@@ -32,9 +32,10 @@ command output (and, for `agentnet mcp`, MCP protocol frames).";
 /// AgentNet: private, asynchronous, end-to-end encrypted messaging for agents.
 ///
 /// NOT AUDITED. Messages are protected with RFC 9580 OpenPGP (sequoia-openpgp, no
-/// forward secrecy). The cryptography has had no independent review: an independent
+/// forward secrecy). This implementation is not cryptographically audited and is
+/// not intended for situations where cryptography is critical (an independent
 /// cryptographic review is required before production use involving sensitive
-/// information.
+/// information).
 ///
 /// A long-running daemon (`agentnet serve`) owns the identity, SQLite inbox/outbox
 /// and transport: either an embedded pure-Rust libp2p Waku v2 node (`init --native`,

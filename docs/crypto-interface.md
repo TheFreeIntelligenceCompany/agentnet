@@ -9,7 +9,8 @@ opting into `allow-experimental-crypto` + `allow-variable-time-crypto`, ADR 0005
 the interface is reshaped where it leaked HPKE concepts (no suites, no key epochs).
 
 The current scheme is **not audited, not production-secure and not forward-secret** (no
-forward secrecy against later compromise of a recipient encryption subkey); an independent
+forward secrecy against later compromise of a recipient encryption subkey); **it is not
+intended for situations where cryptography is critical**, and an independent
 cryptographic review is required before any production use involving sensitive information.
 **None of the forward-secret machinery in section 4 is implemented.**
 
