@@ -1,6 +1,6 @@
 # ADR 0005 — Native Pure-Rust libp2p Waku v2 Transport & Standalone Relay (Zero Docker)
 
-- **Status:** Experimental branch (`feat/native-rust-waku-transport`)
+- **Status:** Accepted for opt-in use (`backend = "native"`; default remains `logos_rest`)
 - **Date:** 2026-11-28
 - **Related:** [ADR 0001 — Transport](0001-transport.md), [ADR 0004 — OpenPGP Message Protection](0004-openpgp-message-protection.md)
 
@@ -50,14 +50,14 @@ agentnet --data-dir /tmp/an-b doctor --ready --wait 30
 
 ## Verification & Current Status
 
-- **Tested (zero Docker, macOS arm64):**
+- **Tested (macOS arm64 & GitHub Actions `ubuntu-latest`):**
+  - **Live wire interoperability against Nim `wakuorg/nwaku` v0.39.2** (`crates/transport/tests/waku_native_nwaku_interop.rs`, macOS arm64 against local Docker `nwaku` v0.39.2): `NativeWakuTransport` (`rust-libp2p` 0.57.1) completed `/vac/waku/metadata/1.0.0` handshake with `nwaku`, published frames over `/vac/waku/relay/2.0.0` received by both `nwaku`'s REST API and a second `NativeWakuTransport` with identical `transport_id`, received frames published via `nwaku` REST live over GossipSub, and queried `/vac/waku/store-query/3.0.0` directly against `nwaku`'s Store with 0 hash mismatches (5.95 s).
   - Protobuf wire encoding/decoding (`WakuMessage`, `WakuMetadataMessage`, `StoreQueryRequest`/`Response`, varint length-prefix bounds).
   - SQLite Store v3 insertion, clock-skew rejection, ephemeral skip, cursor pagination, and age/capacity pruning.
-  - Native transport integration tests: live A↔B messaging, self-delivery echo, offline Store v3 paginated recovery, relay restart with persistent SQLite Store + automatic client redial, preventive allowlist blocking an unauthorized peer, cluster mismatch rejection, oversize frame rejection.
-  - Full zero-Docker end-to-end CLI + Daemon + OpenPGP E2E test (`crates/cli/tests/native_zero_docker.rs`): `agentnet relay serve` + two `agentnet serve` daemons (`backend = "native"`) + `doctor --ready` + contact verification + encrypted A↔B messaging + authenticated delivery receipts + offline recovery + `agentnet stop`.
-  - Architecture test (`crates/core/tests/architecture.rs`) and workspace `unsafe_code = "forbid"`.
+  - Native transport integration tests (`crates/transport/tests/waku_native.rs`): live A↔B messaging, self-delivery echo, offline Store v3 paginated recovery, relay restart with persistent SQLite Store + automatic client redial, preventive allowlist blocking an unauthorized peer, cluster mismatch rejection, oversize frame rejection.
+  - Full zero-Docker end-to-end CLI + Daemon + OpenPGP E2E test (`crates/cli/tests/native_zero_docker.rs`) and `scripts/demo-native.sh`.
+  - Architecture test (`crates/core/tests/architecture.rs`), workspace `unsafe_code = "forbid"`, and GitHub Actions CI (`cargo deny`, MSRV 1.89 build, fmt, clippy, tests, rPGP interop).
 - **UNTESTED (explicitly not claimed):**
-  - Live wire interoperability between `NativeWakuTransport` / `NativeWakuRelay` and the Dockerized Nim `wakuorg/nwaku` v0.39.2 binary (wire formats were derived directly from `upstream/logos-delivery-v0.39.2`, but live cross-implementation testing has not been run yet).
-  - WebSocket (`ws`/`wss`) transport dialing in `waku-native` (current build wires TCP + Noise + Yamux; DNS is enabled in public mode only).
+  - Live `nwaku` client dialling `NativeWakuRelay` (reverse direction; only `NativeWakuTransport` ↔ `nwaku` relay/Store was tested).
+  - Live WebSocket (`ws`/`wss`) dialing against a real TLS/WebSocket relay edge (`libp2p-websocket` is wired into public mode and compiles, but live `wss` interop is UNTESTED).
   - Cross-machine WAN/NAT/Tailscale runs and high-throughput load testing.
-  - `cargo-deny` CI run on the new `libp2p`/`prost` dependency graph (metadata license and banned-crate check passed locally).

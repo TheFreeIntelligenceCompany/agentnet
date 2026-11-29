@@ -110,8 +110,8 @@ pub struct NativeWakuTransport {
 
 impl NativeWakuTransport {
     /// Validates `cfg` (failing closed in private mode) and starts the embedded
-    /// libp2p Swarm background task. Must be called inside a Tokio runtime.
-    pub fn start(cfg: NativeWakuConfig) -> Result<Self, TransportError> {
+    /// libp2p Swarm background task.
+    pub async fn start(cfg: NativeWakuConfig) -> Result<Self, TransportError> {
         let parsed = cfg.validate_parsed()?;
         let keypair = keypair_from_hex_or_random(cfg.node_key_hex.as_deref())?;
         let peer_id = PeerId::from(keypair.public());
@@ -128,9 +128,10 @@ impl NativeWakuTransport {
             cfg.request_timeout,
             false,
         )?;
-        // Private mode builds the transport WITHOUT libp2p-dns (zero DNS egress).
+        // Private mode builds the transport WITHOUT libp2p-dns or websocket
+        // (zero DNS egress). Public mode enables TCP + DNS + WebSocket (ws/wss).
         let enable_dns = cfg.mode == NetworkMode::Public;
-        let mut swarm = build_swarm(keypair, behaviour, enable_dns)?;
+        let mut swarm = build_swarm(keypair, behaviour, enable_dns).await?;
 
         let pubsub = cfg.pubsub_topic();
         let gs_topic = gossipsub::IdentTopic::new(pubsub.clone());

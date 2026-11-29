@@ -62,7 +62,7 @@ impl NativeWakuRelay {
             Duration::from_secs(10),
             true,
         )?;
-        let mut swarm = build_swarm(keypair, behaviour, false)?;
+        let mut swarm = build_swarm(keypair, behaviour, false).await?;
 
         let pubsub_topic_str = cfg.pubsub_topic();
         let gs_topic = gossipsub::IdentTopic::new(pubsub_topic_str.clone());

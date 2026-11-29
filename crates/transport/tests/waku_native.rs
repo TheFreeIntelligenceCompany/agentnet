@@ -64,8 +64,12 @@ async fn live_roundtrip_and_self_echo_over_native_relay() {
     .unwrap();
     let relay_maddr = relay.multiaddrs()[0].clone();
 
-    let a = NativeWakuTransport::start(client_cfg(&relay_maddr)).unwrap();
-    let b = NativeWakuTransport::start(client_cfg(&relay_maddr)).unwrap();
+    let a = NativeWakuTransport::start(client_cfg(&relay_maddr))
+        .await
+        .unwrap();
+    let b = NativeWakuTransport::start(client_cfg(&relay_maddr))
+        .await
+        .unwrap();
     wait_ready(&a, Duration::from_secs(10)).await;
     wait_ready(&b, Duration::from_secs(10)).await;
     // Allow GossipSub mesh graft heartbeat to settle.
@@ -107,7 +111,9 @@ async fn offline_recipient_recovers_from_native_store_v3_with_pagination() {
     .unwrap();
     let relay_maddr = relay.multiaddrs()[0].clone();
 
-    let a = NativeWakuTransport::start(client_cfg(&relay_maddr)).unwrap();
+    let a = NativeWakuTransport::start(client_cfg(&relay_maddr))
+        .await
+        .unwrap();
     wait_ready(&a, Duration::from_secs(10)).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
 
@@ -128,7 +134,9 @@ async fn offline_recipient_recovers_from_native_store_v3_with_pagination() {
     tokio::time::sleep(Duration::from_millis(400)).await;
 
     // B starts AFTER all 12 messages were published.
-    let b = NativeWakuTransport::start(client_cfg(&relay_maddr)).unwrap();
+    let b = NativeWakuTransport::start(client_cfg(&relay_maddr))
+        .await
+        .unwrap();
     wait_ready(&b, Duration::from_secs(10)).await;
 
     let mut cursor = None;
@@ -184,7 +192,9 @@ async fn relay_restart_preserves_store_and_clients_redial_automatically() {
     let bound_addr = relay1.listen_addrs()[0].to_string();
     let relay_maddr = relay1.multiaddrs()[0].clone();
 
-    let a = NativeWakuTransport::start(client_cfg(&relay_maddr)).unwrap();
+    let a = NativeWakuTransport::start(client_cfg(&relay_maddr))
+        .await
+        .unwrap();
     wait_ready(&a, Duration::from_secs(10)).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
 
@@ -249,13 +259,13 @@ async fn preventive_allowlist_and_cluster_mismatch_reject_peers() {
     // Authorized client A connects and becomes ready.
     let mut cfg_a = client_cfg(&relay_maddr);
     cfg_a.node_key_hex = Some(key_a);
-    let a = NativeWakuTransport::start(cfg_a).unwrap();
+    let a = NativeWakuTransport::start(cfg_a).await.unwrap();
     wait_ready(&a, Duration::from_secs(10)).await;
 
     // Unauthorized client C is rejected at admission by allow_block_list.
     let mut cfg_c = client_cfg(&relay_maddr);
     cfg_c.node_key_hex = Some(key_intruder);
-    let c = NativeWakuTransport::start(cfg_c).unwrap();
+    let c = NativeWakuTransport::start(cfg_c).await.unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(!c.status().await.ready, "uninvited peer must not be ready");
 
@@ -269,7 +279,7 @@ async fn preventive_allowlist_and_cluster_mismatch_reject_peers() {
     .unwrap();
     let mut wrong_cluster = client_cfg(&relay_open.multiaddrs()[0]);
     wrong_cluster.cluster_id = 67;
-    let d = NativeWakuTransport::start(wrong_cluster).unwrap();
+    let d = NativeWakuTransport::start(wrong_cluster).await.unwrap();
     tokio::time::sleep(Duration::from_millis(800)).await;
     assert!(
         !d.status().await.ready,

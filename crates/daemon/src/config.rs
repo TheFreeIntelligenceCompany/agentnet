@@ -561,6 +561,18 @@ pub fn render_public_relay_config(node_url: &str, peers: &[String]) -> String {
     render_config_body(node_url, peers, true)
 }
 
+/// The native pure-Rust libp2p Waku v2 sample (`docs/examples/native-private.toml`,
+/// matching `agentnet init --native`). Zero Docker sidecar required.
+pub fn sample_native_config() -> String {
+    render_native_config(
+        &[
+            "/ip4/127.0.0.1/tcp/60000/p2p/16Uiu2HAm8fsfg223p9wnEDbuYEKrs2dMK4zSPzghoyfpJoCYesLV"
+                .to_owned(),
+        ],
+        false,
+    )
+}
+
 /// Render the native pure-Rust libp2p Waku v2 config (`agentnet init --native`).
 pub fn render_native_config(peers: &[String], public_relay: bool) -> String {
     let header = if public_relay {
@@ -906,6 +918,7 @@ mod tests {
         DaemonConfig::parse_validated(&sample_private_config()).unwrap();
         DaemonConfig::parse_validated(&sample_public_relay_config()).unwrap();
         DaemonConfig::parse_validated(&sample_public_config()).unwrap();
+        DaemonConfig::parse_validated(&sample_native_config()).unwrap();
         let empty = render_private_config("http://127.0.0.1:8645", &[]);
         let c = DaemonConfig::parse(&empty).unwrap();
         assert!(c.validate().is_err());

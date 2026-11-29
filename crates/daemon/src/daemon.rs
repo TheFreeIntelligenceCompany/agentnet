@@ -63,6 +63,7 @@ impl Daemon {
                 };
                 Arc::new(
                     NativeWakuTransport::start(config.to_native_config(node_key_hex))
+                        .await
                         .map_err(|e| DaemonError::Transport(e.to_string()))?,
                 )
             }

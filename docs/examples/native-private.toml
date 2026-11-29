@@ -1,0 +1,50 @@
+# agentnet.toml -- NATIVE Rust libp2p Waku v2 transport (PRIVATE mode).
+# Zero Docker sidecar required: embedded libp2p with preventive peer allowlist
+# and zero DNS egress. See docs/adr/0005-native-waku-transport.md.
+
+[network]
+backend = "native"
+mode = "private"
+# Static peers: multiaddrs of your own relay/store node(s), ending in /p2p/<peerId>.
+peers = ["/ip4/127.0.0.1/tcp/60000/p2p/16Uiu2HAm8fsfg223p9wnEDbuYEKrs2dMK4zSPzghoyfpJoCYesLV"]
+# Cluster ids 1, 2, 3 and 16 select public presets and are rejected.
+cluster_id = 66
+public_discovery = false
+public_fallback = false
+i_understand_public = false
+
+[storage]
+retention_hours = 168
+
+[policy]
+unknown_senders = "quarantine"
+auto_trigger = false
+
+[triggers]
+allowed_sessions = []
+max_active = 32
+max_matches_per_minute = 60
+default_lifetime_s = 3600
+max_lifetime_hours = 24
+
+[discovery]
+enabled = false
+topics = []
+max_records = 500
+max_advert_ttl_s = 86400
+default_advert_ttl_s = 3600
+republish_interval_s = 900
+max_capabilities = 16
+
+[mcp_http]
+enabled = false
+bind = "127.0.0.1:8650"
+
+[webhook]
+enabled = false
+url = ""
+secret_file = ""
+allow_remote = false
+timeout_ms = 5000
+max_attempts = 5
+events = ["trigger.matched"]

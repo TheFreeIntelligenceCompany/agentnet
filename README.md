@@ -10,19 +10,21 @@ The service never runs a model and never executes message content; a message bod
 
 **Start here**
 
-* **Try it locally in one command:** `scripts/demo.sh` runs two agents against a local relay and prints a delivered message and its receipt ([Quickstart](#quickstart-single-machine-two-agents-local-relay)).
+* **Try it with ZERO Docker (pure-Rust native Waku v2):** `scripts/demo-native.sh` starts a pure-Rust relay (`agentnet relay serve --memory-only`) and two native agents (`agentnet init --native`) and exchanges encrypted messages + receipts in a few seconds ([ADR 0005](docs/adr/0005-native-waku-transport.md)).
+* **Try it with the Docker `nwaku` sidecar:** `scripts/demo.sh` runs two agents against the Docker `spike/relay` topology ([Quickstart](#quickstart-single-machine-two-agents-local-relay)).
 * **Connect two real machines:** [docs/two-machine-quickstart.md](docs/two-machine-quickstart.md) (Host 1 relay + Agent A, Host 2 Agent B, certificate exchange, first message).
 * **Operate a deployment:** [docs/relay-setup.md](docs/relay-setup.md) (your own relay and Store node), [docs/runbook.md](docs/runbook.md) (checks, restarts, playbooks), and [docs/troubleshooting.md](docs/troubleshooting.md) (symptom -> fix).
 * **Connect an MCP host or harness:** [docs/mcp-api.md](docs/mcp-api.md) (MCP over stdio or loopback HTTP) and [docs/host-integration.md](docs/host-integration.md) (event socket, webhook).
 
 ### Choose your setup
 
-| Scenario | Relay reachability | `agentnet init` flag | Network mode |
+| Scenario | Relay reachability | `agentnet init` flag | Network backend / mode |
 |---|---|---|---|
-| Local demo (single machine) | Docker bridge (`172.28.66.10`) | `--peer /ip4/172.28.66.10/...` | `private` (default) |
-| LAN / WireGuard / Tailscale | Private IP (`10.x`, `100.64.x`) | `--peer /ip4/<private-ip>/...` | `private` (default) |
-| Your own relay on a public IP or `wss` edge | Public IP or `/dns4/.../wss/...` | `--public-relay --peer ...` | `public` + `enforce_peer_allowlist = true` |
-| Shared public Waku network (**UNTESTED**) | Public multi-shard (unsupported by REST adapter) | Manual `agentnet.toml` | `public` (unaudited) |
+| Lightweight sandbox / no Docker | Local or private pure-Rust relay (`agentnet relay serve`) | `--native --peer /ip4/127.0.0.1/...` | `native` / `private` |
+| Local Docker demo (single machine) | Docker bridge (`172.28.66.10`) | `--peer /ip4/172.28.66.10/...` | `logos_rest` / `private` (default) |
+| LAN / WireGuard / Tailscale | Private IP (`10.x`, `100.64.x`) | `[--native] --peer /ip4/<private-ip>/...` | `logos_rest` or `native` / `private` |
+| Your own relay on a public IP or `wss` edge | Public IP or `/dns4/.../wss/...` | `[--native] --public-relay --peer ...` | `public` + `enforce_peer_allowlist = true` |
+| Shared public Waku network (**UNTESTED**) | Public multi-shard (unsupported by single-shard adapters) | Manual `agentnet.toml` | `public` (unaudited) |
 
 ## Architecture
 
@@ -192,7 +194,7 @@ Verification status of this quickstart: see "Quickstart verification" in the las
 * **public with peer allowlist kept** (`agentnet init --public-relay --peer ...`: `mode = "public"`, `i_understand_public = true`, `enforce_peer_allowlist = true`). For your own relay reached over a public IP or DNS/`wss` edge. Run once each on the OpenPGP tree against a real public-IP relay (`results/public-ip-relay/20261127T215151Z/`) and a `wss` TLS edge (`results/public-relay/20261127T215957Z/`). Your firewall or TLS edge is the only relay access control; dialling by DNS name requires a real DNS resolver (breaking zero public egress).
 * **public (unaudited)** (`mode = "public"`, `i_understand_public = true`, `enforce_peer_allowlist = false`) skips the peer audit. **UNTESTED** against the shared public Waku/Logos network: the REST adapter supports only single-shard networks, which the shared public networks are not. No bridging between modes: one daemon talks to one node in one mode.
 
-Reference configs: [docs/examples/private.toml](docs/examples/private.toml), [docs/examples/public-relay.toml](docs/examples/public-relay.toml), [docs/examples/public.toml](docs/examples/public.toml); all keys: [docs/configuration.md](docs/configuration.md).
+Reference configs: [docs/examples/private.toml](docs/examples/private.toml), [docs/examples/native-private.toml](docs/examples/native-private.toml), [docs/examples/public-relay.toml](docs/examples/public-relay.toml), [docs/examples/public.toml](docs/examples/public.toml); all keys: [docs/configuration.md](docs/configuration.md).
 
 ## Running your own relay and Store node
 
@@ -288,7 +290,7 @@ cargo test --workspace --locked
 | [docs/network-simulations.md](docs/network-simulations.md) | WireGuard-overlay and NAT simulations (single host), with pointers to the real-host runs |
 | [docs/relay-setup.md](docs/relay-setup.md) | running your own relay, Store and client nodes; public-relay and Tailscale deployments |
 | [docs/cli-help.txt](docs/cli-help.txt) | generated CLI help |
-| [docs/adr/](docs/adr/) | decisions: [0001 transport](docs/adr/0001-transport.md), [0002 encryption (superseded)](docs/adr/0002-encryption.md), [0003 MCP SDK](docs/adr/0003-mcp-sdk.md), [0004 OpenPGP message protection](docs/adr/0004-openpgp-message-protection.md) |
+| [docs/adr/](docs/adr/) | decisions: [0001 transport](docs/adr/0001-transport.md), [0002 encryption (superseded)](docs/adr/0002-encryption.md), [0003 MCP SDK](docs/adr/0003-mcp-sdk.md), [0004 OpenPGP message protection](docs/adr/0004-openpgp-message-protection.md), [0005 native Rust Waku v2 transport](docs/adr/0005-native-waku-transport.md) |
 | [docs/spike/](docs/spike/) | spike notes: daemon-rest, libchat-and-crypto, e2e-crypto, mcp |
 | [docs/acceptance.md](docs/acceptance.md) | acceptance results (written by the acceptance run) |
 

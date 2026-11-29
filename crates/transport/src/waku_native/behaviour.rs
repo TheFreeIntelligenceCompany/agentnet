@@ -132,9 +132,11 @@ pub(crate) fn build_behaviour(
 
 /// Builds a `libp2p::Swarm<WakuBehaviour>`.
 ///
-/// When `enable_dns` is `false` (private mode), `libp2p-dns` is NOT wired into
-/// the transport stack, guaranteeing zero DNS egress by construction.
-pub(crate) fn build_swarm(
+/// When `enable_dns` is `false` (private mode), neither `libp2p-dns` nor
+/// `libp2p-websocket` (which wraps DNS) is wired into the transport stack,
+/// guaranteeing zero DNS egress by construction. When `enable_dns` is `true`
+/// (public mode), TCP + DNS + WebSocket (`ws`/`wss`) are enabled.
+pub(crate) async fn build_swarm(
     keypair: Keypair,
     behaviour: WakuBehaviour,
     enable_dns: bool,
@@ -147,6 +149,9 @@ pub(crate) fn build_swarm(
             .map_err(|e| TransportError::Protocol(format!("libp2p tcp init: {e}")))?
             .with_dns()
             .map_err(|e| TransportError::Protocol(format!("libp2p dns init: {e}")))?
+            .with_websocket(noise::Config::new, yamux::Config::default)
+            .await
+            .map_err(|e| TransportError::Protocol(format!("libp2p websocket init: {e}")))?
             .with_behaviour(|_| behaviour)
             .expect("infallible behaviour closure")
             .with_swarm_config(|c| c.with_idle_connection_timeout(Duration::from_secs(60)))

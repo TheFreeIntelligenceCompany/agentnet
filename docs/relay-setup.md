@@ -1,7 +1,7 @@
 # Running your own relay, Store node and client node
 
 Scope: how to run a user-owned Logos Delivery **service node** (relay + Store, optionally Filter and Light Push) and a
-**client node** that `agentnet serve` talks to, for private mode. Every flag below is the set that was run in
+**client node** that `agentnet serve` talks to, for private mode. (For the **zero-Docker pure-Rust relay** `agentnet relay serve` and embedded `backend = "native"` transport, see [docs/adr/0005-native-waku-transport.md](adr/0005-native-waku-transport.md) and `scripts/demo-native.sh`.) Every flag below is the set that was run in
 `spike/relay/docker-compose.yml` and that `agentnet relay print-config` prints (full output saved in
 `results/audit/relay-print-config.txt`). **All of it was run on one macOS arm64 host, with containers on a colima VM,
 the amd64 image under qemu.** The flag set was later also run across real hosts (SSH tunnel, tailnet, public IP, public wss edge; see "Your own relay on a public address" and `docs/spike-report.md` section 7). The OpenPGP tree was re-run on real hosts on 2026-11-27 (single runs; results cited in the sections below). **UNTESTED**: NAT hole punching between clients (not part of the architecture) and the shared public Waku/Logos network.
