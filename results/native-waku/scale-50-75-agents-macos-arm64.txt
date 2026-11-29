@@ -1,0 +1,59 @@
+# Native Rust Waku v2 — Hub-Relay Multi-Agent Scale Test (50 & 75 Agents on 1 Relay, macOS arm64)
+date: 2026-11-29T06:38:08Z
+host: Darwin Dennisons-M1-Pro---podcast-2.local 25.6.0 Darwin Kernel Version 25.6.0: Fri Jul 31 19:18:49 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T6000 arm64
+
+--- 50-agent concurrent ring (250 OpenPGP msgs + 250 receipts on 1 relay) ---
+=== AgentNet Native Rust Waku v2 Benchmark ===
+binary: ./target/release/agentnet (30.12 MiB / 31587712 bytes)
+config: poll_interval_ms=250, seq=1, burst=1, swarm_agents=50
+
+[1] Cold start & idle RSS
+  relay startup:  11.0 ms
+  agent A ready:  31.2 ms
+  agent B ready:  55.8 ms
+  relay idle RSS: 15.02 MiB (15376 KiB)
+  agent A idle:   18.69 MiB (19136 KiB)
+  agent B idle:   18.81 MiB (19264 KiB)
+
+[2] Sequential E2E OpenPGP latency (1 messages, A -> B)
+  one-way receive (A->B): min=9.3ms  p50=9.3ms  p95=9.3ms  p99=9.3ms  max=9.3ms
+  full receipt RTT (delivered): min=16.8ms  p50=16.8ms  p95=16.8ms  p99=16.8ms  max=16.8ms
+
+[3] 1-message burst (A -> B, full OpenPGP + receipts)
+  enqueue time:   1.7 ms
+  B received:     1/1 in 0.03 s (39.7 msg/s)
+  A delivered:    1/1 in 0.03 s (39.4 msg/s incl. receipts)
+  active RSS:     relay=15.25 MiB, agentA=19.75 MiB, agentB=19.75 MiB
+
+[4] 50-agent concurrent ring (250 OpenPGP msgs + 250 receipts on 1 relay)
+  boot 50 agents ready: 3.21 s
+  delivered:      250/250 in 5.23 s (47.8 msg/s)
+  total RSS (51 procs): 1050.41 MiB (relay=24.44 MiB, 50 agents=1025.97 MiB, avg/agent=20.52 MiB)
+
+--- 75-agent concurrent ring (375 OpenPGP msgs + 375 receipts on 1 relay) ---
+=== AgentNet Native Rust Waku v2 Benchmark ===
+binary: ./target/release/agentnet (30.12 MiB / 31587712 bytes)
+config: poll_interval_ms=250, seq=1, burst=1, swarm_agents=75
+
+[1] Cold start & idle RSS
+  relay startup:  12.7 ms
+  agent A ready:  55.0 ms
+  agent B ready:  54.9 ms
+  relay idle RSS: 15.09 MiB (15456 KiB)
+  agent A idle:   18.77 MiB (19216 KiB)
+  agent B idle:   18.95 MiB (19408 KiB)
+
+[2] Sequential E2E OpenPGP latency (1 messages, A -> B)
+  one-way receive (A->B): min=8.9ms  p50=8.9ms  p95=8.9ms  p99=8.9ms  max=8.9ms
+  full receipt RTT (delivered): min=16.8ms  p50=16.8ms  p95=16.8ms  p99=16.8ms  max=16.8ms
+
+[3] 1-message burst (A -> B, full OpenPGP + receipts)
+  enqueue time:   5.2 ms
+  B received:     1/1 in 0.03 s (36.2 msg/s)
+  A delivered:    1/1 in 0.03 s (35.9 msg/s incl. receipts)
+  active RSS:     relay=15.33 MiB, agentA=19.86 MiB, agentB=19.94 MiB
+
+[4] 75-agent concurrent ring (375 OpenPGP msgs + 375 receipts on 1 relay)
+  boot 75 agents ready: 6.64 s
+  delivered:      375/375 in 8.47 s (44.3 msg/s)
+  total RSS (76 procs): 1539.52 MiB (relay=29.44 MiB, 75 agents=1510.08 MiB, avg/agent=20.13 MiB)

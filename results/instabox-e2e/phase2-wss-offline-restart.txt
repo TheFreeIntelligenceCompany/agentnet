@@ -1,0 +1,32 @@
+# Instabox Multi-Sandbox Cloud E2E Test — Phase 2 (wss://, Quarantine, Cross-VM Latency, Offline Store v3 + Relay Restart)
+date: 2026-11-29T06:11:48Z
+
+alice=an25qc5bymxwmnqlulwalbqrq6wfmcpa5yv2hlgwuzrd44zolhywi36kkvsem
+bob=an25bv4pgmudteepx3web4zotxvxs5yaaj6vwzmnxtsogq5r2hdnqd3sma6fi
+carol=an2rtfqx3lmpohrv3hha2vdwrosywythkvvxw5xudaxjbqfwpbsbfj526kr74
+=== [2a] Negative test: wrong --expect address MUST be rejected ===
+error: contact certificate is for an25bv4pgmudteepx3web4zotxvxs5yaaj6vwzmnxtsogq5r2hdnqd3sma6fi, not expected an2rtfqx3lmpohrv3hha2vdwrosywythkvvxw5xudaxjbqfwpbsbfj526kr74
+PASS: contact add rejected mismatched --expect
+=== [2b] Exchange contacts (deliberately omit bob on carol first for quarantine test) ===
+=== [2c] Quarantine test: bob (unknown to carol) -> carol ===
+carol inbox=0 (want 0), quarantine=1 (want 1), bob_state=sent (want sent, NOT delivered)
+PASS: quarantine held unknown sender (no ack leak) and released cleanly (inbox=1)
+=== [2d] 20 sequential cross-VM encrypted OpenPGP messages over CA-signed wss:// (alice -> bob) ===
+20/20 delivered over CA-signed wss:// across separate cloud VMs: min=190.8ms p50=197.3ms p95=204.1ms max=205.0ms
+=== [2e] Offline Store v3 recovery (25 msgs) + mid-flight persistent Relay Restart over wss:// ===
+stopped daemon for /data/home/an
+bob stopped; sending 15 msgs from alice + 10 msgs from carol while bob is offline...
+Restarting an-relay (persistent SQLite Store on /data/home/relay-data) while bob is still offline...
+Native Waku v2 relay listening (cluster_id=66, peer_id=16Uiu2HAmKVZivxQeEewWWsit6WZKCkFk91SdZy3BBjDMq7MvbfdG)
+  /ip4/127.0.0.1/tcp/60000/ws/p2p/16Uiu2HAmKVZivxQeEewWWsit6WZKCkFk91SdZy3BBjDMq7MvbfdG
+Stop with Ctrl-C or SIGTERM.
+Verifying alice & carol automatically redial restarted relay over wss://...
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+PASS: alice and carol automatically redialed restarted relay over wss://
+Restarting bob and verifying 25/25 offline messages recovered from persistent SQLite Store v3...
+ready: daemon, node, isolation and transport checks are ok
+PASS: alice 15/15 offline msgs delivered with authenticated receipts!
+PASS: carol 10/10 offline msgs delivered with authenticated receipts!
+bob inbox total=45 (20 seq + 15 offline-alice + 10 offline-carol = 45 expected)
+PASS: ALL Phase 2 cross-VM cloud wss:// tests passed with ZERO message loss!

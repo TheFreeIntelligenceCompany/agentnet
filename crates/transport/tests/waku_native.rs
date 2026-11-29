@@ -627,3 +627,155 @@ async fn evicted_store_cursor_returns_error_not_empty_page() {
 
     relay.shutdown().await;
 }
+
+#[tokio::test]
+async fn hub_relay_delivers_live_to_20_concurrent_clients_without_pruning() {
+    let relay = NativeWakuRelay::start(NativeRelayConfig {
+        listen_addrs: vec!["/ip4/127.0.0.1/tcp/0".into()],
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let relay_maddr = relay.multiaddrs()[0].clone();
+    let topic = ContentTopic::new("/agentnet/1/inbox-fanout/proto").unwrap();
+
+    // Connect 20 independent leaf clients to the single hub relay (well above
+    // the legacy mesh_n_high=12 cap that used to prune peers 13..20).
+    let mut clients = Vec::with_capacity(20);
+    for _ in 0..20 {
+        let c = NativeWakuTransport::start(client_cfg(&relay_maddr))
+            .await
+            .unwrap();
+        c.subscribe(&topic).await.unwrap();
+        clients.push(c);
+    }
+    for c in &clients {
+        wait_ready(c, Duration::from_secs(10)).await;
+    }
+    // Wait past several GossipSub heartbeats (500ms) so any pruning would have occurred.
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+
+    let payload = b"broadcast-to-all-20-leaf-peers".to_vec();
+    let receipt = clients[0].publish(&topic, &payload).await.unwrap();
+
+    // Every single one of the other 19 peers must receive the frame LIVE within 3s.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    for (idx, c) in clients.iter().enumerate().skip(1) {
+        let mut got = false;
+        while tokio::time::Instant::now() < deadline {
+            let frames = c.poll(&topic).await.unwrap();
+            if frames
+                .iter()
+                .any(|f| f.transport_id == receipt.transport_id && f.payload == payload)
+            {
+                got = true;
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            let _ =
+                tokio::time::timeout(remaining.min(Duration::from_millis(100)), c.wait_inbound())
+                    .await;
+        }
+        assert!(
+            got,
+            "leaf client #{idx} did not receive live frame (pruned out of hub relay mesh?)"
+        );
+    }
+
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn multi_relay_failover_continues_live_and_store_after_primary_relay_dies() {
+    let relay1 = NativeWakuRelay::start(NativeRelayConfig {
+        listen_addrs: vec!["/ip4/127.0.0.1/tcp/0".into()],
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let relay2 = NativeWakuRelay::start(NativeRelayConfig {
+        listen_addrs: vec!["/ip4/127.0.0.1/tcp/0".into()],
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let r1 = relay1.multiaddrs()[0].clone();
+    let r2 = relay2.multiaddrs()[0].clone();
+
+    let dual_cfg = || NativeWakuConfig {
+        mode: NetworkMode::Private,
+        static_peers: vec![r1.clone(), r2.clone()],
+        redial_interval: Duration::from_millis(300),
+        ..Default::default()
+    };
+
+    let a = NativeWakuTransport::start(dual_cfg()).await.unwrap();
+    let b = NativeWakuTransport::start(dual_cfg()).await.unwrap();
+    let topic = ContentTopic::new("/agentnet/1/inbox-ha/proto").unwrap();
+    a.subscribe(&topic).await.unwrap();
+    b.subscribe(&topic).await.unwrap();
+
+    // Wait until both A and B are connected to BOTH relays.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let sa = a.status().await;
+        let sb = b.status().await;
+        let ca = sa.peers.iter().filter(|p| p.connected).count();
+        let cb = sb.peers.iter().filter(|p| p.connected).count();
+        if sa.ready && sb.ready && ca == 2 && cb == 2 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "clients did not connect to both relays: a={sa:?} b={sb:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    // Kill primary relay1 mid-session.
+    relay1.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Live publish + receive AND Store v3 query must seamlessly continue via relay2.
+    let payload = b"after-relay1-shutdown".to_vec();
+    let rec = a.publish(&topic, &payload).await.unwrap();
+    let recv_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let frames = b.poll(&topic).await.unwrap();
+        if frames
+            .iter()
+            .any(|f| f.transport_id == rec.transport_id && f.payload == payload)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < recv_deadline,
+            "B did not receive live frame via surviving relay2"
+        );
+        let _ = tokio::time::timeout(Duration::from_millis(100), b.wait_inbound()).await;
+    }
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let hist = b
+        .history(&HistoryQuery {
+            topic: topic.clone(),
+            start_ns: rec.timestamp_ns - 5_000_000_000,
+            end_ns: rec.timestamp_ns + 5_000_000_000,
+            cursor: None,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert!(
+        hist.frames
+            .iter()
+            .any(|f| f.transport_id == rec.transport_id && f.payload == payload),
+        "surviving relay2 Store v3 must serve frame after relay1 died"
+    );
+
+    relay2.shutdown().await;
+}

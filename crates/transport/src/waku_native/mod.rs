@@ -29,7 +29,7 @@ use futures::StreamExt;
 use libp2p::gossipsub;
 use libp2p::ping;
 use libp2p::request_response::{self, OutboundRequestId};
-use libp2p::swarm::{ConnectionId, SwarmEvent};
+use libp2p::swarm::SwarmEvent;
 use libp2p::PeerId;
 use prost::Message;
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -351,7 +351,6 @@ fn mark_verified(
 async fn run_swarm_loop(mut ctx: SwarmCtx) {
     let mut connected: HashSet<PeerId> = HashSet::new();
     let mut verified_peers: HashSet<PeerId> = HashSet::new();
-    let mut ping_failures: HashMap<ConnectionId, u8> = HashMap::new();
     let mut last_dial_error: Option<String> = None;
     let mut pending_store: HashMap<
         OutboundRequestId,
@@ -495,8 +494,7 @@ async fn run_swarm_loop(mut ctx: SwarmCtx) {
                             WakuMetadataMessage::single(ctx.cfg.cluster_id, ctx.cfg.shard),
                         );
                     }
-                    SwarmEvent::ConnectionClosed { peer_id, connection_id, num_established, .. } => {
-                        ping_failures.remove(&connection_id);
+                    SwarmEvent::ConnectionClosed { peer_id, num_established, .. } => {
                         if num_established == 0 {
                             connected.remove(&peer_id);
                             verified_peers.remove(&peer_id);
@@ -512,23 +510,22 @@ async fn run_swarm_loop(mut ctx: SwarmCtx) {
                         connection,
                         result,
                     })) => match result {
-                        Ok(_) => {
-                            ping_failures.remove(&connection);
+                        Ok(_) => {}
+                        Err(ping::Failure::Unsupported) => {
+                            tracing::debug!(%peer, ?connection, "peer does not support libp2p ping");
                         }
                         Err(err) => {
-                            let count = ping_failures.entry(connection).or_insert(0);
-                            *count = count.saturating_add(1);
-                            let is_timeout = matches!(err, ping::Failure::Timeout);
-                            if is_timeout || *count >= 2 {
-                                tracing::warn!(
-                                    %peer,
-                                    ?connection,
-                                    error = %err,
-                                    "closing stale client connection after ping failure"
-                                );
-                                ping_failures.remove(&connection);
-                                let _ = ctx.swarm.close_connection(connection);
-                            }
+                            // libp2p-ping 0.48 already swallows the first consecutive
+                            // failure internally, so any emitted Err indicates >=2
+                            // consecutive ping failures (including substream negotiation
+                            // timeout after a silent blackhole). Close immediately.
+                            tracing::warn!(
+                                %peer,
+                                ?connection,
+                                error = %err,
+                                "closing stale client connection after ping failure"
+                            );
+                            let _ = ctx.swarm.close_connection(connection);
                         }
                     },
                     SwarmEvent::Behaviour(WakuBehaviourEvent::Metadata(ev)) => match ev {

@@ -1,0 +1,28 @@
+# Native Rust Waku v2 — Resilience Scenarios (Multi-Relay HA Failover, 150-msg Multi-Page Store v3, Strict Eviction, Live MCP Stdio E2E)
+date: 2026-11-29T06:37:29Z
+host: Darwin Dennisons-M1-Pro---podcast-2.local 25.6.0 Darwin Kernel Version 25.6.0: Fri Jul 31 19:18:49 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T6000 arm64
+
+=== [Scenario 1] Multi-Relay HA Failover (2 Relays, Live Kill + Failback) ===
+  both relays connected: connected_peers=2 (native libp2p ready (2 verified peer(s), /waku/2/rs/66/0))
+  [1a] both relays up: 5/5 delivered in 0.16s
+  [1b] Relay 1 killed mid-stream: 10/10 delivered via Relay 2 in 3.14s (ZERO interruption)
+  [1c] Relay 1 restarted and auto-redialed by A & B in 0.54s
+  [1d] Relay 2 killed mid-stream: 10/10 delivered via Relay 1 in 7.90s (ZERO interruption)
+  [1e] Offline Store v3 recovery on surviving Relay 1: 10/10 delivered in 0.11s
+PASS: Scenario 1 (Multi-Relay HA Failover) 100% succeeded!
+
+=== [Scenario 2] Multi-Page Store v3 Catch-Up (150 offline msgs) + Eviction Limit ===
+  [2a] enqueued 150 offline OpenPGP msgs in 2.47s
+  [2a] all 150 published to relay Store in 2.49s; restarting B...
+  [2a] PASS: B recovered 150/150 across multi-page Store v3 + 150/150 receipts in 5.44s!
+  [2b] PASS: --retention-capacity 20 strictly enforced (20/35 retained while both offline) + post-eviction live msg delivered!
+
+=== [Scenario 3] Live MCP Stdio E2E (--embedded AND daemon-attached) ===
+  A(--embedded): MCP initialize + tools/list (15 tools) OK (zero stdout pollution)
+  B(daemon): MCP initialize + tools/list (15 tools) OK (zero stdout pollution)
+  A(--embedded) ready via MCP network_status in 0.00s
+  A(--embedded) -> B(daemon) MCP roundtrip + receipt delivered in 0.11s
+  both MCP processes exited cleanly (code 0) on stdin EOF!
+PASS: Scenario 3 (Live MCP Stdio E2E) 100% succeeded!
+
+ALL 3 STRESS/RESILIENCE SCENARIOS PASSED!

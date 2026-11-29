@@ -1,0 +1,62 @@
+# Instabox Multi-Sandbox Cloud E2E Test — Phase 3 (Key Rotation, Triggers, Signed Webhook, HTTP MCP, Discovery, Export/Import/Replay Guard, Revocation)
+date: 2026-11-29T06:14:51Z
+
+Note: [3a] rotate-kem --revoke-previous + live contact.update propagation over wss:// already passed (bob -> alice delivered on rotated subkey).
+
+=== [3b] Triggers + Signed HMAC-SHA256 Webhook verification (raw secret bytes, zero plaintext leakage) ===
+{"trigger_id":"ca55c223-d69e-4168-8c94-3724178da17a","sender":"an25qc5bymxwmnqlulwalbqrq6wfmcpa5yv2hlgwuzrd44zolhywi36kkvsem","message_type":null,"conversation_id":null,"correlation_id":null,"target_session":"worker-1","once":true,"state":"active","match_count":0,"created_at":1795932896053,"expires_at":1795936496053}
+{"event_id": "3d087ab6-b34c-4e34-8e5e-47de6b3fe522", "hmac_valid": true, "leaked_plaintext": false, "body": {"event_id": "3d087ab6-b34c-4e34-8e5e-47de6b3fe522", "cursor": "ZXZlbnQ6NDk", "event_type": "trigger.matched", "agent_id": "an25bv4pgmudteepx3web4zotxvxs5yaaj6vwzmnxtsogq5r2hdnqd3sma6fi", "message_id": "58694f9a-a318-4cee-a62b-6df61cbc2773", "trigger_id": "ca55c223-d69e-4168-8c94-3724178da17a", "target_session": "worker-1", "timestamp": 1795932897097}}
+PASS: signed HMAC-SHA256 webhook delivered trigger.matched with valid signature and ZERO plaintext leakage!
+=== [3c] Loopback HTTP MCP auth (401 unauth + bearer initialize & tools/list) ===
+unauth_mcp_http_code=401
+mcp_init_ok: data: id: 0retry: 3000data: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{"resources":{"subscribe":true},"tools":{}},"serverInfo":{"name":"agentn
+PASS: loopback HTTP MCP rejected unauthenticated 401 and answered authenticated initialize!
+=== [3d] Opt-in Discovery across cloud VMs over wss:// ===
+{"topic":"agents","seq":1,"issued_at":1795932900421,"expires_at":1795936500421,"capabilities":[{"name":"code-review","description":"Rust_security"}]}
+FAIL: alice did not discover bob advert: {"agents":[{"address":"an25bv4pgmudteepx3web4zotxvxs5yaaj6vwzmnxtsogq5r2hdnqd3sma6fi","display_name":"bob-cloud","capabilities":[{"name":"code-review","description":"Rust_security"}],"contact_record":"xioGawvBzRsAAAAgq0RPCEEOEHoGIOw9yROVR6pyfKeIAlkGhKR3avQsFrLCpgYfGwoAAAA3BYJrC8HNAwsJBwMVCggCmwMCHgkiIQboa8eZlBzIR992IHmXTvW8u4ABPq2yxt5ycaHY6ONsBwAAAAAYpyCA_QexzEfRQMJm9tlQVY93nKlmALzwfdVxut99zfrNZ77rq0Vs37J5-KXSjTGCAVq4Wb5z1F_DsuGA7c2P0wklqG3lcvaKceby6G6cG0PYlS5g2NAdBoS4p5QEvOwzbQ_OKgZrC8HNGQAAACCxb0M5m7Bpi9pWIzOG-kooOaacwICtCyc7EXSQWsXgQMKhBhgbCgAAADIFgmsLwc0FiQHhM4ACmwQiIQboa8eZlBzIR992IHmXTvW8u4ABPq2yxt5ycaHY6ONsBwAAAAAOWSC9AamjnwTONH_QOMqklkD5bGJCz93i3kYl6WNeEFUNtLcSVV_h_xBQjbJ6mzL3HhzR2453d5uO-qTyC-Uie2htrW_E4vLPeM7m1XMQOtkwv2XBfcCm78AO-VE68YzHtgU","issued_at":1795932900421,"expires_at":1795936500421,"is_contact":true,"trust":"trusted"}],"next_cursor":"YWR2ZXJ0OjE","has_more":false}
+=== [3d] Opt-in Discovery across cloud VMs over wss:// (verify + withdraw) ===
+PASS: alice discovered bob-cloud (code-review) across cloud VMs over wss://!
+PASS: bob advert withdrawn and disappeared on alice!
+=== [3e] Identity Export (age) -> Import (replay guard) -> doctor --accept-rollback ===
+stopped daemon for /data/home/an
+{"address":"an2rtfqx3lmpohrv3hha2vdwrosywythkvvxw5xudaxjbqfwpbsbfj526kr74","file":"/tmp/carol.age"}
+{
+  "address": null,
+  "backend": null
+}
+error: invalid configuration: network: protocol error: invalid libp2p peer id "null": base-58 decode error: provided string contained invalid character 'l' at byte 2
+RELAY_WSS=/dns4/60000-agrcl2ggmsxq24ywyklgesve5q.instabox.tech/tcp/443/wss/p2p/16Uiu2HAmKVZivxQeEewWWsit6WZKCkFk91SdZy3BBjDMq7MvbfdG
+=== [3e] Identity Export (age) -> Import (replay guard) -> doctor --accept-rollback ===
+{"address":"an2rtfqx3lmpohrv3hha2vdwrosywythkvvxw5xudaxjbqfwpbsbfj526kr74","file":"/tmp/carol.age"}
+{"address":"an2rtfqx3lmpohrv3hha2vdwrosywythkvvxw5xudaxjbqfwpbsbfj526kr74","data_dir":"/data/home/an-carol-restored","peers_configured":true,"replay_guard":true}
+[warn] replay guard: this data directory was created by `identity import`: the first start enters guard mode (no dedupe history)
+=== [3e cont] doctor --accept-rollback on restored carol dir ===
+[ok  ] data dir permissions: directory 0700, files 0600
+[ok  ] config: /data/home/an-carol-restored/agentnet.toml valid (public mode, 1 peer(s))
+[ok  ] identity: address an2rtfqx3lmpohrv3hha2vdwrosywythkvvxw5xudaxjbqfwpbsbfj526kr74
+[ok  ] encryption subkey: expires in 364 day(s)
+[ok  ] replay guard: inactive (no store yet)
+[warn] single instance: the same identity running in two data directories cannot be detected or prevented (the data-dir lock only covers one directory); both would receive, persist and acknowledge every message independently and may both fire triggers
+       -> run each identity in exactly one place; to move it, stop the old daemon first and copy agentnet.db + agentnet.generation or use `identity export/import`
+[warn] daemon socket: the AgentNet daemon is not running (cannot connect to /data/home/an-carol-restored/agentnet.sock); start it with `agentnet --data-dir /data/home/an-carol-restored serve`
+       -> run `agentnet --data-dir /data/home/an-carol-restored serve`
+[skip] node reachable: embedded native libp2p transport starts inside `agentnet serve`
+       -> run `agentnet --data-dir /data/home/an-carol-restored serve`
+[ok  ] clock: plausible (the node sent no Date header to compare)
+[skip] isolation: needs the running daemon
+       -> run `agentnet --data-dir /data/home/an-carol-restored serve`
+[skip] peers == allowlist: needs the running daemon
+       -> run `agentnet --data-dir /data/home/an-carol-restored serve`
+[skip] history sync: needs the running daemon
+       -> run `agentnet --data-dir /data/home/an-carol-restored serve`
+[skip] transport ready: needs the running daemon
+       -> run `agentnet --data-dir /data/home/an-carol-restored serve`
+[skip] local inbox database: needs the running daemon
+       -> run `agentnet --data-dir /data/home/an-carol-restored serve`
+0 failing, 2 warning(s)
+[ok  ] replay guard: inactive (no store yet)
+PASS: age export/import, replay guard, and --accept-rollback succeeded!
+accepted: the next start will not hold older messages (held messages are released); frames replayed from before the rollback may be accepted again within their TTL
+=== [3f] Identity Revocation (identity revoke) + Tombstone Propagation across cloud VMs over wss:// ===
+{"address":"an2rtfqx3lmpohrv3hha2vdwrosywythkvvxw5xudaxjbqfwpbsbfj526kr74","revocation":"xioGawvBzxsAAAAgfk_wfq61EmLJicBNlL4pih5aetVNnwAjGFfEC0zcM-DCtQYgGwoAAABGBYJrC8NVHB0AY2xvdWQtZTJlLWNvbXByb21pc2UtZHJpbGwiIQaMywvtbHuPGuznBqo7RdLFsTOqtb27egwXSGBbPDIJUwAAAAAPhyDI57whz3x5jDnnW3cytyOOyRIN1vRhdDTd5YNQKKblXX-hXp9epqWqkPqTK9NDRIfixM4r-Ay4IFL_DCBkFPk9hjBZhHlyDask60JmmFCYGTzRX2XkKfNlgZlIQiFk4wfCpgYfGwoAAAA3BYJrC8HPAwsJBwMVCggCmwMCHgkiIQaMywvtbHuPGuznBqo7RdLFsTOqtb27egwXSGBbPDIJUwAAAACP4SB9GjCVG1ABV5C08vfF1VkF8465FzHXwr0CNIbEt_NicXeItD7JaDPPhanzHA5DEzcXxejh2WiXx9eSLnZGaZmdoPp4a4kAOrg_tVkszDJUdz04r2Tdi42qCjw5Vp_1Cw_OKgZrC8HPGQAAACCDTJNz3FLnCcDzsrqHyV3IFsDwzeLuQNIUqpT-m-IlD8KhBhgbCgAAADIFgmsLwc8FiQHhM4ACmwQiIQaMywvtbHuPGuznBqo7RdLFsTOqtb27egwXSGBbPDIJUwAAAAAnfiAiF6_mKvjbsL8NPkHj24aSJNy6uzLhnG4LrZ96uJCjnYA7qQE8qcLmqTNyrhlFiwC49zwt3eNPU2W1fp1Qh4zaPMRBz6vnvWv0tpja1LGhPIDt16mjz4j4pBkHn4E5xAk"}
+FAIL: revocation tombstone did not propagate (alice= bob=)

@@ -1,0 +1,62 @@
+# Native Rust Waku v2 Benchmark (static x86_64-unknown-linux-musl crypto-rust + event-driven wait_inbound, Linux x86_64)
+date: 2026-11-29T06:22:34Z
+uname: Linux instabox-an-relay 6.18.60-instabox #1 SMP PREEMPT_DYNAMIC 2026-10-30 00:00:00 UTC x86_64 GNU/Linux
+rustc: rustc 1.99.0 (b940084d7 2026-09-28)
+stripped_bytes: 30339760
+file: /usr/local/bin/agentnet: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, BuildID[sha1]=369702a08134e417b3a7b4ab53553cce90790411, stripped
+
+--- RUN 1: default poll_interval_ms = 250 (event-driven wait_inbound) ---
+=== AgentNet Native Rust Waku v2 Benchmark ===
+binary: /usr/local/bin/agentnet (28.93 MiB / 30339760 bytes)
+config: poll_interval_ms=250, seq=30, burst=100, swarm_agents=10
+
+[1] Cold start & idle RSS
+  relay startup:  3.8 ms
+  agent A ready:  27.3 ms
+  agent B ready:  27.9 ms
+  relay idle RSS: 13.67 MiB (13996 KiB)
+  agent A idle:   17.55 MiB (17972 KiB)
+  agent B idle:   17.52 MiB (17936 KiB)
+
+[2] Sequential E2E OpenPGP latency (30 messages, A -> B)
+  one-way receive (A->B): min=6.7ms  p50=7.6ms  p95=8.7ms  p99=11.1ms  max=11.1ms
+  full receipt RTT (delivered): min=6.9ms  p50=7.8ms  p95=9.0ms  p99=11.2ms  max=11.2ms
+
+[3] 100-message burst (A -> B, full OpenPGP + receipts)
+  enqueue time:   89.9 ms
+  B received:     100/100 in 0.25 s (404.9 msg/s)
+  A delivered:    100/100 in 0.53 s (188.1 msg/s incl. receipts)
+  active RSS:     relay=15.91 MiB, agentA=19.80 MiB, agentB=19.89 MiB
+
+[4] 10-agent concurrent ring (50 OpenPGP msgs + 50 receipts on 1 relay)
+  boot 10 agents ready: 0.31 s
+  delivered:      50/50 in 0.16 s (304.8 msg/s)
+  total RSS (11 procs): 202.29 MiB (relay=17.62 MiB, 10 agents=184.67 MiB, avg/agent=18.47 MiB)
+
+--- RUN 2: low-latency poll_interval_ms = 20 (event-driven wait_inbound) ---
+=== AgentNet Native Rust Waku v2 Benchmark ===
+binary: /usr/local/bin/agentnet (28.93 MiB / 30339760 bytes)
+config: poll_interval_ms=20, seq=30, burst=100, swarm_agents=10
+
+[1] Cold start & idle RSS
+  relay startup:  3.9 ms
+  agent A ready:  27.3 ms
+  agent B ready:  27.4 ms
+  relay idle RSS: 13.72 MiB (14048 KiB)
+  agent A idle:   17.59 MiB (18008 KiB)
+  agent B idle:   17.58 MiB (18000 KiB)
+
+[2] Sequential E2E OpenPGP latency (30 messages, A -> B)
+  one-way receive (A->B): min=6.1ms  p50=7.7ms  p95=8.5ms  p99=8.7ms  max=8.7ms
+  full receipt RTT (delivered): min=6.2ms  p50=7.8ms  p95=8.9ms  p99=9.0ms  max=9.0ms
+
+[3] 100-message burst (A -> B, full OpenPGP + receipts)
+  enqueue time:   91.0 ms
+  B received:     100/100 in 0.25 s (400.0 msg/s)
+  A delivered:    100/100 in 0.38 s (262.5 msg/s incl. receipts)
+  active RSS:     relay=15.99 MiB, agentA=19.85 MiB, agentB=19.86 MiB
+
+[4] 10-agent concurrent ring (50 OpenPGP msgs + 50 receipts on 1 relay)
+  boot 10 agents ready: 0.32 s
+  delivered:      50/50 in 0.19 s (267.9 msg/s)
+  total RSS (11 procs): 202.55 MiB (relay=17.75 MiB, 10 agents=184.81 MiB, avg/agent=18.48 MiB)

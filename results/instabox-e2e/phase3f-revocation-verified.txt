@@ -1,0 +1,4 @@
+revoked status: alice=true bob=true
+error: the recipient's identity has been revoked (its certificate's primary key is revoked); messages are refused
+PASS: alice refused sending to revoked carol!
+PASS: ALL Phase 3 tests verified!
