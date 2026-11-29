@@ -1,7 +1,7 @@
-# AgentNet spike A1 - transport path (3): Rust adapter -> separately running Logos Delivery node via REST.
+# Elipsis spike A1 - transport path (3): Rust adapter -> separately running Logos Delivery node via REST.
 # LOCALHOST / CONTAINER-NETWORK TEST ONLY. Disposable test nodekeys live in .env (never reuse).
 # Image pinned by digest (amd64 only on Docker Hub; runs under qemu on arm64 hosts).
-name: agentnet-relay
+name: elipsis-relay
 
 x-image: &img wakuorg/nwaku@sha256:cb4d14a22b8c5dad6ebfd86316c4fe33c4be8d68d48f155429c59117fc7c6b73  # tag v0.39.2
 
@@ -19,7 +19,7 @@ services:
       - --store=true
       - --store-message-db-url=sqlite:///data/r1-store.sqlite3
       # SHORT on purpose for tests (retention experiments, small store). A real deployment keeps a week:
-      # `agentnet relay print-config` recommends time:604800;capacity:100000 (docs/relay-setup.md section 6).
+      # `elipsis relay print-config` recommends time:604800;capacity:100000 (docs/relay-setup.md section 6).
       - --store-message-retention-policy=${R1_RETENTION:-time:3600;capacity:5000}
       - --filter=true
       - --lightpush=true

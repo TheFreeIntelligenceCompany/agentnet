@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use agentnet_core::api::*;
 use async_trait::async_trait;
+use elipsis_core::api::*;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -40,30 +40,30 @@ pub fn shell_quote(s: &str) -> String {
     }
 }
 
-/// `agentnet --data-dir <dir> <rest>` with the directory shell-quoted, so a
+/// `elipsis --data-dir <dir> <rest>` with the directory shell-quoted, so a
 /// printed next step targets the same identity.
-pub fn agentnet_command(dir: &Path, rest: &str) -> String {
+pub fn elipsis_command(dir: &Path, rest: &str) -> String {
     format!(
-        "agentnet --data-dir {} {rest}",
+        "elipsis --data-dir {} {rest}",
         shell_quote(&dir.to_string_lossy())
     )
 }
 
 fn unavailable_not_running(sock: &Path) -> ApiError {
-    // The socket is `<data dir>/agentnet.sock`.
+    // The socket is `<data dir>/elipsis.sock`.
     let start = match sock.parent() {
-        Some(dir) => agentnet_command(dir, "serve"),
-        None => "agentnet serve".to_owned(),
+        Some(dir) => elipsis_command(dir, "serve"),
+        None => "elipsis serve".to_owned(),
     };
     ApiError::unavailable(format!(
-        "the AgentNet daemon is not running (cannot connect to {}); start it with `{start}`",
+        "the Elipsis daemon is not running (cannot connect to {}); start it with `{start}`",
         sock.display()
     ))
 }
 
 fn lost() -> ApiError {
     ApiError::unavailable(
-        "the connection to the AgentNet daemon was lost; if it stopped, start it again with `agentnet serve` on the same data directory",
+        "the connection to the Elipsis daemon was lost; if it stopped, start it again with `elipsis serve` on the same data directory",
     )
 }
 
@@ -81,7 +81,7 @@ async fn open_raw(socket: &Path, token_path: &Path, client: &str) -> ApiResult<R
         Ok(t) => t,
         Err(e) => {
             return Err(ApiError::unavailable(format!(
-                "cannot read the control token ({e}); is --data-dir right and has `agentnet init` been run for it?"
+                "cannot read the control token ({e}); is --data-dir right and has `elipsis init` been run for it?"
             )))
         }
     };
@@ -150,7 +150,7 @@ impl RawConn {
         let line = json!({"id": id, "method": method, "params": params}).to_string();
         if line.len() > crate::proto::MAX_REQUEST_LINE {
             return Err(ApiError::new(
-                agentnet_core::api::ErrorCode::TooLarge,
+                elipsis_core::api::ErrorCode::TooLarge,
                 "request exceeds maximum control-socket line length",
             ));
         }
@@ -159,14 +159,14 @@ impl RawConn {
             self.wr.write_all(format!("{line}\n").as_bytes()),
         )
         .await
-        .map_err(|_| ApiError::unavailable("timed out writing request to the AgentNet daemon"))?
+        .map_err(|_| ApiError::unavailable("timed out writing request to the Elipsis daemon"))?
         .map_err(|_| lost())?;
         let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
         loop {
             let Some(v) = tokio::time::timeout_at(deadline, self.recv_wire())
                 .await
                 .map_err(|_| {
-                    ApiError::unavailable("the AgentNet daemon did not answer in time")
+                    ApiError::unavailable("the Elipsis daemon did not answer in time")
                 })??
             else {
                 return Err(lost());
@@ -314,7 +314,7 @@ impl Conn {
         );
         if line.len() > crate::proto::MAX_REQUEST_LINE + 1 {
             return Err(ReqErr::Failed(ApiError::new(
-                agentnet_core::api::ErrorCode::TooLarge,
+                elipsis_core::api::ErrorCode::TooLarge,
                 "request exceeds maximum control-socket line length",
             )));
         }
@@ -343,7 +343,7 @@ impl Conn {
                     .waiters
                     .remove(&id);
                 Err(ReqErr::Failed(ApiError::unavailable(
-                    "the AgentNet daemon did not answer in time",
+                    "the Elipsis daemon did not answer in time",
                 )))
             }
         }
@@ -384,7 +384,7 @@ impl RemoteAgent {
     /// Client for the daemon of `data_dir`.
     pub fn new(data_dir: impl AsRef<Path>) -> Self {
         let d = DataDir::new(data_dir.as_ref());
-        Self::with_paths(d.socket(), d.control_token(), "agentnet-remote")
+        Self::with_paths(d.socket(), d.control_token(), "elipsis-remote")
     }
 
     /// Client with explicit socket and token paths.
@@ -476,7 +476,7 @@ impl RemoteAgent {
     pub async fn import_revocation(
         &self,
         document: &str,
-    ) -> ApiResult<agentnet_core::api::RevocationInfo> {
+    ) -> ApiResult<elipsis_core::api::RevocationInfo> {
         self.call("contacts.import_revocation", json!({"document": document}))
             .await
     }
@@ -517,7 +517,7 @@ impl RemoteAgent {
         Ok(v["released"].as_u64().unwrap_or(0))
     }
     /// `metrics`
-    pub async fn metrics(&self) -> ApiResult<agentnet_core::NodeMetrics> {
+    pub async fn metrics(&self) -> ApiResult<elipsis_core::NodeMetrics> {
         self.call("metrics", json!({})).await
     }
     /// `daemon.status` (version, uptime, webhook state).
@@ -566,7 +566,7 @@ async fn changes_loop(
             return;
         }
         let attempt = async {
-            let mut raw = open_raw(&socket, &token, "agentnet-remote-changes").await?;
+            let mut raw = open_raw(&socket, &token, "elipsis-remote-changes").await?;
             raw.request("changes.subscribe", json!({})).await?;
             ApiResult::Ok(raw)
         };
@@ -714,7 +714,7 @@ impl EventStream {
         Self::connect_with(
             &d.socket(),
             &d.control_token(),
-            "agentnet-events",
+            "elipsis-events",
             since_cursor,
         )
         .await

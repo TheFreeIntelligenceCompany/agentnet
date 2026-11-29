@@ -3,13 +3,13 @@
 
 mod common;
 
-use agentnet_core::api::DeliveryState;
-use agentnet_core::config::UnknownSenders;
-use agentnet_core::crypto::envelope::{Envelope, MESSAGE_TYPE_IDENTITY_REVOKED};
-use agentnet_core::crypto::protection::seal;
-use agentnet_core::crypto::{Identity, VerifiedContact};
-use agentnet_transport::ContentTopic;
 use common::*;
+use elipsis_core::api::DeliveryState;
+use elipsis_core::config::UnknownSenders;
+use elipsis_core::crypto::envelope::{Envelope, MESSAGE_TYPE_IDENTITY_REVOKED};
+use elipsis_core::crypto::protection::seal;
+use elipsis_core::crypto::{Identity, VerifiedContact};
+use elipsis_transport::ContentTopic;
 
 const TTL: i64 = 3_600_000;
 
@@ -112,7 +112,7 @@ async fn m2_a_contacts_own_revocation_is_still_applied_and_counted_per_contact()
 
 // ------------------------------------------------------------------- M3
 
-fn published_by(w: &World, from: &Agent) -> Vec<agentnet_transport::mock::PublishedFrame> {
+fn published_by(w: &World, from: &Agent) -> Vec<elipsis_transport::mock::PublishedFrame> {
     w.net
         .published_frames()
         .into_iter()
@@ -147,7 +147,7 @@ async fn m3_a_mutated_duplicate_is_not_re_acked_but_a_byte_identical_retry_is() 
     let acks_before = b.n("outbox");
     w.advance(40_000); // past the 30 s re-ack interval
 
-    let mutated = agentnet_core::crypto::testing::prepend_foreign_pkesks(&frame, 1);
+    let mutated = elipsis_core::crypto::testing::prepend_foreign_pkesks(&frame, 1);
     assert_ne!(mutated, frame);
     inject(&w, &b, &mutated);
     b.node.step_receive().await.unwrap();
@@ -256,7 +256,7 @@ async fn l5_a_directory_failure_fails_the_open_with_a_store_error() {
 /// the same path as `identity.revoked`: revocation row, pending sends failed.
 #[tokio::test]
 async fn l6_a_revocation_through_contact_update_is_applied_like_identity_revoked() {
-    use agentnet_core::crypto::envelope::MESSAGE_TYPE_CONTACT_UPDATE;
+    use elipsis_core::crypto::envelope::MESSAGE_TYPE_CONTACT_UPDATE;
     let w = World::new();
     let a = w.agent("a", cfg());
     let b = w.agent("b", cfg());
@@ -315,10 +315,10 @@ async fn l6_a_frame_sealed_to_an_expired_subkey_is_not_republished() {
 /// sends afterwards must not open with the first subkey's secret.
 #[tokio::test]
 async fn m1_a_stale_contact_update_does_not_resurrect_a_revoked_subkey() {
-    use agentnet_core::crypto::{
+    use elipsis_core::crypto::{
         Address, MessageProtection, OpenLimits, OpenPgpProtection, SenderDirectory,
     };
-    use agentnet_core::error::OpenError;
+    use elipsis_core::error::OpenError;
     struct Pinned(Vec<VerifiedContact>);
     impl SenderDirectory for Pinned {
         fn certificate(&self, a: &Address) -> Option<VerifiedContact> {
@@ -351,7 +351,7 @@ async fn m1_a_stale_contact_update_does_not_resurrect_a_revoked_subkey() {
             &w,
             &b,
             &a,
-            agentnet_core::crypto::envelope::MESSAGE_TYPE_CONTACT_UPDATE,
+            elipsis_core::crypto::envelope::MESSAGE_TYPE_CONTACT_UPDATE,
             &original,
         ),
     );
@@ -397,8 +397,8 @@ async fn m1_a_stale_contact_update_does_not_resurrect_a_revoked_subkey() {
 /// to verify it; `trusted` needs `expected_address`.
 #[tokio::test]
 async fn l9_first_contact_without_expected_address_is_untrusted() {
-    use agentnet_core::api::ErrorCode;
-    use agentnet_core::api::{AddContactRequest, AgentApi, Trust};
+    use elipsis_core::api::ErrorCode;
+    use elipsis_core::api::{AddContactRequest, AgentApi, Trust};
     let w = World::new();
     let a = w.agent("a", cfg());
     let b = w.agent("b", cfg());
@@ -442,7 +442,7 @@ async fn l9_first_contact_without_expected_address_is_untrusted() {
 
 #[tokio::test]
 async fn review_add_contact_with_revoked_unknown_cert_persists_revocation() {
-    use agentnet_core::api::{AddContactRequest, AgentApi, ErrorCode};
+    use elipsis_core::api::{AddContactRequest, AgentApi, ErrorCode};
     let w = World::new();
     let a = w.agent("a", cfg());
     let b = w.agent("b", cfg());
@@ -490,7 +490,7 @@ async fn review_backward_clock_step_does_not_wedge_history_sync() {
 
 #[tokio::test]
 async fn review_rollback_refreshes_existing_old_guard_row() {
-    use agentnet_core::api::AgentApi;
+    use elipsis_core::api::AgentApi;
     let w = World::new();
     let a = w.agent("a", cfg());
     let b = w.agent("b", cfg());
@@ -498,8 +498,8 @@ async fn review_rollback_refreshes_existing_old_guard_row() {
     // Plant an old guard row and snapshot the DB at generation 0.
     let t0 = w.now_ms();
     let snap = a.store_path.with_extension("snap");
-    let sp = agentnet_core::guard::sidecar_path(&a.store_path);
-    agentnet_core::guard::mark_imported(&a.store_path).unwrap();
+    let sp = elipsis_core::guard::sidecar_path(&a.store_path);
+    elipsis_core::guard::mark_imported(&a.store_path).unwrap();
     let a = w.reopen(a, cfg());
     assert!(a
         .node
@@ -514,9 +514,9 @@ async fn review_rollback_refreshes_existing_old_guard_row() {
     // Advance 2 days and advance the sidecar generation to 50.
     w.advance(2 * 86_400_000);
     let t2 = w.now_ms();
-    agentnet_core::guard::write_sidecar(
+    elipsis_core::guard::write_sidecar(
         &sp,
-        &agentnet_core::guard::Sidecar {
+        &elipsis_core::guard::Sidecar {
             generation: 50,
             guard: None,
         },
@@ -532,7 +532,7 @@ async fn review_rollback_refreshes_existing_old_guard_row() {
         .unwrap()
         .replay_guard
         .expect("fresh rollback guard must be active");
-    assert_eq!(g.reason, agentnet_core::guard::REASON_ROLLBACK);
+    assert_eq!(g.reason, elipsis_core::guard::REASON_ROLLBACK);
     assert!(
         g.since >= t2 && g.since > t0,
         "guard.since must advance to t2 ({t2}), got {}",

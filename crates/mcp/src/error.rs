@@ -19,7 +19,7 @@
 //!
 //! Only the already-sanitized [`ApiError::message`] is ever forwarded.
 
-use agentnet_core::api::{ApiError, ErrorCode};
+use elipsis_core::api::{ApiError, ErrorCode};
 use rmcp::{
     handler::server::tool::IntoCallToolResult,
     model::{CallToolResponse, CallToolResult, ContentBlock, ProtocolVersion},

@@ -2,16 +2,16 @@
 
 mod common;
 
-use agentnet_core::api::*;
-use agentnet_core::config::UnknownSenders;
-use agentnet_core::contact::VerifiedContact;
-use agentnet_core::crypto::protection::seal;
-use agentnet_core::crypto::testing as t;
-use agentnet_core::envelope::{Envelope, MESSAGE_TYPE_ACK_RECEIVED, MESSAGE_TYPE_MESSAGE};
-use agentnet_core::identity::Identity;
-use agentnet_core::FrameOutcome;
-use agentnet_transport::{ContentTopic, FrameSource, InboundFrame};
 use common::*;
+use elipsis_core::api::*;
+use elipsis_core::config::UnknownSenders;
+use elipsis_core::contact::VerifiedContact;
+use elipsis_core::crypto::protection::seal;
+use elipsis_core::crypto::testing as t;
+use elipsis_core::envelope::{Envelope, MESSAGE_TYPE_ACK_RECEIVED, MESSAGE_TYPE_MESSAGE};
+use elipsis_core::identity::Identity;
+use elipsis_core::FrameOutcome;
+use elipsis_transport::{ContentTopic, FrameSource, InboundFrame};
 
 struct Forge<'a> {
     w: &'a World,
@@ -50,7 +50,7 @@ impl Forge<'_> {
 
 fn frame(payload: Vec<u8>, id: u8) -> InboundFrame {
     InboundFrame {
-        topic: ContentTopic::new("/agentnet/1/inbox-00/proto").unwrap(),
+        topic: ContentTopic::new("/elipsis/1/inbox-00/proto").unwrap(),
         payload,
         timestamp_ns: 1,
         transport_id: [id; 32],
@@ -303,7 +303,7 @@ async fn time_checks_skew_expiry_ttl() {
 
 async fn unknown_sender_setup(
     policy: UnknownSenders,
-    extra: impl FnOnce(&mut agentnet_core::NodeConfig),
+    extra: impl FnOnce(&mut elipsis_core::NodeConfig),
 ) -> (World, Agent, Agent) {
     let w = World::new();
     let x = w.agent("x", cfg());
@@ -685,7 +685,7 @@ async fn quarantine_listing_is_paged_within_a_byte_budget() {
             .unwrap();
         let bytes = serde_json::to_vec(&page).unwrap().len();
         assert!(
-            bytes <= agentnet_core::api::MAX_QUARANTINE_PAGE_BYTES + 4096,
+            bytes <= elipsis_core::api::MAX_QUARANTINE_PAGE_BYTES + 4096,
             "page of {bytes} bytes exceeds the budget"
         );
         assert!(!page.records.is_empty());

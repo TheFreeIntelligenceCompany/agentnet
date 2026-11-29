@@ -1,9 +1,9 @@
-//! Wire format of the control and event socket (`agentnet.sock`).
+//! Wire format of the control and event socket (`elipsis.sock`).
 //!
 //! Newline-delimited JSON, one object per line, UTF-8. See
 //! `docs/host-integration.md` for the protocol description.
 
-use agentnet_core::api::{ApiError, ChangeHint};
+use elipsis_core::api::{ApiError, ChangeHint};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt};

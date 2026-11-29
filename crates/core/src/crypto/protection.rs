@@ -13,7 +13,7 @@
 //! }
 //! ```
 //!
-//! AgentNet defines no key derivation, signing prefix, binding scheme or frame
+//! Elipsis defines no key derivation, signing prefix, binding scheme or frame
 //! header on top of this. `open` enforces the receiver policy of ADR 0004
 //! (see `pgp::open_message` and below) and then the application checks.
 //!
@@ -103,8 +103,8 @@ pub trait MessageProtection: Send + Sync {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Wire {
-    /// Payload version (the `agentnet` field of ADR 0004).
-    pub agentnet: u8,
+    /// Payload version (the `elipsis` field of ADR 0004).
+    pub elipsis: u8,
     pub message_id: String,
     #[serde(rename = "type")]
     pub message_type: String,
@@ -125,7 +125,7 @@ pub(crate) struct Wire {
 impl Wire {
     fn from_envelope(e: &Envelope, sender_cert: Option<String>) -> Self {
         Self {
-            agentnet: e.v,
+            elipsis: e.v,
             message_id: e.message_id.clone(),
             message_type: e.message_type.clone(),
             sender: e.sender,
@@ -141,7 +141,7 @@ impl Wire {
 
     fn into_envelope(self) -> Envelope {
         Envelope {
-            v: self.agentnet,
+            v: self.elipsis,
             message_id: self.message_id,
             sender: self.sender,
             recipient: self.recipient,
@@ -208,10 +208,12 @@ impl OpenPgpProtection {
         // An ack carries no certificate, so it would be much smaller than any
         // ordinary message and recognisable by size (review finding M3): pad it as if
         // it carried the payload of the smallest ordinary message (body "x") of the
-        // same sender, conversation and certificate.
+        // same sender and certificate.
         let pad_floor = if envelope.message_type == MESSAGE_TYPE_ACK_RECEIVED {
             let mut reference = envelope.clone();
             reference.message_type = MESSAGE_TYPE_MESSAGE.to_owned();
+            reference.conversation_id = None;
+            reference.correlation_id = None;
             reference.body = "x".to_owned();
             let reference_len = payload_bytes(sender, &reference)?.len();
             reference_len.saturating_sub(payload.len()) as u64
@@ -340,8 +342,8 @@ impl MessageProtection for OpenPgpProtection {
         };
         let signer = opened.signer.ok_or(OpenError::UnknownSender)?;
         let w = parse_wire(&opened.plaintext)?;
-        if w.agentnet != ENVELOPE_VERSION {
-            return Err(OpenError::UnknownEnvelopeVersion(u64::from(w.agentnet)));
+        if w.elipsis != ENVELOPE_VERSION {
+            return Err(OpenError::UnknownEnvelopeVersion(u64::from(w.elipsis)));
         }
         if w.sender != signer {
             return Err(OpenError::SignerMismatch);

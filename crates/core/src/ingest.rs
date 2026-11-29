@@ -5,7 +5,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use agentnet_transport::InboundFrame;
+use elipsis_transport::InboundFrame;
 use rusqlite::{params, OptionalExtension, Transaction};
 
 /// Bounded in-memory deduplication ring for unauthenticated / non-state-changing

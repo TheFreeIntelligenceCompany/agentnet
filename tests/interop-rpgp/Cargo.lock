@@ -91,53 +91,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agentnet-core"
-version = "0.1.0"
-dependencies = [
- "age",
- "agentnet-transport",
- "async-trait",
- "base64 0.22.1",
- "data-encoding",
- "getrandom 0.4.3",
- "rusqlite",
- "sequoia-openpgp",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
- "zeroize",
-]
-
-[[package]]
-name = "agentnet-interop-rpgp"
-version = "0.1.0"
-dependencies = [
- "agentnet-core",
- "anyhow",
- "base64 0.22.1",
- "hex",
- "pgp",
- "rand",
- "rpgpie",
- "serde_json",
-]
-
-[[package]]
-name = "agentnet-transport"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "serde",
- "sha2 0.10.9",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -937,6 +890,53 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "elipsis-core"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "async-trait",
+ "base64 0.22.1",
+ "data-encoding",
+ "elipsis-transport",
+ "getrandom 0.4.3",
+ "rusqlite",
+ "sequoia-openpgp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "elipsis-interop-rpgp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "elipsis-core",
+ "hex",
+ "pgp",
+ "rand",
+ "rpgpie",
+ "serde_json",
+]
+
+[[package]]
+name = "elipsis-transport"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "elliptic-curve"

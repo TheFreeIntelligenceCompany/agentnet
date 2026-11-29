@@ -82,139 +82,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agentnet-acceptance"
-version = "0.1.0"
-dependencies = [
- "agentnet-core",
- "agentnet-daemon",
- "anyhow",
- "rmcp",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "agentnet-cli"
-version = "0.1.0"
-dependencies = [
- "agentnet-core",
- "agentnet-daemon",
- "agentnet-mcp",
- "agentnet-transport",
- "anyhow",
- "base64 0.22.1",
- "clap",
- "reqwest 0.12.28",
- "rmcp",
- "rpassword",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "agentnet-core"
-version = "0.1.0"
-dependencies = [
- "age",
- "agentnet-core",
- "agentnet-transport",
- "async-trait",
- "base64 0.22.1",
- "data-encoding",
- "getrandom 0.4.3",
- "proptest",
- "rusqlite",
- "sequoia-openpgp",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
- "zeroize",
-]
-
-[[package]]
-name = "agentnet-daemon"
-version = "0.1.0"
-dependencies = [
- "agentnet-core",
- "agentnet-mcp",
- "agentnet-transport",
- "async-trait",
- "axum",
- "fs4",
- "getrandom 0.4.3",
- "hmac 0.12.1",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "subtle",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "toml 0.9.12+spec-1.1.0",
- "tracing",
- "url",
-]
-
-[[package]]
-name = "agentnet-mcp"
-version = "0.1.0"
-dependencies = [
- "agentnet-core",
- "anyhow",
- "async-trait",
- "axum",
- "jsonschema",
- "reqwest 0.13.5",
- "rmcp",
- "serde",
- "serde_json",
- "subtle",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "agentnet-transport"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "futures",
- "libp2p",
- "libp2p-allow-block-list",
- "prost",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "url",
-]
-
-[[package]]
 name = "ahash"
 version = "0.8.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1584,6 +1451,139 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
+
+[[package]]
+name = "elipsis-acceptance"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "elipsis-core",
+ "elipsis-daemon",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "elipsis-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "elipsis-core",
+ "elipsis-daemon",
+ "elipsis-mcp",
+ "elipsis-transport",
+ "reqwest 0.12.28",
+ "rmcp",
+ "rpassword",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "elipsis-core"
+version = "0.1.0"
+dependencies = [
+ "age",
+ "async-trait",
+ "base64 0.22.1",
+ "data-encoding",
+ "elipsis-core",
+ "elipsis-transport",
+ "getrandom 0.4.3",
+ "proptest",
+ "rusqlite",
+ "sequoia-openpgp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "elipsis-daemon"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "elipsis-core",
+ "elipsis-mcp",
+ "elipsis-transport",
+ "fs4",
+ "getrandom 0.4.3",
+ "hmac 0.12.1",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "elipsis-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "elipsis-core",
+ "jsonschema",
+ "reqwest 0.13.5",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "elipsis-transport"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "futures",
+ "libp2p",
+ "libp2p-allow-block-list",
+ "prost",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+]
 
 [[package]]
 name = "elliptic-curve"

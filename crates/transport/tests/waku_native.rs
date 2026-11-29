@@ -2,11 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use agentnet_transport::waku_common::{NetworkMode, MAX_HISTORY_WINDOW_NS};
-use agentnet_transport::waku_native::{
+use elipsis_transport::waku_common::{NetworkMode, MAX_HISTORY_WINDOW_NS};
+use elipsis_transport::waku_native::{
     generate_node_key, NativeRelayConfig, NativeWakuConfig, NativeWakuRelay, NativeWakuTransport,
 };
-use agentnet_transport::{ContentTopic, FrameSource, HistoryQuery, Transport, TransportError};
+use elipsis_transport::{ContentTopic, FrameSource, HistoryQuery, Transport, TransportError};
 
 async fn wait_ready(t: &NativeWakuTransport, timeout: Duration) {
     let start = Instant::now();
@@ -28,7 +28,7 @@ async fn poll_until(
     topic: &ContentTopic,
     want: usize,
     timeout: Duration,
-) -> Vec<agentnet_transport::InboundFrame> {
+) -> Vec<elipsis_transport::InboundFrame> {
     let start = Instant::now();
     let mut got = Vec::new();
     while got.len() < want {
@@ -75,8 +75,8 @@ async fn live_roundtrip_and_self_echo_over_native_relay() {
     // Allow GossipSub mesh graft heartbeat to settle.
     tokio::time::sleep(Duration::from_millis(700)).await;
 
-    let topic_a = ContentTopic::new("/agentnet/1/inbox-0a/proto").unwrap();
-    let topic_b = ContentTopic::new("/agentnet/1/inbox-0b/proto").unwrap();
+    let topic_a = ContentTopic::new("/elipsis/1/inbox-0a/proto").unwrap();
+    let topic_b = ContentTopic::new("/elipsis/1/inbox-0b/proto").unwrap();
     a.subscribe(&topic_a).await.unwrap();
     b.subscribe(&topic_b).await.unwrap();
 
@@ -117,7 +117,7 @@ async fn offline_recipient_recovers_from_native_store_v3_with_pagination() {
     wait_ready(&a, Duration::from_secs(10)).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
 
-    let topic_b = ContentTopic::new("/agentnet/1/inbox-0c/proto").unwrap();
+    let topic_b = ContentTopic::new("/elipsis/1/inbox-0c/proto").unwrap();
     let mut expected_ids = Vec::new();
     let mut min_ts = i64::MAX;
     let mut max_ts = i64::MIN;
@@ -198,7 +198,7 @@ async fn relay_restart_preserves_store_and_clients_redial_automatically() {
     wait_ready(&a, Duration::from_secs(10)).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
 
-    let topic = ContentTopic::new("/agentnet/1/inbox-0d/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/inbox-0d/proto").unwrap();
     let rec1 = a.publish(&topic, b"before restart").await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -287,7 +287,7 @@ async fn preventive_allowlist_and_cluster_mismatch_reject_peers() {
     );
 
     // Oversize payload rejected locally without touching the network.
-    let topic = ContentTopic::new("/agentnet/1/inbox-01/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/inbox-01/proto").unwrap();
     let max = a.max_payload_len(&topic);
     let err = a.publish(&topic, &vec![0u8; max + 1]).await.unwrap_err();
     assert!(matches!(err, TransportError::TooLarge { .. }), "{err:?}");
@@ -316,7 +316,7 @@ async fn wait_inbound_wakes_immediately_on_live_frame() {
     wait_ready(&b, Duration::from_secs(10)).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
 
-    let topic_b = ContentTopic::new("/agentnet/1/inbox-wake/proto").unwrap();
+    let topic_b = ContentTopic::new("/elipsis/1/inbox-wake/proto").unwrap();
     b.subscribe(&topic_b).await.unwrap();
 
     // Case 0: initial verified-peer connection signals recovery_needed and wakes wait_inbound.
@@ -399,7 +399,7 @@ async fn websocket_relay_and_client_live_and_store_v3() {
     wait_ready(&b, Duration::from_secs(10)).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
 
-    let topic = ContentTopic::new("/agentnet/1/inbox-ws/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/inbox-ws/proto").unwrap();
     b.subscribe(&topic).await.unwrap();
 
     let rec = a.publish(&topic, b"hello over websocket").await.unwrap();
@@ -571,7 +571,7 @@ async fn evicted_store_cursor_returns_error_not_empty_page() {
     wait_ready(&a, Duration::from_secs(10)).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
 
-    let topic = ContentTopic::new("/agentnet/1/inbox-evict/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/inbox-evict/proto").unwrap();
     let mut min_ts = i64::MAX;
     let mut max_ts = i64::MIN;
     for i in 0..3u32 {
@@ -637,7 +637,7 @@ async fn hub_relay_delivers_live_to_20_concurrent_clients_without_pruning() {
     .await
     .unwrap();
     let relay_maddr = relay.multiaddrs()[0].clone();
-    let topic = ContentTopic::new("/agentnet/1/inbox-fanout/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/inbox-fanout/proto").unwrap();
 
     // Connect 20 independent leaf clients to the single hub relay (well above
     // the legacy mesh_n_high=12 cap that used to prune peers 13..20).
@@ -714,7 +714,7 @@ async fn multi_relay_failover_continues_live_and_store_after_primary_relay_dies(
 
     let a = NativeWakuTransport::start(dual_cfg()).await.unwrap();
     let b = NativeWakuTransport::start(dual_cfg()).await.unwrap();
-    let topic = ContentTopic::new("/agentnet/1/inbox-ha/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/inbox-ha/proto").unwrap();
     a.subscribe(&topic).await.unwrap();
     b.subscribe(&topic).await.unwrap();
 

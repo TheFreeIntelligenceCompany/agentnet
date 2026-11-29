@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agentnet_transport::{ContentTopic, HistoryQuery, InboundFrame, Transport, TransportError};
+use elipsis_transport::{ContentTopic, HistoryQuery, InboundFrame, Transport, TransportError};
 use rusqlite::OptionalExtension;
 use tokio::sync::{broadcast, mpsc, watch, Notify};
 use tokio_util::sync::CancellationToken;

@@ -1,4 +1,4 @@
-# AgentNet MVP architecture
+# Elipsis MVP architecture
 
 Status: blueprint for Phase B, written by the lead after the Phase A spikes.
 Evidence for each decision lives in `docs/spike/` and `docs/adr/`. Where this
@@ -9,7 +9,7 @@ document and the code disagree after implementation, the code plus
 
 | Area | Decision | Evidence |
 |---|---|---|
-| Transport | Pluggable `Transport` trait with two production backends: (1) default `LogosRestTransport` (`backend = "logos_rest"`) to a separately running Logos Delivery (`nwaku` v0.39.2) sidecar over loopback REST; (2) opt-in embedded pure-Rust libp2p Waku v2 `NativeWakuTransport` (`backend = "native"`, feature `waku-native`) + standalone `NativeWakuRelay` (`agentnet relay serve`) with zero Docker, event-driven `wait_inbound()` wakeup, and `take_recovery_needed()` recovery kick. | `docs/spike/notes-daemon-rest.md`, ADR 0001, ADR 0005, `docs/native-transport.md` |
+| Transport | Pluggable `Transport` trait with two production backends: (1) default `LogosRestTransport` (`backend = "logos_rest"`) to a separately running Logos Delivery (`nwaku` v0.39.2) sidecar over loopback REST; (2) opt-in embedded pure-Rust libp2p Waku v2 `NativeWakuTransport` (`backend = "native"`, feature `waku-native`) + standalone `NativeWakuRelay` (`elipsis relay serve`) with zero Docker, event-driven `wait_inbound()` wakeup, and `take_recovery_needed()` recovery kick. | `docs/spike/notes-daemon-rest.md`, ADR 0001, ADR 0005, `docs/native-transport.md` |
 | E2E encryption | **RFC 9580 OpenPGP** (ADR 0004, superseding ADR 0002): v6 Ed25519 certificate, X25519 encryption subkey, anonymous PKESK v6 + SEIPD v2 (AES-256/OCB), signed with an Intended Recipient Fingerprint, Padding packet; `sequoia-openpgp` 2.5.0 with default `crypto-openssl` (OpenSSL 3) or opt-in zero-OpenSSL `crypto-rust` (`allow-experimental-crypto` + `allow-variable-time-crypto`, static musl). libchat rejected. | `docs/adr/0004-openpgp-message-protection.md`, `docs/adr/0005-native-waku-transport.md`, `docs/spike/notes-openpgp.md`, `results/a2-openpgp/` |
 | MCP | `rmcp = "=3.11.0"`, protocol 2026-07-28 (`server/discover`, `subscriptions/listen`) with SDK-provided legacy negotiation down to 2024-11-05. | `docs/spike/notes-mcp.md`, ADR 0003 |
 | Storage | SQLite (`rusqlite`, bundled), WAL, every state transition in a transaction (engine schema v7). | this document |
@@ -17,40 +17,40 @@ document and the code disagree after implementation, the code plus
 ## 2. Process model
 
 ```text
- MCP host ──stdio──> agentnet mcp ──┐ (thin client; or `mcp --embedded`)
+ MCP host ──stdio──> elipsis mcp ──┐ (thin client; or `mcp --embedded`)
  MCP host ──HTTP (loopback, bearer)─┤
  harness  ──event stream (UDS)──────┤
                                     v
-                         agentnet serve  (daemon; single writer; owns identity + SQLite)
+                         elipsis serve  (daemon; single writer; owns identity + SQLite)
                           │                               │
      backend="logos_rest" │ (default, loopback REST)      │ backend="native" (embedded libp2p, zero Docker)
                           v                               │ TCP (private) or TCP+DNS+ws/wss (public)
                Logos Delivery node (sidecar)              │
                           │ libp2p                        │
                           v                               v
-             user-owned relay / store node(s)  (wakuorg/nwaku OR `agentnet relay serve`)
+             user-owned relay / store node(s)  (wakuorg/nwaku OR `elipsis relay serve`)
 ```
 
 * One data directory = one agent identity = at most one running daemon
   (exclusive advisory lock on `<data_dir>/lock`; a second instance exits with an
   error).
-* Process lifecycle is not agent identity: `agentnet mcp` processes come and go;
+* Process lifecycle is not agent identity: `elipsis mcp` processes come and go;
   the identity, inbox, outbox, triggers and events live in the daemon's SQLite.
 * Network egress: under `backend = "logos_rest"`, the daemon opens network
   connections only to `network.node_url` and (optionally) `webhook.url`. Under
-  `backend = "native"`, `agentnet serve` directly opens libp2p TCP connections
+  `backend = "native"`, `elipsis serve` directly opens libp2p TCP connections
   to the configured static/Store peers (plus DNS and `ws`/`wss` in `mode = "public"`,
   and optional `network.listen_addrs`) and optionally `webhook.url`.
 
 ## 3. Workspace
 
 ```text
-crates/transport/     agentnet-transport  Transport trait, MockTransport, waku_common, LogosRestTransport ("logos-rest"), NativeWakuTransport & NativeWakuRelay ("waku-native")
-crates/core/          agentnet-core       identity, contact records, envelope crypto, SQLite store, Node engine, triggers, events, AgentApi trait
-crates/mcp/           agentnet-mcp        rmcp server over `Arc<dyn AgentApi>`
-crates/daemon/        agentnet-daemon     config, lock, wiring, control+event socket (server and client), webhook, HTTP MCP, examples (`mock_harness`, `embed`, `bench_native`)
-crates/cli/           agentnet-cli        the `agentnet` binary
-tests/acceptance/     agentnet-acceptance acceptance driver (`scripts/acceptance.sh`)
+crates/transport/     elipsis-transport  Transport trait, MockTransport, waku_common, LogosRestTransport ("logos-rest"), NativeWakuTransport & NativeWakuRelay ("waku-native")
+crates/core/          elipsis-core       identity, contact records, envelope crypto, SQLite store, Node engine, triggers, events, AgentApi trait
+crates/mcp/           elipsis-mcp        rmcp server over `Arc<dyn AgentApi>`
+crates/daemon/        elipsis-daemon     config, lock, wiring, control+event socket (server and client), webhook, HTTP MCP, examples (`mock_harness`, `embed`, `bench_native`)
+crates/cli/           elipsis-cli        the `elipsis` binary
+tests/acceptance/     elipsis-acceptance acceptance driver (`scripts/acceptance.sh`)
 tests/interop-rpgp/   interop-rpgp        independent rPGP RFC 9580 cross-check tests
 scripts/              demo, acceptance, CLI help generation, benchmarking and probe scripts
 ```
@@ -74,23 +74,23 @@ and never on `rmcp`, `reqwest` or any harness.
   certifications and unbound subkeys are dropped). Alias and trust are local application data.
 * Persistence: `<data_dir>/identity.json`, mode 0600, directory mode 0700.
   Secret keys live in the OpenPGP library's protected memory.
-* Export / import: `agentnet identity export` writes an `age`
+* Export / import: `elipsis identity export` writes an `age`
   passphrase-encrypted file (scrypt recipient); `import` restores it into an
   empty data dir. Migration = export, import, start. Running the same identity
   in two places at once is not supported (each would ack and dedupe
   independently); the lock only protects one data directory.
 * Rotation and revocation (details and limits: `docs/protocol.md` section 9):
-  `agentnet identity rotate-kem` adds a new encryption subkey (with an expiry) and retires the
+  `elipsis identity rotate-kem` adds a new encryption subkey (with an expiry) and retires the
   previous one with a standard subkey revocation; by default the retired secret keeps
   decrypting until `retention_hours` have passed, with `--revoke-previous` every earlier
   subkey is revoked as compromised and destroyed at once. At the next start the daemon sends
   the new public certificate to every Trusted contact (`contact.update`; they merge it) and
-  the contacts re-seal their pending messages. `agentnet identity revoke` writes a standard
+  the contacts re-seal their pending messages. `elipsis identity revoke` writes a standard
   key revocation (the revoked certificate) and the daemon then only delivers it
   (`identity.revoked`). There is no directory and no global revocation list: revocation reaches
-  only peers that receive the notice. `agentnet identity migrate` converts a data directory of
+  only peers that receive the notice. `elipsis identity migrate` converts a data directory of
   the retired HPKE format explicitly.
-* The cryptography sits behind `agentnet_core::crypto` and the
+* The cryptography sits behind `elipsis_core::crypto` and the
   `MessageProtection` trait (`docs/crypto-interface.md`); the engine, transport,
   MCP server and daemon do not touch the cryptographic crates.
 
@@ -98,7 +98,7 @@ and never on `rmcp`, `reqwest` or any harness.
 
 Specified normatively in `docs/protocol.md`. Summary:
 
-* Payload (strict JSON in the Literal Data packet): `agentnet (2), message_id (UUIDv4),
+* Payload (strict JSON in the Literal Data packet): `elipsis (2), message_id (UUIDv4),
   type, sender, recipient, created_at, expires_at, conversation_id?, correlation_id?, body,
   sender_cert?`.
 * Types: `message`, `ack.received`, `task.request`, `task.result`, plus reserved
@@ -117,7 +117,7 @@ Specified normatively in `docs/protocol.md`. Summary:
 * Sender identity, type and all correlation data are inside the ciphertext.
   Visible to relays: content topic (inbox bucket), time, padded size, the
   publishing node's peer ID/IP.
-* Inbox topic: `/agentnet/1/inbox-<hh>/proto`, bucket =
+* Inbox topic: `/elipsis/1/inbox-<hh>/proto`, bucket =
   `u16_be(fingerprint[0..2]) % 16` (a protocol constant; the fingerprint is already a hash).
   All agents of a bucket share a topic and trial-decrypt (k-anonymity within the
   deployment; bandwidth grows with bucket population).
@@ -189,10 +189,10 @@ unknown recipient key), `expired` (TTL passed without ack).
   when `enforce_peer_allowlist = true`; `public_fallback = true` is always an
   error). There is no code path that adds peers.
 * Under `backend = "logos_rest"`, the daemon cannot set the sidecar's flags;
-  `agentnet relay print-config` emits the verified flag set and compose files,
+  `elipsis relay print-config` emits the verified flag set and compose files,
   and the peer audit checks that the operator followed them. Under
   `backend = "native"`, the daemon configures and runs the embedded libp2p swarm
-  directly, and `agentnet relay serve` enforces `--allow-peer` preventively on
+  directly, and `elipsis relay serve` enforces `--allow-peer` preventively on
   the relay side.
 
 `mode = "public"` must be chosen explicitly, requires `i_understand_public = true`,
@@ -206,12 +206,12 @@ traffic are never bridged: one daemon has exactly one transport and one mode.
 
 ## 7. Host integration (events and triggers)
 
-* Control/event socket: `<data_dir>/agentnet.sock` (mode 0600), newline-delimited
+* Control/event socket: `<data_dir>/elipsis.sock` (mode 0600), newline-delimited
   JSON. Every connection starts with `hello {token}`; the token is
   `<data_dir>/control.token` (0600, random 32 bytes). Methods mirror `AgentApi`,
   plus `events.subscribe {since_cursor}` (replay then live stream),
   `events.ack {cursor}` and `changes.subscribe` (resource-change hints used by
-  `agentnet mcp`).
+  `elipsis mcp`).
 * Event record: `event_id` (UUID), `cursor`, `event_type`
   (`message.received` | `trigger.matched`), `agent_id`, `message_id`,
   `trigger_id?`, `target_session?`, `timestamp`. No plaintext.
@@ -240,9 +240,9 @@ traffic are never bridged: one daemon has exactly one transport and one mode.
 `acknowledge_message`, `get_message_status`, `list_contacts`, `add_contact`,
 `network_status`, `create_trigger`, `list_triggers`, `delete_trigger`, and the
 optional, opt-in `advertise_agent`, `withdraw_advert`, `discover_agents`
-(`docs/discovery.md`). Resources: `agentnet://identity`,
-`agentnet://inbox`, `agentnet://outbox`, `agentnet://conversations/{id}`
-(template), `agentnet://triggers`. Updates are sent only to listeners that asked
+(`docs/discovery.md`). Resources: `elipsis://identity`,
+`elipsis://inbox`, `elipsis://outbox`, `elipsis://conversations/{id}`
+(template), `elipsis://triggers`. Updates are sent only to listeners that asked
 for the URI, only after persistence. stdio first; Streamable HTTP on loopback
 with a bearer token, Host allowlist and Origin validation. A static bearer token
 on loopback is not the MCP OAuth profile; remote HTTP exposure is out of scope

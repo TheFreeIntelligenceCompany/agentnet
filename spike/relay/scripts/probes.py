@@ -2,7 +2,7 @@
 """Experiment E3: payload-boundary / malformed-input probes against the local topology (container network only)."""
 import base64, json, time, urllib.request, urllib.parse, urllib.error, sys
 NA, NB, R1 = "http://127.0.0.1:18641", "http://127.0.0.1:18642", "http://127.0.0.1:18640"
-CT = "/agentnet/1/spike-a1-limits/proto"
+CT = "/elipsis/1/spike-a1-limits/proto"
 def call(method, url, body=None, raw=None):
     data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
     rq = urllib.request.Request(url, data=data, method=method, headers={"content-type": "application/json"})
@@ -46,12 +46,12 @@ cases = {
  "invalid_json": lambda: call("POST", NA + "/relay/v1/auto/messages", raw=b"{nope"),
  "ct_no_slashes": lambda: pub(b"hi", ct="foo"),
  "ct_3_parts": lambda: pub(b"hi", ct="/a/1/b"),
- "ct_5_parts_generation0": lambda: pub(b"hi", ct="/0/agentnet/1/spike-a1-limits/proto"),
- "ct_generation1": lambda: pub(b"hi", ct="/1/agentnet/1/spike-a1-limits/proto"),
- "ct_unicode_name": lambda: pub(b"hi", ct="/agentnet/1/café-☃/proto"),
+ "ct_5_parts_generation0": lambda: pub(b"hi", ct="/0/elipsis/1/spike-a1-limits/proto"),
+ "ct_generation1": lambda: pub(b"hi", ct="/1/elipsis/1/spike-a1-limits/proto"),
+ "ct_unicode_name": lambda: pub(b"hi", ct="/elipsis/1/café-☃/proto"),
  "ct_empty_string": lambda: pub(b"hi", ct=""),
- "ct_unknown_encoding": lambda: pub(b"hi", ct="/agentnet/1/x/weirdenc"),
- "ct_very_long_1000": lambda: pub(b"hi", ct="/agentnet/1/" + "a" * 1000 + "/proto"),
+ "ct_unknown_encoding": lambda: pub(b"hi", ct="/elipsis/1/x/weirdenc"),
+ "ct_very_long_1000": lambda: pub(b"hi", ct="/elipsis/1/" + "a" * 1000 + "/proto"),
  "version_1": lambda: pub(b"hi", version=1, ephemeral=True),
  "meta_big_base64": lambda: pub(b"hi", meta=b64(b"m" * 2000), ephemeral=True),
  "timestamp_60s_past": lambda: pub(b"old", timestamp=time.time_ns() - 60 * 10**9),
@@ -59,8 +59,8 @@ cases = {
  "timestamp_negative": lambda: pub(b"neg", timestamp=-5),
  "unknown_field": lambda: call("POST", NA + "/relay/v1/auto/messages", {"payload": b64(b"hi"), "contentTopic": CT, "bogus": 1}),
  "subscribe_bad_ct": lambda: call("POST", NA + "/relay/v1/auto/subscriptions", ["not-a-topic"]),
- "poll_unsubscribed_ct": lambda: poll(NA, "/agentnet/1/never-subscribed/proto"),
- "publish_unsubscribed_ct_valid": lambda: pub(b"hi", ct="/agentnet/1/never-subscribed/proto", ephemeral=True),
+ "poll_unsubscribed_ct": lambda: poll(NA, "/elipsis/1/never-subscribed/proto"),
+ "publish_unsubscribed_ct_valid": lambda: pub(b"hi", ct="/elipsis/1/never-subscribed/proto", ephemeral=True),
 }
 out["cases"] = {}
 for k, f in cases.items():
@@ -83,8 +83,8 @@ sv["subscribe_wrong_cluster"] = call("POST", NA + "/relay/v1/subscriptions", ["/
 sv["subscribe_bad_format"] = call("POST", NA + "/relay/v1/subscriptions", ["/waku/2/default-waku/proto"])
 sv["subscribe_shard5"] = call("POST", NA + "/relay/v1/subscriptions", ["/waku/2/rs/66/5"])
 time.sleep(1)
-sv["publish_static"] = call("POST", NA + "/relay/v1/messages/" + urllib.parse.quote(PS, safe=""), {"payload": b64(b"static-pubsub"), "contentTopic": "/agentnet/1/static/proto", "ephemeral": True})
-sv["publish_static_unsubscribed_shard"] = call("POST", NA + "/relay/v1/messages/" + urllib.parse.quote("/waku/2/rs/66/7", safe=""), {"payload": b64(b"x"), "contentTopic": "/agentnet/1/static/proto"})
+sv["publish_static"] = call("POST", NA + "/relay/v1/messages/" + urllib.parse.quote(PS, safe=""), {"payload": b64(b"static-pubsub"), "contentTopic": "/elipsis/1/static/proto", "ephemeral": True})
+sv["publish_static_unsubscribed_shard"] = call("POST", NA + "/relay/v1/messages/" + urllib.parse.quote("/waku/2/rs/66/7", safe=""), {"payload": b64(b"x"), "contentTopic": "/elipsis/1/static/proto"})
 time.sleep(1)
 sv["NB_poll_static"] = call("GET", NB + "/relay/v1/messages/" + urllib.parse.quote(PS, safe=""))
 out["static_pubsub"] = sv

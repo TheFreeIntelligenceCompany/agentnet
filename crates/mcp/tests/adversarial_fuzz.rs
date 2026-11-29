@@ -1,13 +1,13 @@
-//! Adversarial fuzzing for `agentnet-mcp`:
+//! Adversarial fuzzing for `elipsis-mcp`:
 //! - `uris::parse`, `uris::percent_decode`, `uris::percent_encode`,
 //!   `uris::is_subscribable`, `limits::is_valid_id`, `limits::is_valid_cursor`
 //!   under thousands of random, malformed, double-encoded, oversized, and
 //!   boundary inputs.
 
-use agentnet_mcp::limits::{
+use elipsis_mcp::limits::{
     is_valid_cursor, is_valid_id, is_valid_uri_id, MAX_CURSOR_LEN, MAX_ID_LEN,
 };
-use agentnet_mcp::uris::{
+use elipsis_mcp::uris::{
     is_subscribable, parse, percent_decode, percent_encode, ResourceRef, UriError,
 };
 
@@ -24,14 +24,14 @@ fn fuzz_mcp_uri_and_limit_parsers_never_panic_and_hold_invariants() {
     let mut seed = 0xAC1D_BEEFu64;
     let prefixes = [
         "",
-        "agentnet://",
-        "agentnet://inbox",
-        "agentnet://inbox?",
-        "agentnet://outbox?",
-        "agentnet://identity?",
-        "agentnet://triggers?",
-        "agentnet://conversations/",
-        "agentnet://conversations/abc?",
+        "elipsis://",
+        "elipsis://inbox",
+        "elipsis://inbox?",
+        "elipsis://outbox?",
+        "elipsis://identity?",
+        "elipsis://triggers?",
+        "elipsis://conversations/",
+        "elipsis://conversations/abc?",
     ];
 
     for _ in 0..3000 {
@@ -78,22 +78,22 @@ fn fuzz_mcp_uri_and_limit_parsers_never_panic_and_hold_invariants() {
     // Specific adversarial edge cases: path traversal, NULs, invalid UTF-8 escapes,
     // huge queries, duplicate params, limit overflow.
     let bad_uris = [
-        "agentnet://conversations/..",
-        "agentnet://conversations/%2e%2e",
-        "agentnet://conversations/a%2fb",
-        "agentnet://inbox?cursor=%ff%fe", // invalid UTF-8 after percent-decode
-        "agentnet://inbox?cursor=%00",    // NUL byte after percent-decode
-        "agentnet://inbox?cursor=%20",    // space after percent-decode
-        "agentnet://inbox?cursor=%",      // truncated escape
-        "agentnet://inbox?cursor=%2",     // truncated escape
-        "agentnet://inbox?limit=4294967296", // u32 overflow
-        "agentnet://inbox?limit=-1",
-        "agentnet://inbox?limit=+10",
-        "agentnet://inbox?cursor=a&limit=10&extra=1",
-        "agentnet://inbox?&limit=10",
-        "agentnet://inbox?limit=10&",
-        "agentnet://inbox?",
-        "agentnet://inbox?limit=10#frag",
+        "elipsis://conversations/..",
+        "elipsis://conversations/%2e%2e",
+        "elipsis://conversations/a%2fb",
+        "elipsis://inbox?cursor=%ff%fe", // invalid UTF-8 after percent-decode
+        "elipsis://inbox?cursor=%00",    // NUL byte after percent-decode
+        "elipsis://inbox?cursor=%20",    // space after percent-decode
+        "elipsis://inbox?cursor=%",      // truncated escape
+        "elipsis://inbox?cursor=%2",     // truncated escape
+        "elipsis://inbox?limit=4294967296", // u32 overflow
+        "elipsis://inbox?limit=-1",
+        "elipsis://inbox?limit=+10",
+        "elipsis://inbox?cursor=a&limit=10&extra=1",
+        "elipsis://inbox?&limit=10",
+        "elipsis://inbox?limit=10&",
+        "elipsis://inbox?",
+        "elipsis://inbox?limit=10#frag",
     ];
     for u in &bad_uris {
         assert!(
@@ -104,8 +104,8 @@ fn fuzz_mcp_uri_and_limit_parsers_never_panic_and_hold_invariants() {
     // Check dot-segment URI rejection vs opaque ID compatibility.
     assert!(!is_valid_uri_id("."));
     assert!(!is_valid_uri_id(".."));
-    assert!(!is_subscribable("agentnet://conversations/."));
-    assert!(!is_subscribable("agentnet://conversations/.."));
+    assert!(!is_subscribable("elipsis://conversations/."));
+    assert!(!is_subscribable("elipsis://conversations/.."));
     assert!(
         is_valid_id("."),
         "opaque correlation/idempotency keys keep ID_PATTERN compatibility"
@@ -117,11 +117,11 @@ fn fuzz_mcp_uri_and_limit_parsers_never_panic_and_hold_invariants() {
 
     // Explicitly verify encoded `+10` (`%2B10`) is rejected (Rust u32::from_str accepts `+10`).
     assert!(matches!(
-        parse("agentnet://inbox?limit=%2B10"),
+        parse("elipsis://inbox?limit=%2B10"),
         Err(UriError::Invalid(_))
     ));
     assert!(matches!(
-        parse("agentnet://inbox?cursor=%ff"),
+        parse("elipsis://inbox?cursor=%ff"),
         Err(UriError::Invalid(_))
     ));
 }

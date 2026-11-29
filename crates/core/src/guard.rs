@@ -48,7 +48,7 @@ pub const REASON_UNKNOWN_HISTORY: &str = "unknown_history";
 /// See [`REASON_ROLLBACK`].
 pub const REASON_IMPORTED: &str = "imported";
 
-/// Sidecar path for a store file: `agentnet.db` -> `agentnet.generation`.
+/// Sidecar path for a store file: `elipsis.db` -> `elipsis.generation`.
 pub fn sidecar_path(store_path: &Path) -> PathBuf {
     store_path.with_extension("generation")
 }
@@ -291,7 +291,7 @@ pub fn inspect(store_path: &Path) -> Result<GuardReport, StoreError> {
     })
 }
 
-/// Accept a rollback / unknown history (`agentnet doctor --accept-rollback`).
+/// Accept a rollback / unknown history (`elipsis doctor --accept-rollback`).
 ///
 /// Run with the daemon stopped. Records the request in the database and
 /// re-synchronises the sidecar, so the next start does not enter (or leaves)

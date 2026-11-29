@@ -26,7 +26,7 @@ evaluation plus compile check; this is the runtime evidence). Nothing here chang
 |---|---|
 | Identity | `Account::new()`; `identity_keys()` -> `IdentityKeys { curve25519, ed25519 }` |
 | Publish | `generate_one_time_keys(n)`, `generate_fallback_key()`, `one_time_keys()` / `fallback_key()` (UNPUBLISHED keys only), sign each with `Account::sign(msg)`, then `mark_keys_as_published()` |
-| Bundle (ours, not the library's) | JSON `{v, ed25519, curve25519, identity_sig, otks:[{key,sig}], fallback:{key,sig}}`; `identity_sig = sign("agentnet-olm-eval/v1/identity\0" \|\| ed25519 \|\| curve25519)`, each key signed over `label \|\| 0 \|\| identity curve25519 \|\| key`; verified with `Ed25519PublicKey::verify` (it is `verify_strict`) |
+| Bundle (ours, not the library's) | JSON `{v, ed25519, curve25519, identity_sig, otks:[{key,sig}], fallback:{key,sig}}`; `identity_sig = sign("elipsis-olm-eval/v1/identity\0" \|\| ed25519 \|\| curve25519)`, each key signed over `label \|\| 0 \|\| identity curve25519 \|\| key`; verified with `Ed25519PublicKey::verify` (it is `verify_strict`) |
 | Sender | `Account::create_outbound_session(SessionConfig::version_1(), their_identity_curve25519, their_otk_or_fallback)`; `Session::encrypt(&[u8])` -> `OlmMessage::{PreKey, Normal}`; wire form `OlmMessage::to_parts()` / `from_parts(type, bytes)` |
 | Receiver | `Account::create_inbound_session(cfg, their_identity_key, &PreKeyMessage)` -> `InboundCreationResult { session, plaintext }` (OTK removed only after the inner message decrypted); then `Session::decrypt(&OlmMessage)` |
 | Persistence | `Account::pickle().encrypt(&[u8; 32])` / `AccountPickle::from_encrypted(&str, &key)` / `Account::from_pickle`; same for `Session::pickle()` / `SessionPickle` |
@@ -99,7 +99,7 @@ Olm messages are a type tag (0 pre-key, 1 normal) plus protobuf bytes; in `versi
 | Persist-before-send rule | n/a | mandatory; violation = lost message + key/IV reuse (T4) |
 | Persist-with-receive rule | engine persists `(sender,message_id)` only | ratchet state, plaintext and dedupe id must commit atomically (T4) |
 | Multi-writer / migration | trivial | split brain unless a single writer is enforced (T9); backups are rollbacks |
-| Key publication | self-signed contact record, static | needs one-time keys and a fallback key; AgentNet has no directory/server to claim OTKs from, so a static contact-record bundle makes OTKs collide (T3) and in practice only the fallback key is usable, which keeps first-flight forward secrecy weak until it is rotated; replenishment = re-issuing the contact record out of band (record is limited to 4096 B) |
+| Key publication | self-signed contact record, static | needs one-time keys and a fallback key; Elipsis has no directory/server to claim OTKs from, so a static contact-record bundle makes OTKs collide (T3) and in practice only the fallback key is usable, which keeps first-flight forward secrecy weak until it is rotated; replenishment = re-issuing the contact record out of band (record is limited to 4096 B) |
 | Offline recipient | native | native via OTK/fallback (T2) |
 | Replay | engine dedupe + time window | inherent per message key within the window, but a rollback re-accepts (T4); engine dedupe still needed; a duplicated delivery shows up as a decrypt **error**, not as a no-op |
 | Ordering window | none needed | 40 skipped keys per chain, gap <= 2000, 5 chains; messages later than that are lost (T5) |
@@ -110,7 +110,7 @@ Olm messages are a type tag (0 pre-key, 1 normal) plus protobuf bytes; in `versi
 | Dependencies | `hpke 0.15.1`, `ed25519-dalek` | 73 crates, including a second `hpke` (0.14.1) |
 | Deniability | none (signatures) | yes |
 
-## 6. What adopting vodozemac would require in AgentNet
+## 6. What adopting vodozemac would require in Elipsis
 
 * **Contact record format** (new version): Curve25519 identity key, a signed fallback key (and optionally a few signed OTKs, which
   only help if each is used by at most one sender, which a static record cannot guarantee), a validity/rotation counter, all signed by
@@ -136,7 +136,7 @@ Olm messages are a type tag (0 pre-key, 1 normal) plus protobuf bytes; in `versi
 
 Keep HPKE base + Ed25519 for the MVP: the evidence shows vodozemac works as documented and removes the two stated limitations (no
 forward secrecy, no post-compromise security), but the price is exactly the per-peer mutable state, persist-before-send/atomic-receive
-rule and single-writer discipline that the current stateless design avoids, and in AgentNet's directory-less setting the first
+rule and single-writer discipline that the current stateless design avoids, and in Elipsis's directory-less setting the first
 flight would run on a reusable fallback key, so the forward secrecy gained applies from the first ratchet turn rather than from
 the first message. Treat vodozemac as the documented upgrade path, to be adopted only if (a) FS/PCS become a requirement, (b) the
 engine gets a transactional store with enforced single-writer ownership and crash-injection tests, (c) the weaker first-flight

@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "agentnet": {
-      "command": "/absolute/path/to/agentnet",
-      "args": ["--data-dir", "/home/you/.agentnet", "mcp"]
+    "elipsis": {
+      "command": "/absolute/path/to/elipsis",
+      "args": ["--data-dir", "/home/you/.elipsis", "mcp"]
     }
   }
 }

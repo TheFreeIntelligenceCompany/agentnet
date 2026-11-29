@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 # Zero-Docker two-agent local demo: starts a standalone pure-Rust Waku v2
-# relay + Store v3 server (`agentnet relay serve --memory-only`), creates two
-# native-backend agents (`agentnet init --native`), exchanges verified OpenPGP
+# relay + Store v3 server (`elipsis relay serve --memory-only`), creates two
+# native-backend agents (`elipsis init --native`), exchanges verified OpenPGP
 # certificates, sends A -> B and a reply B -> A, prints delivered receipts, and
 # cleans up everything on exit.
 #
 # Single host, loopback only. No Docker, no sidecar containers, no QEMU.
 #
 # Usage:   scripts/demo-native.sh
-# Env:     AGENTNET_BIN   use this agentnet binary instead of target/release/agentnet
+# Env:     ELIPSIS_BIN   use this elipsis binary instead of target/release/elipsis
 #          DEMO_KEEP=1    keep the temp directory on exit
 
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BIN="${AGENTNET_BIN:-$ROOT/target/release/agentnet}"
+BIN="${ELIPSIS_BIN:-$ROOT/target/release/elipsis}"
 
 WORK=""
 PID_RELAY=""
@@ -93,7 +93,7 @@ need jq "install jq (e.g. 'brew install jq' or 'apt install jq')"
 case "$(uname -s)" in Darwin | Linux) ;; *) die "unsupported OS $(uname -s): macOS and Linux only" ;; esac
 
 # 2. Binary
-STAGE="building the agentnet binary"
+STAGE="building the elipsis binary"
 if [ ! -x "$BIN" ]; then
   need cargo "install Rust 1.89 or newer (https://rustup.rs) and a C compiler"
   if [ "$(uname -s)" = "Darwin" ] && [ -z "${OPENSSL_DIR:-}" ] && command -v brew >/dev/null 2>&1; then
@@ -103,8 +103,8 @@ if [ ! -x "$BIN" ]; then
       log "detected Homebrew OpenSSL 3 at $OPENSSL_DIR"
     fi
   fi
-  log "building target/release/agentnet (first build takes a few minutes)..."
-  (cd "$ROOT" && cargo build --release --locked -p agentnet-cli) || die "cargo build failed"
+  log "building target/release/elipsis (first build takes a few minutes)..."
+  (cd "$ROOT" && cargo build --release --locked -p elipsis-cli) || die "cargo build failed"
 fi
 log "using $("$BIN" --version) at $BIN (zero Docker)"
 

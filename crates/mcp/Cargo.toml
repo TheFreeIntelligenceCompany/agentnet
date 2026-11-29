@@ -1,6 +1,6 @@
 [package]
-name = "agentnet-mcp"
-description = "AgentNet MCP server: rmcp tools, resources and subscriptions over AgentApi (stdio and loopback Streamable HTTP)"
+name = "elipsis-mcp"
+description = "Elipsis MCP server: rmcp tools, resources and subscriptions over AgentApi (stdio and loopback Streamable HTTP)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,11 +9,11 @@ publish.workspace = true
 
 [features]
 default = ["crypto-openssl"]
-crypto-openssl = ["agentnet-core/crypto-openssl"]
-crypto-rust = ["agentnet-core/crypto-rust"]
+crypto-openssl = ["elipsis-core/crypto-openssl"]
+crypto-rust = ["elipsis-core/crypto-rust"]
 
 [dependencies]
-agentnet-core.workspace = true
+elipsis-core.workspace = true
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 # Server side only: no client, no reqwest, no OAuth.
 rmcp = { version = "=3.11.0", default-features = false, features = [

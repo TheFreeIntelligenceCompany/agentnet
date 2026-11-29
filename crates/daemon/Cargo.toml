@@ -1,6 +1,6 @@
 [package]
-name = "agentnet-daemon"
-description = "AgentNet daemon: config, data-dir lock, control and event socket, socket client, webhook dispatcher, HTTP MCP wiring"
+name = "elipsis-daemon"
+description = "Elipsis daemon: config, data-dir lock, control and event socket, socket client, webhook dispatcher, HTTP MCP wiring"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,13 +9,13 @@ publish.workspace = true
 
 [features]
 default = ["crypto-openssl"]
-crypto-openssl = ["agentnet-core/crypto-openssl", "agentnet-mcp/crypto-openssl"]
-crypto-rust = ["agentnet-core/crypto-rust", "agentnet-mcp/crypto-rust"]
+crypto-openssl = ["elipsis-core/crypto-openssl", "elipsis-mcp/crypto-openssl"]
+crypto-rust = ["elipsis-core/crypto-rust", "elipsis-mcp/crypto-rust"]
 
 [dependencies]
-agentnet-core.workspace = true
-agentnet-mcp.workspace = true
-agentnet-transport = { workspace = true, features = ["logos-rest", "waku-native"] }
+elipsis-core.workspace = true
+elipsis-mcp.workspace = true
+elipsis-transport = { workspace = true, features = ["logos-rest", "waku-native"] }
 async-trait.workspace = true
 fs4 = { version = "0.13", features = ["sync"] }
 getrandom = "0.4"

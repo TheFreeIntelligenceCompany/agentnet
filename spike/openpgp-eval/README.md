@@ -1,6 +1,6 @@
 # openpgp-eval: RFC 9580 OpenPGP interoperability spike (A2)
 
-Standalone crate (empty `[workspace]`, not a member of the AgentNet workspace, committed `Cargo.lock`).
+Standalone crate (empty `[workspace]`, not a member of the Elipsis workspace, committed `Cargo.lock`).
 Disposable spike code: nothing here is a candidate implementation and nothing touches `crates/`.
 Findings: `docs/spike/notes-openpgp.md`. Raw evidence: `results/a2-openpgp/`.
 Draft decision: `docs/adr/0004-openpgp-message-protection.md` (Proposed).

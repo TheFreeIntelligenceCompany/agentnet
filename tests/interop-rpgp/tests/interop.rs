@@ -1,14 +1,14 @@
-//! Independent interoperability check: rPGP against AgentNet's OpenPGP frames (ADR 0004).
+//! Independent interoperability check: rPGP against Elipsis's OpenPGP frames (ADR 0004).
 //! Run: `cd tests/interop-rpgp && cargo test --locked -- --nocapture` (needs OpenSSL 3, see docs/licensing.md).
 
-use agentnet_core::crypto::testing as t;
-use agentnet_core::crypto::{
+use elipsis_core::crypto::testing as t;
+use elipsis_core::crypto::{
     Address, Envelope, Identity, MessageProtection, NoSenders, OpenLimits, OpenPgpProtection,
     SenderAuth, SenderDirectory, VerifiedContact,
 };
-use agentnet_core::envelope::MESSAGE_TYPE_MESSAGE;
-use agentnet_core::error::OpenError;
-use agentnet_interop_rpgp as rp;
+use elipsis_core::envelope::MESSAGE_TYPE_MESSAGE;
+use elipsis_core::error::OpenError;
+use elipsis_interop_rpgp as rp;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -50,13 +50,13 @@ impl SenderDirectory for Pinned {
     }
 }
 
-/// rPGP views of an AgentNet identity: its secret key and its public certificate.
+/// rPGP views of an Elipsis identity: its secret key and its public certificate.
 fn rp_secret(id: &Identity) -> rpgpie::tsk::Tsk {
-    rp::tsk_from_doc(&t::secret_cert_document(id)).expect("rPGP loads the AgentNet secret key")
+    rp::tsk_from_doc(&t::secret_cert_document(id)).expect("rPGP loads the Elipsis secret key")
 }
 fn rp_public(id: &Identity) -> rpgpie::certificate::Certificate {
     rp::cert_from_doc(&id.contact_record().to_document())
-        .expect("rPGP loads the AgentNet certificate")
+        .expect("rPGP loads the Elipsis certificate")
 }
 
 fn pair() -> (Identity, Identity) {
@@ -66,16 +66,16 @@ fn pair() -> (Identity, Identity) {
     )
 }
 
-/// (a) A frame sealed by AgentNet is opened by rPGP.
+/// (a) A frame sealed by Elipsis is opened by rPGP.
 #[test]
-fn rpgp_opens_agentnet_frame() {
+fn rpgp_opens_elipsis_frame() {
     let (alice, bob) = pair();
-    let e = env(&alice, &bob, "hello from agentnet");
+    let e = env(&alice, &bob, "hello from elipsis");
     let frame = OpenPgpProtection
         .seal(&alice, &contact_of(&bob), &e, now_ms(), MAX_FRAME)
         .unwrap();
     println!(
-        "agentnet frame: {} bytes\n--- rPGP packet dump ---\n{}",
+        "elipsis frame: {} bytes\n--- rPGP packet dump ---\n{}",
         frame.len(),
         rp::dump(&frame)
     );
@@ -85,7 +85,7 @@ fn rpgp_opens_agentnet_frame() {
     assert_eq!(o.signer, fp_hex(&alice.address()));
     assert_eq!(o.intended, vec![fp_hex(&bob.address())]);
     let j: serde_json::Value = serde_json::from_slice(&o.payload).unwrap();
-    assert_eq!(j["body"], "hello from agentnet");
+    assert_eq!(j["body"], "hello from elipsis");
     assert_eq!(j["sender"].as_str().unwrap(), alice.address().to_string());
     assert_eq!(j["recipient"].as_str().unwrap(), bob.address().to_string());
     assert_eq!(j["type"], "message");
@@ -152,9 +152,9 @@ fn rpgp_rejects_wrong_key_and_tampered_frames() {
 }
 
 /// (b) A message made by rPGP (anonymous v6 PKESK, SEIPD v2, v6 signature with Intended Recipient
-/// Fingerprint, no Padding packet) is opened by AgentNet's normal `open`.
+/// Fingerprint, no Padding packet) is opened by Elipsis's normal `open`.
 #[test]
-fn agentnet_opens_rpgp_message() {
+fn elipsis_opens_rpgp_message() {
     let (alice, bob) = pair();
     let e = env(&alice, &bob, "hello from rpgp");
     let payload = t::payload_for(&alice, &e);
@@ -174,7 +174,7 @@ fn agentnet_opens_rpgp_message() {
     // sender not a contact: authenticated by the certificate embedded in the payload
     let o = OpenPgpProtection
         .open(&bob, &frame, now_ms(), &lim(), &NoSenders)
-        .expect("AgentNet opens the rPGP message (embedded certificate)");
+        .expect("Elipsis opens the rPGP message (embedded certificate)");
     assert_eq!(o.envelope, e);
     assert_eq!(o.sender, alice.address());
     assert_eq!(o.auth, SenderAuth::EmbeddedCertificate);
@@ -182,16 +182,16 @@ fn agentnet_opens_rpgp_message() {
     let pinned = Pinned(vec![contact_of(&alice)]);
     let o = OpenPgpProtection
         .open(&bob, &frame, now_ms(), &lim(), &pinned)
-        .expect("AgentNet opens the rPGP message (pinned contact)");
+        .expect("Elipsis opens the rPGP message (pinned contact)");
     assert_eq!(o.envelope.body, "hello from rpgp");
     assert_eq!(o.auth, SenderAuth::Pinned);
-    println!("AgentNet opened the rPGP message (embedded and pinned)");
+    println!("Elipsis opened the rPGP message (embedded and pinned)");
 }
 
-/// (b, negatives) AgentNet rejects rPGP messages that violate the receiver policy. Each case is
+/// (b, negatives) Elipsis rejects rPGP messages that violate the receiver policy. Each case is
 /// paired with the accepted control above, so the failure is caused by the one changed property.
 #[test]
-fn agentnet_rejects_nonconforming_rpgp_messages() {
+fn elipsis_rejects_nonconforming_rpgp_messages() {
     let (alice, bob) = pair();
     let carol = Identity::generate_default(now_ms()).unwrap();
     let e = env(&alice, &bob, "negative cases");
@@ -285,7 +285,7 @@ fn agentnet_rejects_nonconforming_rpgp_messages() {
     println!("encrypted to another identity -> {err:?}");
     assert!(matches!(err, OpenError::NotForUs), "{err:?}");
 
-    // 5. a named (non-anonymous) PKESK v6 is an equally valid message: AgentNet still opens it
+    // 5. a named (non-anonymous) PKESK v6 is an equally valid message: Elipsis still opens it
     //    (documents that anonymity is a sender-side choice, not a receive requirement)
     let m = rp::seal(
         &rp_secret(&alice),

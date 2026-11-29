@@ -9,9 +9,9 @@ Licence texts quoted below were read from the crate sources in the cargo registr
 
 ## 1. The project licence
 
-AgentNet's own source is **MIT** (`LICENSE`, `license = "MIT"` in `Cargo.toml`). Dependencies are Cargo dependencies, not copied code,
+Elipsis's own source is **MIT** (`LICENSE`, `license = "MIT"` in `Cargo.toml`). Dependencies are Cargo dependencies, not copied code,
 so the repository's source licence is unaffected by them. A distributed **binary** is a different object: Cargo links Rust dependencies
-statically, so the `agentnet` binary contains Sequoia's code. Its licence is the one that matters in section 2.
+statically, so the `elipsis` binary contains Sequoia's code. Its licence is the one that matters in section 2.
 
 What the binary links depends on the Cargo feature:
 * **Default (`crypto-openssl`):** dynamically links OpenSSL 3 (`libssl.3.dylib` / `libcrypto.3.dylib` on macOS; `libssl.so.3` / `libcrypto.so.3` on Linux, verified on Linux arm64 and x86_64 CI) plus OS frameworks/libc; `sequoia-openpgp`, `buffered-reader`, `ossl`/`openssl-sys`, bundled SQLite, `libp2p`, and `ring` are compiled in.
@@ -56,7 +56,7 @@ on which the executable runs, unless that component itself accompanies the execu
 
 ### 2.2 How this project satisfies it (the mechanism)
 
-1. **Terms of the work.** AgentNet's terms are MIT: they permit modification for the user's own use and contain no restriction on
+1. **Terms of the work.** Elipsis's terms are MIT: they permit modification for the user's own use and contain no restriction on
    reverse engineering, which is what section 6 first requires. (A release must not add an EULA or terms that restrict either.)
 2. **Complete corresponding source is public.** The whole application is public under MIT, with a committed `Cargo.lock`
    (`--locked` builds), exact pins on the cryptographic dependencies (`sequoia-openpgp =2.5.0`) and the build instructions in the
@@ -128,7 +128,7 @@ binary (workspace-excluded crate) and are `MIT OR Apache-2.0`.
 1. Repository holder's approval to publish (AGENTS.md).
 2. Build with `cargo build --release --locked` (or `--no-default-features --features crypto-rust` / `--target x86_64-unknown-linux-musl` for static musl) from a tagged commit; record the commit hash, OS, architecture, crypto backend, and (for `crypto-openssl`) the OpenSSL version.
 3. Ship in the release: the binary; `LICENSE` (MIT); `THIRD-PARTY-NOTICES.md`; the LGPL text (copy of
-   `sequoia-openpgp-2.5.0/LICENSE.txt`); licence texts for any other bundled component (Apache-2.0 + attributions if OpenSSL is bundled; musl MIT notice for static musl binaries); the AgentNet source reference (public repository URL, tag and commit); and the matching build instructions (`README.md`).
+   `sequoia-openpgp-2.5.0/LICENSE.txt`); licence texts for any other bundled component (Apache-2.0 + attributions if OpenSSL is bundled; musl MIT notice for static musl binaries); the Elipsis source reference (public repository URL, tag and commit); and the matching build instructions (`README.md`).
 4. State in the release notes: that Sequoia (LGPL-2.0-or-later) is linked, where its source is, and how to rebuild with a modified
    Sequoia (section 2.2 step 2); how to obtain the source (designated place) and for how long it will stay available.
 5. Run `cargo deny check --all-features --locked` (expect `ok` for all four) and attach the output; regenerate the licence list if `Cargo.lock` changed

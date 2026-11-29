@@ -8,7 +8,7 @@ use std::path::PathBuf;
 /// Failure to parse or validate an [`Address`](crate::address::Address).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AddressError {
-    #[error("address must start with \"an2\" (\"an1\" addresses belong to the retired HPKE format; run `agentnet identity migrate`)")]
+    #[error("address must start with \"an2\" (\"an1\" addresses belong to the retired HPKE format; run `elipsis identity migrate`)")]
     BadPrefix,
     #[error("address has the wrong length")]
     BadLength,
@@ -182,7 +182,7 @@ pub enum OpenError {
     MissingIntendedRecipient,
     #[error("the signature's Intended Recipient Fingerprint does not name this identity")]
     WrongIntendedRecipient,
-    #[error("the payload is not a valid AgentNet payload")]
+    #[error("the payload is not a valid Elipsis payload")]
     MalformedPayload,
     #[error("unknown payload version {0}")]
     UnknownEnvelopeVersion(u64),
@@ -260,7 +260,7 @@ pub enum IdentityError {
     #[error("unsupported identity format version {0}")]
     UnsupportedVersion(u64),
     /// A version 1 file written by the retired HPKE + Ed25519 scheme (ADR 0002).
-    #[error("this identity file is in the retired HPKE format (version 1); run `agentnet identity migrate` to create a new OpenPGP identity")]
+    #[error("this identity file is in the retired HPKE format (version 1); run `elipsis identity migrate` to create a new OpenPGP identity")]
     LegacyFormat,
     #[error("stored address does not match the stored certificate")]
     AddressMismatch,

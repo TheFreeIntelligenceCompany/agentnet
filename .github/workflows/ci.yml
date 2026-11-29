@@ -1,4 +1,4 @@
-# AgentNet CI.
+# Elipsis CI.
 #
 # NATIVE PREREQUISITES (ADR 0004): every job that compiles the workspace needs OpenSSL 3 headers (libssl-dev), pkg-config and
 # libclang (openssl-sys runs bindgen); the apt-get step is repeated in those jobs.
@@ -10,10 +10,10 @@
 #   check       ubuntu-latest: fmt, clippy -D warnings, tests (relay-gated tests are #[ignore]d and show as "ignored").
 #   msrv        ubuntu-latest: `cargo build --workspace --locked` with the declared rust-version (1.89.0).
 #   deny        cargo-deny (licences, bans, advisories, sources) using deny.toml.
-#   interop     ubuntu-latest: tests/interop-rpgp, a workspace-excluded crate (own Cargo.lock) that checks AgentNet's OpenPGP frames
+#   interop     ubuntu-latest: tests/interop-rpgp, a workspace-excluded crate (own Cargo.lock) that checks Elipsis's OpenPGP frames
 #               against the independent pure-Rust rPGP implementation in both directions (ADR 0004).
 #   relay-tests MANUAL DISPATCH ONLY: starts the local relay topology (spike/relay) with docker-compose and runs the
-#               relay-gated tests with `-- --ignored` (AGENTNET_RELAY_TESTS=1). The node image is linux/amd64; GitHub's ubuntu-latest runners are amd64, so the
+#               relay-gated tests with `-- --ignored` (ELIPSIS_RELAY_TESTS=1). The node image is linux/amd64; GitHub's ubuntu-latest runners are amd64, so the
 #               image runs natively there (no qemu).
 name: CI
 
@@ -57,7 +57,7 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo clippy -p agentnet-transport --all-targets --all-features --locked -- -D warnings
+          cargo clippy -p elipsis-transport --all-targets --all-features --locked -- -D warnings
       - name: Test
         # Relay-gated tests are #[ignore]d (reported as "ignored", never as passed); the `relay-tests` job runs them.
         run: cargo test --workspace --locked
@@ -75,20 +75,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Assert zero openssl-sys and zero bindgen in crypto-rust graph
         run: |
-          if cargo tree --locked -p agentnet-cli --no-default-features --features crypto-rust -i openssl-sys 2>/dev/null; then
+          if cargo tree --locked -p elipsis-cli --no-default-features --features crypto-rust -i openssl-sys 2>/dev/null; then
             echo "ERROR: openssl-sys leaked into crypto-rust dependency graph!" >&2
             exit 1
           fi
-          if cargo tree --locked -p agentnet-cli --no-default-features --features crypto-rust -i bindgen 2>/dev/null; then
+          if cargo tree --locked -p elipsis-cli --no-default-features --features crypto-rust -i bindgen 2>/dev/null; then
             echo "ERROR: bindgen leaked into crypto-rust dependency graph!" >&2
             exit 1
           fi
       - name: Clippy (crypto-rust)
-        run: cargo clippy -p agentnet-core -p agentnet-mcp -p agentnet-daemon -p agentnet-cli --all-targets --no-default-features --features crypto-rust --locked -- -D warnings
+        run: cargo clippy -p elipsis-core -p elipsis-mcp -p elipsis-daemon -p elipsis-cli --all-targets --no-default-features --features crypto-rust --locked -- -D warnings
       - name: Test core + CLI zero-Docker E2E (crypto-rust)
         run: |
-          cargo test -p agentnet-core --no-default-features --features crypto-rust --locked
-          cargo test -p agentnet-cli --test native_zero_docker --no-default-features --features crypto-rust --locked
+          cargo test -p elipsis-core --no-default-features --features crypto-rust --locked
+          cargo test -p elipsis-cli --test native_zero_docker --no-default-features --features crypto-rust --locked
 
   static-musl:
     name: static Linux musl binary (zero shared libs)
@@ -107,8 +107,8 @@ jobs:
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
         run: |
-          cargo build --release --locked --target x86_64-unknown-linux-musl -p agentnet-cli --no-default-features --features crypto-rust
-          BIN=target/x86_64-unknown-linux-musl/release/agentnet
+          cargo build --release --locked --target x86_64-unknown-linux-musl -p elipsis-cli --no-default-features --features crypto-rust
+          BIN=target/x86_64-unknown-linux-musl/release/elipsis
           file "$BIN"
           # Verify true static linking (works for both static and static-pie ELF binaries):
           # must have NO PT_INTERP program header and NO DT_NEEDED dynamic library entries.
@@ -124,7 +124,7 @@ jobs:
       - name: Smoke-test static binary end-to-end (relay + 2 agents)
         run: |
           set -euo pipefail
-          BIN="$PWD/target/x86_64-unknown-linux-musl/release/agentnet"
+          BIN="$PWD/target/x86_64-unknown-linux-musl/release/elipsis"
           TMP=$(mktemp -d /tmp/an-musl.XXXXXX)
           A="$TMP/a"; B="$TMP/b"; mkdir -m 700 "$A" "$B"
           "$BIN" relay serve --listen /ip4/127.0.0.1/tcp/60123 --memory-only >"$TMP/relay.out" 2>"$TMP/relay.err" &
@@ -198,7 +198,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: tests/interop-rpgp
-      - name: rPGP (pgp 0.21.1, pure Rust) against AgentNet frames, both directions plus negatives
+      - name: rPGP (pgp 0.21.1, pure Rust) against Elipsis frames, both directions plus negatives
         # Workspace-excluded crate with its own Cargo.lock: not part of the shipped dependency graph.
         run: cargo test --locked --manifest-path tests/interop-rpgp/Cargo.toml -- --nocapture --test-threads=1
 
@@ -229,9 +229,9 @@ jobs:
         run: cd spike/relay && DNS_NS=127.0.0.1 ./scripts/up.sh
       - name: Relay-gated tests
         env:
-          AGENTNET_RELAY_TESTS: "1"
-        # Run only the spike/relay-backed ignored suites (not nwaku native interop tests, which use AGENTNET_NWAKU_INTEROP=1).
-        run: cargo test --locked -p agentnet-transport --test logos_rest_relay -- --ignored --nocapture
+          ELIPSIS_RELAY_TESTS: "1"
+        # Run only the spike/relay-backed ignored suites (not nwaku native interop tests, which use ELIPSIS_NWAKU_INTEROP=1).
+        run: cargo test --locked -p elipsis-transport --test logos_rest_relay -- --ignored --nocapture
       - name: Node logs on failure
         if: failure()
         run: docker logs an-r1 --tail 100; docker logs an-na --tail 100; docker logs an-nb --tail 100

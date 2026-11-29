@@ -55,7 +55,7 @@ impl Clock for ManualClock {
 
 /// The transport crate's mock clock (nanoseconds) can drive the engine too, so
 /// one clock drives both the mock network and the nodes in tests.
-impl Clock for agentnet_transport::mock::MockClock {
+impl Clock for elipsis_transport::mock::MockClock {
     fn now_ms(&self) -> i64 {
         self.now_ns() / 1_000_000
     }

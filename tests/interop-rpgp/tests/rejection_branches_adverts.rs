@@ -5,12 +5,12 @@
 //! embeds a certificate with a signing subkey: UNTESTED.)
 //! Run: `cd tests/interop-rpgp && cargo test --locked -- --nocapture rejection`.
 
-use agentnet_core::crypto::advert::testing as at;
-use agentnet_core::crypto::testing as t;
-use agentnet_core::crypto::{AdvertContent, AdvertLimits, Capability, Identity, VerifiedAdvert};
-use agentnet_interop_rpgp as rp;
+use elipsis_core::crypto::advert::testing as at;
+use elipsis_core::crypto::testing as t;
+use elipsis_core::crypto::{AdvertContent, AdvertLimits, Capability, Identity, VerifiedAdvert};
+use elipsis_interop_rpgp as rp;
 
-const TOPIC: &str = "agentnet-test";
+const TOPIC: &str = "elipsis-test";
 const LIMITS: AdvertLimits = AdvertLimits {
     max_ttl_ms: 86_400_000,
     clock_skew_ms: 120_000,
@@ -51,7 +51,7 @@ fn rejection_advert_signature_type_and_version() {
         )
         .unwrap()
         .to_document();
-    parse(&doc).expect("AgentNet's own advert verifies");
+    parse(&doc).expect("Elipsis's own advert verifies");
     let record = at::content_of(&doc).expect("record");
     let sk = rp::tsk_from_doc(&t::secret_cert_document(&id)).unwrap();
     let make = |o: rp::SealOpts| {

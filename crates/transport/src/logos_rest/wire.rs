@@ -783,10 +783,10 @@ mod tests {
     use super::*;
 
     const PUBSUB: &str = "/waku/2/rs/66/0";
-    const CT: &str = "/agentnet/1/ttest-sample/proto";
+    const CT: &str = "/elipsis/1/ttest-sample/proto";
     // Captured from a real v0.39.2 Store response (node A, 2026-11-25).
-    const REAL_STORE: &str = r#"{"requestId":"e77b4792fc0022b5f38e","statusCode":200,"statusDesc":"OK","messages":[{"messageHash":"0x68cae78abcff26d30ca097f50001104e140669b6bd4241bc1edc9db4830ce4f0","message":{"payload":"aGVsbG8=","contentTopic":"/agentnet/1/ttest-sample/proto","version":0,"timestamp":1795638885000000000,"ephemeral":false},"pubsubTopic":"/waku/2/rs/66/0"}]}"#;
-    const REAL_HASH: &str = "0x68cae78abcff26d30ca097f50001104e140669b6bd4241bc1edc9db4830ce4f0";
+    const REAL_STORE: &str = r#"{"requestId":"e77b4792fc0022b5f38e","statusCode":200,"statusDesc":"OK","messages":[{"messageHash":"0xc01cddfd7667694f6806d745a611672ebb97fb5771812c2cb202fb242b90919b","message":{"payload":"aGVsbG8=","contentTopic":"/elipsis/1/ttest-sample/proto","version":0,"timestamp":1795638885000000000,"ephemeral":false},"pubsubTopic":"/waku/2/rs/66/0"}]}"#;
+    const REAL_HASH: &str = "0xc01cddfd7667694f6806d745a611672ebb97fb5771812c2cb202fb242b90919b";
 
     fn topic() -> ContentTopic {
         ContentTopic::new(CT).unwrap()
@@ -870,7 +870,7 @@ mod tests {
         assert_eq!(c.malformed, 1);
 
         let body = r#"{"statusCode":200,"messages":[{"messageHash":"0x00"},{"nope":1},
-            {"messageHash":"0x68cae78abcff26d30ca097f50001104e140669b6bd4241bc1edc9db4830ce4f0","message":{"payload":"!!!","contentTopic":"/agentnet/1/ttest-sample/proto","timestamp":1}}
+            {"messageHash":"0xc01cddfd7667694f6806d745a611672ebb97fb5771812c2cb202fb242b90919b","message":{"payload":"!!!","contentTopic":"/elipsis/1/ttest-sample/proto","timestamp":1}}
             ],"paginationCursor":"0xabc"}"#;
         let (page, c) = parse_store_page(body.as_bytes(), &topic(), PUBSUB, 153_600).unwrap();
         assert!(page.frames.is_empty());
@@ -906,11 +906,11 @@ mod tests {
     #[test]
     fn relay_poll_parsing() {
         let body = r#"[
-            {"payload":"aGVsbG8=","contentTopic":"/agentnet/1/ttest-sample/proto","version":0,"timestamp":1795638885000000000,"ephemeral":false,"proof":""},
-            {"payload":"%%%","contentTopic":"/agentnet/1/ttest-sample/proto","timestamp":1},
-            {"payload":"aGVsbG8=","contentTopic":"/agentnet/1/other/proto","timestamp":1},
-            {"payload":"aGVsbG8=","contentTopic":"/agentnet/1/ttest-sample/proto"},
-            {"payload":"aGVsbG8=","contentTopic":"/agentnet/1/ttest-sample/proto","timestamp":1,"meta":"@@"},
+            {"payload":"aGVsbG8=","contentTopic":"/elipsis/1/ttest-sample/proto","version":0,"timestamp":1795638885000000000,"ephemeral":false,"proof":""},
+            {"payload":"%%%","contentTopic":"/elipsis/1/ttest-sample/proto","timestamp":1},
+            {"payload":"aGVsbG8=","contentTopic":"/elipsis/1/other/proto","timestamp":1},
+            {"payload":"aGVsbG8=","contentTopic":"/elipsis/1/ttest-sample/proto"},
+            {"payload":"aGVsbG8=","contentTopic":"/elipsis/1/ttest-sample/proto","timestamp":1,"meta":"@@"},
             42
         ]"#;
         let (frames, c) = parse_relay_messages(body.as_bytes(), &topic(), PUBSUB, 153_600).unwrap();
@@ -927,7 +927,7 @@ mod tests {
 
     #[test]
     fn relay_poll_meta_participates_in_hash_and_oversize_is_skipped() {
-        let body = r#"[{"payload":"aGVsbG8=","contentTopic":"/agentnet/1/ttest-sample/proto","timestamp":5,"meta":"bQ=="}]"#;
+        let body = r#"[{"payload":"aGVsbG8=","contentTopic":"/elipsis/1/ttest-sample/proto","timestamp":5,"meta":"bQ=="}]"#;
         let (f, _) = parse_relay_messages(body.as_bytes(), &topic(), PUBSUB, 153_600).unwrap();
         assert_eq!(
             f[0].transport_id,
@@ -953,7 +953,7 @@ mod tests {
             assert_eq!(varint_len(v), n, "{v}");
         }
         // Measured on the pinned node: 153516 accepted for a 33-byte topic.
-        let t33 = "/agentnet/1/spike-a1-limits/proto".len();
+        let t33 = "/elipsis/1/spike-a1-limits0/proto".len();
         assert_eq!(t33, 33);
         let m = max_payload_for(153_600, t33);
         assert!(m <= 153_516, "must not exceed the measured acceptance: {m}");
@@ -1019,8 +1019,8 @@ mod tests {
     #[test]
     fn percent_encoding() {
         assert_eq!(
-            encode_component("/agentnet/1/x-y_z.w/proto"),
-            "%2Fagentnet%2F1%2Fx-y_z.w%2Fproto"
+            encode_component("/elipsis/1/x-y_z.w/proto"),
+            "%2Felipsis%2F1%2Fx-y_z.w%2Fproto"
         );
         assert_eq!(encode_component("a b&c=d"), "a%20b%26c%3Dd");
         assert_eq!(encode_component("é"), "%C3%A9");
@@ -1181,11 +1181,11 @@ mod tests {
         let max = 4096;
         let items = [
             entry(64, 1),
-            r#"{"payload":"not-base64!!!","contentTopic":"/agentnet/1/inbox-00/proto","timestamp":2}"#.into(),
+            r#"{"payload":"not-base64!!!","contentTopic":"/elipsis/1/inbox-00/proto","timestamp":2}"#.into(),
             entry(max * 4, 3), // oversized element followed by valid element
             entry(128, 4),
             format!(r#"{{"payload":"eA==","contentTopic":"{CT}","timestamp":5,"extra":{{"nested":["\\\"}}]",1,{{"k":"v"}}]}}}}"#),
-            r#"{"payload":"eA==","contentTopic":"/agentnet/1/other-00/proto","timestamp":6}"#.into(), // wrong topic
+            r#"{"payload":"eA==","contentTopic":"/elipsis/1/other-00/proto","timestamp":6}"#.into(), // wrong topic
             "null".into(),
             entry(256, 7),
         ];

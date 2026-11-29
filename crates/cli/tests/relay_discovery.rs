@@ -3,7 +3,7 @@
 //! (nodes na/nb on 127.0.0.1:18641/18642, service node R1, cluster 66).
 //!
 //! `#[ignore]`d. Run with:
-//! `AGENTNET_RELAY_TESTS=1 cargo test -p agentnet-cli --locked --test relay_discovery -- --ignored --nocapture`
+//! `ELIPSIS_RELAY_TESTS=1 cargo test -p elipsis-cli --locked --test relay_discovery -- --ignored --nocapture`
 //! Run with `--ignored` but without the environment variable it FAILS with a clear message.
 //!
 //! LOCALHOST / CONTAINER-NETWORK test: both agents and both nodes run on one host;
@@ -79,7 +79,7 @@ fn spawn_serve(dir: &Path, log_path: &Path) -> Child {
 }
 
 fn ready(dir: &Path) -> bool {
-    let o = agentnet(dir, &["--json", "network", "status"]);
+    let o = elipsis(dir, &["--json", "network", "status"]);
     o.status.success()
         && serde_json::from_str::<Value>(stdout(&o).trim())
             .map(|v| v["network"]["ready"] == true)
@@ -92,7 +92,7 @@ fn stop(child: &mut Child) {
 }
 
 fn set_discovery(dir: &Path, enabled: bool, topics: &[&str]) {
-    let p = dir.join("agentnet.toml");
+    let p = dir.join("elipsis.toml");
     let text = std::fs::read_to_string(&p).unwrap();
     let t = topics
         .iter()
@@ -116,15 +116,12 @@ fn set_discovery(dir: &Path, enabled: bool, topics: &[&str]) {
             out.push(line.to_owned());
         }
     }
-    assert!(
-        hit.0 && hit.1,
-        "[discovery] keys not found in agentnet.toml"
-    );
+    assert!(hit.0 && hit.1, "[discovery] keys not found in elipsis.toml");
     std::fs::write(&p, out.join("\n") + "\n").unwrap();
 }
 
 fn content_topic(name: &str) -> String {
-    format!("/agentnet/1/discovery-{name}/proto")
+    format!("/elipsis/1/discovery-{name}/proto")
 }
 
 /// Query the relay Store (through node A's REST API) for the frames on a discovery topic.
@@ -151,7 +148,7 @@ fn store_frames(name: &str) -> Vec<Vec<u8>> {
         .unwrap_or_default()
 }
 
-/// Publish a raw frame on a discovery topic through node A's REST API (bypasses AgentNet).
+/// Publish a raw frame on a discovery topic through node A's REST API (bypasses Elipsis).
 fn inject(name: &str, payload: &[u8]) {
     let body = json!({
         "payload": base64::engine::general_purpose::STANDARD.encode(payload),
@@ -174,7 +171,7 @@ fn inject(name: &str, payload: &[u8]) {
 }
 
 fn listed(dir: &Path, topic: &str) -> Vec<Value> {
-    let o = agentnet(dir, &["--json", "discovery", "list", "--topic", topic]);
+    let o = elipsis(dir, &["--json", "discovery", "list", "--topic", topic]);
     if !o.status.success() {
         return vec![];
     }
@@ -185,12 +182,12 @@ fn listed(dir: &Path, topic: &str) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs the local relay topology: run with AGENTNET_RELAY_TESTS=1 -- --ignored"]
+#[ignore = "needs the local relay topology: run with ELIPSIS_RELAY_TESTS=1 -- --ignored"]
 async fn signed_capability_discovery_works_over_the_private_relay() {
     assert!(
-        std::env::var("AGENTNET_RELAY_TESTS").as_deref() == Ok("1"),
+        std::env::var("ELIPSIS_RELAY_TESTS").as_deref() == Ok("1"),
         "this test needs the local relay topology (spike/relay): \
-         run with AGENTNET_RELAY_TESTS=1 cargo test -p agentnet-cli --test relay_discovery -- --ignored"
+         run with ELIPSIS_RELAY_TESTS=1 cargo test -p elipsis-cli --test relay_discovery -- --ignored"
     );
     log!("relay discovery: topology = spike/relay (localhost / docker bridge, NOT cross-machine)");
     wait_for("node A health", 120, || health(URL_A));
@@ -213,7 +210,7 @@ async fn signed_capability_discovery_works_over_the_private_relay() {
     let t = tempfile::tempdir().unwrap();
     let mk = |name: &str, url: &str| {
         let p = t.path().join(name);
-        let o = agentnet(&p, &["--json", "init", "--node-url", url, "--peer", R1]);
+        let o = elipsis(&p, &["--json", "init", "--node-url", url, "--peer", R1]);
         assert!(o.status.success(), "{}", stderr(&o));
         let v: Value = serde_json::from_str(stdout(&o).trim()).unwrap();
         (p, v["address"].as_str().unwrap().to_owned())
@@ -498,7 +495,7 @@ async fn phase_disabled(a: &Path, topic: &str, cap: &str) {
         vec!["discovery", "withdraw", "--topic", topic],
         vec!["--json", "discovery", "list", "--topic", topic],
     ] {
-        let o = agentnet(a, &args);
+        let o = elipsis(a, &args);
         log!(
             "disabled: {args:?} -> exit {:?} stderr {}",
             o.status.code(),

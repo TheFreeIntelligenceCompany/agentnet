@@ -24,7 +24,7 @@ use openpgp::serialize::MarshalInto;
 use openpgp::types::{PublicKeyAlgorithm, ReasonForRevocation};
 use openpgp::{Cert, Fingerprint};
 
-use agentnet_transport::ContentTopic;
+use elipsis_transport::ContentTopic;
 
 use super::address::Address;
 use super::contact::ContactRecord;
@@ -498,7 +498,7 @@ impl Identity {
 
     /// Export the identity as an ASCII-armored age file encrypted to a
     /// passphrase (scrypt recipient). The `age` tool is an existing, reviewed
-    /// file-encryption format; AgentNet defines nothing around it.
+    /// file-encryption format; Elipsis defines nothing around it.
     pub fn export_encrypted(&self, passphrase: &str) -> Result<Vec<u8>, IdentityError> {
         if passphrase.is_empty() {
             return Err(IdentityError::EmptyPassphrase);

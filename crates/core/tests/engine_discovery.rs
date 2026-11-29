@@ -3,13 +3,13 @@
 
 mod common;
 
-use agentnet_core::api::*;
-use agentnet_core::contact::VerifiedContact;
-use agentnet_core::crypto::advert::{self, testing as advert_testing};
-use agentnet_core::identity::Identity;
-use agentnet_core::{FrameOutcome, NodeConfig, NodeOptions};
-use agentnet_transport::{ContentTopic, FrameSource, InboundFrame};
 use common::*;
+use elipsis_core::api::*;
+use elipsis_core::contact::VerifiedContact;
+use elipsis_core::crypto::advert::{self, testing as advert_testing};
+use elipsis_core::identity::Identity;
+use elipsis_core::{FrameOutcome, NodeConfig, NodeOptions};
+use elipsis_transport::{ContentTopic, FrameSource, InboundFrame};
 use serde_json::json;
 
 const TOPIC: &str = "general";
@@ -22,7 +22,7 @@ fn dcfg() -> NodeConfig {
 }
 
 fn dtopic(name: &str) -> ContentTopic {
-    ContentTopic::new(format!("/agentnet/1/discovery-{name}/proto")).unwrap()
+    ContentTopic::new(format!("/elipsis/1/discovery-{name}/proto")).unwrap()
 }
 
 fn cap(name: &str, description: &str) -> Capability {
@@ -759,7 +759,7 @@ async fn forged_adverts_are_rejected_and_counted() {
                 expires_at: now + 60_000,
                 seq: 9,
             },
-            &agentnet_core::crypto::AdvertLimits {
+            &elipsis_core::crypto::AdvertLimits {
                 max_ttl_ms: 86_400_000,
                 clock_skew_ms: 120_000,
                 max_capabilities: 16,
@@ -1389,7 +1389,7 @@ async fn a_certificate_grown_by_rotations_cannot_advertise() {
         .advertise_agent(adv(TOPIC, &["x"]))
         .await
         .unwrap_err();
-    assert_eq!(e.code, agentnet_core::api::ErrorCode::TooLarge);
+    assert_eq!(e.code, elipsis_core::api::ErrorCode::TooLarge);
     assert!(e.message.contains("certificate"), "{}", e.message);
     assert_eq!(a.n("adverts"), 0);
     let ok = start(&w, "small", dcfg()).await;

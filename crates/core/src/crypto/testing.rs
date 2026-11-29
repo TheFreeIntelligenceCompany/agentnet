@@ -359,7 +359,7 @@ pub fn public_cert_with_grafted_subkey(victim: &Identity, attacker: &Identity) -
 }
 
 /// The identity's SECRET certificate (transferable secret key) as a contact
-/// document: AgentNet must refuse it.
+/// document: Elipsis must refuse it.
 pub fn secret_cert_document(id: &Identity) -> String {
     super::protection::b64(&id.cert().as_tsk().to_vec().expect("serialize"))
 }

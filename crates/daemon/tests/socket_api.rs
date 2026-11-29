@@ -3,10 +3,10 @@ mod common;
 use std::collections::HashSet;
 use std::time::Duration;
 
-use agentnet_core::api::*;
-use agentnet_daemon::proto::MAX_REQUEST_LINE;
-use agentnet_daemon::{DaemonConfig, EventStream, RemoteAgent};
 use common::*;
+use elipsis_core::api::*;
+use elipsis_daemon::proto::MAX_REQUEST_LINE;
+use elipsis_daemon::{DaemonConfig, EventStream, RemoteAgent};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
@@ -24,7 +24,7 @@ async fn raw_connect(
     BufReader<tokio::net::unix::OwnedReadHalf>,
     tokio::net::unix::OwnedWriteHalf,
 ) {
-    let s = UnixStream::connect(a.path.join("agentnet.sock"))
+    let s = UnixStream::connect(a.path.join("elipsis.sock"))
         .await
         .unwrap();
     let (r, w) = s.into_split();
@@ -174,12 +174,12 @@ async fn socket_file_is_private() {
             .mode()
             & 0o777
     };
-    assert_eq!(mode("agentnet.sock"), 0o600);
+    assert_eq!(mode("elipsis.sock"), 0o600);
     assert_eq!(mode("control.token"), 0o600);
     assert_eq!(mode("identity.json"), 0o600);
-    assert_eq!(mode("agentnet.toml"), 0o600);
+    assert_eq!(mode("elipsis.toml"), 0o600);
     assert_eq!(mode("lock"), 0o600);
-    assert_eq!(mode("agentnet.db"), 0o600);
+    assert_eq!(mode("elipsis.db"), 0o600);
     assert_eq!(
         std::fs::metadata(&a.path).unwrap().permissions().mode() & 0o777,
         0o700
@@ -546,7 +546,7 @@ async fn quarantine_list_is_paged_through_the_socket() {
 async fn events_replay_live_ack_and_reconnect_without_loss() {
     let w = World::new();
     let mut cb = cfg();
-    cb.policy.unknown_senders = agentnet_core::config::UnknownSenders::Quarantine;
+    cb.policy.unknown_senders = elipsis_core::config::UnknownSenders::Quarantine;
     let (a, b) = pair(&w, cfg(), cb).await;
 
     // Three events exist before anyone subscribes.
@@ -744,7 +744,7 @@ async fn remote_agent_with_a_wrong_token_is_denied_not_unavailable() {
     let other = w.tmp.path().join("othertoken");
     std::fs::write(&other, "f".repeat(64)).unwrap();
     std::fs::set_permissions(&other, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
-    let r = RemoteAgent::with_paths(a.path.join("agentnet.sock"), other, "t");
+    let r = RemoteAgent::with_paths(a.path.join("elipsis.sock"), other, "t");
     let e = r.get_identity().await.unwrap_err();
     assert_eq!(e.code, ErrorCode::PolicyDenied);
     a.daemon.unwrap().shutdown().await;
@@ -812,7 +812,7 @@ async fn lock_exclusivity_and_graceful_shutdown_cleanup() {
     let w = World::new();
     let a = Agent::new(&w, "a", cfg()).await;
     // A second daemon on the same data dir fails with a clear error.
-    let err = agentnet_daemon::Daemon::start_with_transport(
+    let err = elipsis_daemon::Daemon::start_with_transport(
         &a.path,
         cfg(),
         std::sync::Arc::new(w.net.endpoint()),
@@ -822,13 +822,13 @@ async fn lock_exclusivity_and_graceful_shutdown_cleanup() {
     .err()
     .expect("second start must fail");
     let msg = err.to_string();
-    assert!(msg.contains("another AgentNet process"), "{msg}");
+    assert!(msg.contains("another Elipsis process"), "{msg}");
     // The first daemon is unaffected.
     assert_eq!(a.remote.get_identity().await.unwrap().agent_id, a.address);
 
     a.daemon.unwrap().shutdown().await;
     assert!(
-        !a.path.join("agentnet.sock").exists(),
+        !a.path.join("elipsis.sock").exists(),
         "socket must be removed"
     );
     // The lock is free again and a restart works with state intact.
@@ -849,7 +849,7 @@ async fn shutdown_request_through_the_socket() {
         .unwrap();
     handle.shutdown();
     d.shutdown().await;
-    assert!(!a.path.join("agentnet.sock").exists());
+    assert!(!a.path.join("elipsis.sock").exists());
 }
 
 #[tokio::test]
@@ -870,7 +870,7 @@ async fn crash_recovery_reacquires_the_lock_and_keeps_state() {
 
     // "Crash": drop without shutdown. The socket file stays behind.
     drop(b.daemon.take());
-    assert!(b.path.join("agentnet.sock").exists());
+    assert!(b.path.join("elipsis.sock").exists());
     // Give aborted tasks a moment to unwind.
     tokio::time::sleep(Duration::from_millis(100)).await;
 
@@ -899,7 +899,7 @@ async fn startup_refuses_bad_configuration_and_permissions() {
     // invalid config
     let mut bad = DaemonConfig::default();
     bad.network.public_fallback = true;
-    let e = agentnet_daemon::Daemon::start_with_transport(
+    let e = elipsis_daemon::Daemon::start_with_transport(
         &path,
         bad,
         std::sync::Arc::new(w.net.endpoint()),
@@ -912,7 +912,7 @@ async fn startup_refuses_bad_configuration_and_permissions() {
     // The failed start must not have left the lock held.
     // loose directory permissions
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let e = agentnet_daemon::Daemon::start_with_transport(
+    let e = elipsis_daemon::Daemon::start_with_transport(
         &path,
         cfg(),
         std::sync::Arc::new(w.net.endpoint()),
@@ -925,7 +925,7 @@ async fn startup_refuses_bad_configuration_and_permissions() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     // Missing identity file
     std::fs::remove_file(path.join("identity.json")).unwrap();
-    let e = agentnet_daemon::Daemon::start_with_transport(
+    let e = elipsis_daemon::Daemon::start_with_transport(
         &path,
         cfg(),
         std::sync::Arc::new(w.net.endpoint()),

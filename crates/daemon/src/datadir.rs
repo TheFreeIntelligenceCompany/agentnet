@@ -2,15 +2,15 @@
 //!
 //! ```text
 //! <data dir>/            0700
-//!   identity.json        0600   secret keys (written by `agentnet init`)
+//!   identity.json        0600   secret keys (written by `elipsis init`)
 //!   node.key             0600   libp2p peer key (`init --native` only)
 //!   revocation.json      0600   revoked public certificate (only after `identity revoke`)
-//!   agentnet.toml        0600   configuration
-//!   agentnet.db          0600   engine store (SQLite, WAL; plus `-wal`, `-shm`)
-//!   agentnet.generation  0600   monotonic store generation sidecar (rollback detection)
+//!   elipsis.toml        0600   configuration
+//!   elipsis.db          0600   engine store (SQLite, WAL; plus `-wal`, `-shm`)
+//!   elipsis.generation  0600   monotonic store generation sidecar (rollback detection)
 //!   webhook.db           0600   webhook dispatcher cursor (SQLite, WAL; plus `-wal`, `-shm`)
 //!   lock                 0600   exclusive advisory lock, held for the daemon's life
-//!   agentnet.sock        0600   control + event socket
+//!   elipsis.sock        0600   control + event socket
 //!   control.token        0600   socket token (64 hex chars)
 //!   mcp-http.token       0600   bearer token of the HTTP MCP endpoint
 //! ```
@@ -52,17 +52,17 @@ impl DataDir {
     pub fn revocation(&self) -> PathBuf {
         self.root.join("revocation.json")
     }
-    /// `agentnet.generation` (sidecar of the store generation, see `agentnet_core::guard`)
+    /// `elipsis.generation` (sidecar of the store generation, see `elipsis_core::guard`)
     pub fn generation(&self) -> PathBuf {
-        agentnet_core::guard::sidecar_path(&self.db())
+        elipsis_core::guard::sidecar_path(&self.db())
     }
-    /// `agentnet.toml`
+    /// `elipsis.toml`
     pub fn config(&self) -> PathBuf {
-        self.root.join("agentnet.toml")
+        self.root.join("elipsis.toml")
     }
-    /// `agentnet.db`
+    /// `elipsis.db`
     pub fn db(&self) -> PathBuf {
-        self.root.join("agentnet.db")
+        self.root.join("elipsis.db")
     }
     /// `webhook.db`
     pub fn webhook_db(&self) -> PathBuf {
@@ -72,9 +72,9 @@ impl DataDir {
     pub fn lock(&self) -> PathBuf {
         self.root.join("lock")
     }
-    /// `agentnet.sock`
+    /// `elipsis.sock`
     pub fn socket(&self) -> PathBuf {
-        self.root.join("agentnet.sock")
+        self.root.join("elipsis.sock")
     }
     /// `control.token`
     pub fn control_token(&self) -> PathBuf {
@@ -106,7 +106,7 @@ impl DataDir {
     pub fn check_dir_perms(&self) -> Result<(), DaemonError> {
         let md = std::fs::metadata(&self.root).map_err(|e| {
             DaemonError::DataDir(format!(
-                "cannot access {} ({e}); run `agentnet init` first",
+                "cannot access {} ({e}); run `elipsis init` first",
                 self.root.display()
             ))
         })?;

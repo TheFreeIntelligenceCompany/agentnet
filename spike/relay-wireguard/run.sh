@@ -2,7 +2,7 @@
 # Experiment W: Logos Delivery relay reachable ONLY over WireGuard (SIMULATION on one host).
 #
 #   ./run.sh                       # whole experiment, results in results/network-sim/wireguard/<UTC timestamp>/
-#   BIN_DIR=/path/to/target/release ./run.sh      # use these agentnet / agentnet-acceptance binaries (default: <repo>/target/release)
+#   BIN_DIR=/path/to/target/release ./run.sh      # use these elipsis / elipsis-acceptance binaries (default: <repo>/target/release)
 #   STEPS="1 2 3" ./run.sh         # subset (1 and 2 always run; 3 needs the main capture from 1+2)
 #   KEEP_UP=1 ./run.sh             # leave the containers running afterwards (default: everything is removed)
 #   WATCHDOG=1 ./run.sh            # also run the stale-watchdog sidecar (compose profile watchdog) in R's netns; R_TCP_RETRIES2=15 restores the kernel default
@@ -10,11 +10,11 @@
 #   N_MSGS=20 PEER_LOSS_TIMEOUT=600 RELAY_DOWN_TIMEOUT=900 CONTROL_TIMEOUT=240   # knobs
 #
 # WHAT THIS IS: kernel WireGuard (module in the colima VM) between three containers on ONE docker host; a firewall on the relay
-# machine that admits libp2p tcp/60000 only from the WireGuard interface; two `agentnet serve` daemons on the host. It is NOT
+# machine that admits libp2p tcp/60000 only from the WireGuard interface; two `elipsis serve` daemons on the host. It is NOT
 # Tailscale (no coordination server, no ACLs, no MagicDNS, no DERP), NOT NAT traversal, NOT separate physical hosts.
 #
 # Needs: docker + standalone docker-compose, colima (tcpdump runs in the VM netns), jq, curl, python3, openssl, perl,
-# and built release binaries agentnet + agentnet-acceptance. Touches only containers/networks/volumes named an-wg*.
+# and built release binaries elipsis + elipsis-acceptance. Touches only containers/networks/volumes named an-wg*.
 set -uo pipefail
 
 SIM=wireguard
@@ -23,15 +23,15 @@ ROOT="$(cd "$SIMDIR/../.." && pwd)"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 RES="${RESULTS_DIR:-$ROOT/results/network-sim/wireguard/$TS}"
 CAP_PREFIX=an-wg-cap
-SIM_TITLE="AgentNet WireGuard-overlay simulation"
-SCOPE_BANNER='> **Scope: SIMULATION on ONE host.** Kernel WireGuard (module loaded in the colima VM) between three containers on one docker bridge; amd64 Logos Delivery nodes under qemu on an arm64 Mac. It demonstrates the overlay + firewall + static-peer configuration and AgentNet'"'"'s behaviour on it. It is **NOT Tailscale** (no coordination server, no ACLs, no MagicDNS, no DERP relays), **NOT NAT traversal**, and **NOT separate physical hosts**. Every number below inherits that.'
+SIM_TITLE="Elipsis WireGuard-overlay simulation"
+SCOPE_BANNER='> **Scope: SIMULATION on ONE host.** Kernel WireGuard (module loaded in the colima VM) between three containers on one docker bridge; amd64 Logos Delivery nodes under qemu on an arm64 Mac. It demonstrates the overlay + firewall + static-peer configuration and Elipsis'"'"'s behaviour on it. It is **NOT Tailscale** (no coordination server, no ACLs, no MagicDNS, no DERP relays), **NOT NAT traversal**, and **NOT separate physical hosts**. Every number below inherits that.'
 N_MSGS="${N_MSGS:-20}"
 PEER_LOSS_TIMEOUT="${PEER_LOSS_TIMEOUT:-600}"
 RELAY_DOWN_TIMEOUT="${RELAY_DOWN_TIMEOUT:-900}"
 CONTROL_TIMEOUT="${CONTROL_TIMEOUT:-240}"
 STEPS="${STEPS:-1 2 3 4 5 6}"
 export DNS_NS=127.0.0.1
-unset AGENTNET_HOME RUST_LOG || true
+unset ELIPSIS_HOME RUST_LOG || true
 . "$SIMDIR/../netsim-lib.sh"
 
 R=http://127.0.0.1:28650; NA=http://127.0.0.1:28651; NB=http://127.0.0.1:28652; NI=http://127.0.0.1:28653
@@ -71,7 +71,7 @@ cleanup() {
   fi
   [ "${KEEP_RUN:-0}" = 1 ] || { [ -d "$SIMDIR/.run" ] && rm -f "$SIMDIR"/.run/*; }
   ENV_JSON="$(jq -nc --arg host "$(uname -srm)" --arg kern "$(cat "$RES/evidence/vm-kernel.txt" 2>/dev/null)" --arg bin "$("$BIN" --version 2>&1)" --arg wd "${WATCHDOG:-0}" --arg rt "${R_TCP_RETRIES2:-6}" \
-    '{stale_watchdog_sidecar:$wd, relay_tcp_retries2:$rt, host:$host, colima_vm_kernel:$kern, agentnet:$bin, wireguard:"kernel module (not userspace)", node_image:"wakuorg/nwaku@sha256:cb4d14a2... v0.39.2 linux/amd64 under qemu", topology:"underlay 172.29.70.0/24, overlay 10.66.0.0/24, machines R/A/B (+ intruder), agents on the host via 127.0.0.1 REST ports"}')"
+    '{stale_watchdog_sidecar:$wd, relay_tcp_retries2:$rt, host:$host, colima_vm_kernel:$kern, elipsis:$bin, wireguard:"kernel module (not userspace)", node_image:"wakuorg/nwaku@sha256:cb4d14a2... v0.39.2 linux/amd64 under qemu", topology:"underlay 172.29.70.0/24, overlay 10.66.0.0/24, machines R/A/B (+ intruder), agents on the host via 127.0.0.1 REST ports"}')"
   write_summary
   rm -rf "${WORK:?}"
   if jq -e -s 'any(.[]; .status=="FAIL")' "$RES/checks.jsonl" >/dev/null 2>&1; then exit 1; fi
@@ -82,7 +82,7 @@ trap 'log "interrupted"; exit 130' INT TERM
 
 # ------------------------------------------------------------------ prerequisites
 for t in docker docker-compose jq curl python3 openssl perl colima; do command -v "$t" >/dev/null || { echo "missing prerequisite: $t" >&2; exit 2; }; done
-for f in "$BIN" "$DRV"; do [ -x "$f" ] || { echo "missing $f (build: cargo build --release --locked -p agentnet-cli -p agentnet-acceptance, or set BIN_DIR)" >&2; exit 2; }; done
+for f in "$BIN" "$DRV"; do [ -x "$f" ] || { echo "missing $f (build: cargo build --release --locked -p elipsis-cli -p elipsis-acceptance, or set BIN_DIR)" >&2; exit 2; }; done
 log "results: $RES   work dir: $WORK"
 log "SCOPE: SIMULATION, kernel WireGuard between containers on one host. NOT Tailscale, NOT NAT traversal, NOT separate hosts."
 colima ssh -- sudo modprobe wireguard >> "$RES/logs/docker.log" 2>&1
@@ -161,10 +161,10 @@ step2() {
   new_agent a "$NA" "$peer"; new_agent b "$NB" "$peer"
   start_daemon a nowait; start_daemon b nowait
   local ok=1; ready_wait a || ok=0; ready_wait b || ok=0
-  if [ $ok = 1 ]; then pass "2.serve" "two release-mode 'agentnet serve' (A -> $NA, B -> $NB), private mode, static peer = R's OVERLAY multiaddr $peer, cluster 66; A=$(addr_of a) B=$(addr_of b); ready after A $(tail -n 2 "$RES/evidence/startup-times.tsv" | head -n 1 | cut -f3) ms / B $(tail -n 1 "$RES/evidence/startup-times.tsv" | cut -f3) ms" \
-    "agentnet --data-dir \$A init --node-url $NA --peer $peer; agentnet --data-dir \$B init --node-url $NB --peer $peer; agentnet serve (x2)"
+  if [ $ok = 1 ]; then pass "2.serve" "two release-mode 'elipsis serve' (A -> $NA, B -> $NB), private mode, static peer = R's OVERLAY multiaddr $peer, cluster 66; A=$(addr_of a) B=$(addr_of b); ready after A $(tail -n 2 "$RES/evidence/startup-times.tsv" | head -n 1 | cut -f3) ms / B $(tail -n 1 "$RES/evidence/startup-times.tsv" | cut -f3) ms" \
+    "elipsis --data-dir \$A init --node-url $NA --peer $peer; elipsis --data-dir \$B init --node-url $NB --peer $peer; elipsis serve (x2)"
   else fail "2.serve" "a daemon did not become ready"; return 1; fi
-  contact_exchange a b && contact_exchange b a && pass "2.contacts" "contact records exchanged with 'contact add @record --expect <address>' both ways" "agentnet contact add @b.record --expect <B>; agentnet contact add @a.record --expect <A>" \
+  contact_exchange a b && contact_exchange b a && pass "2.contacts" "contact records exchanged with 'contact add @record --expect <address>' both ways" "elipsis contact add @b.record --expect <B>; elipsis contact add @a.record --expect <A>" \
     || fail "2.contacts" "contact add failed: $ERR"
   local d
   for d in a b; do
@@ -172,28 +172,28 @@ step2() {
     cp "$RES/logs/step2-doctor.log" "$RES/evidence/doctor-$d.txt"
     q step2-netstatus "$BIN" --json --data-dir "$WORK/$d" network status --verbose; printf '%s\n' "$OUT" > "$RES/evidence/network-status-$d.json"
     if printf '%s' "$OUT" | jq -e --arg id "$RID" '.network.ready==true and .network.mode=="private" and (.network.isolation_violation==null) and ((.network.peers//[])|length==1) and ((.network.peers//[])[0]|contains($id))' >/dev/null && [ "$drc" = 0 ]; then
-      pass "2.netstatus.$d" "doctor exit 0; network status: private, ready, no isolation violation, exactly one peer = R ($RID)" "agentnet doctor; agentnet --json network status --verbose"
-    else fail "2.netstatus.$d" "doctor exit $drc; network: $(printf '%s' "$OUT" | jq -c .network 2>/dev/null)" "agentnet doctor; network status --verbose"; fi
+      pass "2.netstatus.$d" "doctor exit 0; network status: private, ready, no isolation violation, exactly one peer = R ($RID)" "elipsis doctor; elipsis --json network status --verbose"
+    else fail "2.netstatus.$d" "doctor exit $drc; network: $(printf '%s' "$OUT" | jq -c .network 2>/dev/null)" "elipsis doctor; network status --verbose"; fi
   done
   # first message: cold mesh is expected to be slow (docs/relay-setup.md 3a); record it separately
   local t0 id1; t0=$(now_ms); id1="$(send a b "w-first-cli" --conversation w-first)"
   if wait_for 300 "first message delivered" state_is a "$id1" delivered; then
-    pass "2.cli_send" "A -> B via 'agentnet send': delivered (authenticated receipt) after $WAITED_MS ms (FIRST message on a fresh topology: includes the relay-mesh warm-up of up to ~60 s, not a typical latency)" "agentnet --json send <B> w-first-cli; agentnet --json status <id>"
-  else fail "2.cli_send" "not delivered within 300 s; state $(mstate a "$id1")" "agentnet send"; fi
+    pass "2.cli_send" "A -> B via 'elipsis send': delivered (authenticated receipt) after $WAITED_MS ms (FIRST message on a fresh topology: includes the relay-mesh warm-up of up to ~60 s, not a typical latency)" "elipsis --json send <B> w-first-cli; elipsis --json status <id>"
+  else fail "2.cli_send" "not delivered within 300 s; state $(mstate a "$id1")" "elipsis send"; fi
   local rb; rb="$(anj b inbox --conversation w-first --limit 10)"
   echo "$rb" > "$RES/evidence/b-inbox-first.json"
   if [ "$(echo "$rb" | jq '.records|length')" = 1 ] && [ "$(echo "$rb" | jq -r '.records[0].sender')" = "$(addr_of a)" ] && [ "$(echo "$rb" | jq -r '.records[0].body')" = "w-first-cli" ]; then
-    pass "2.inbox_auth" "B's inbox holds the message, sender authenticated as A ($(addr_of a)), body intact" "agentnet --json inbox --conversation w-first"
-  else fail "2.inbox_auth" "B inbox: $(echo "$rb" | jq -c '.records')" "agentnet inbox"; fi
+    pass "2.inbox_auth" "B's inbox holds the message, sender authenticated as A ($(addr_of a)), body intact" "elipsis --json inbox --conversation w-first"
+  else fail "2.inbox_auth" "B inbox: $(echo "$rb" | jq -c '.records')" "elipsis inbox"; fi
   local idr; idr="$(send b a "w-reply-cli" --conversation w-first)"
   if wait_for 120 "reply delivered" state_is b "$idr" delivered && [ "$(anj a inbox --conversation w-first --limit 10 | jq -r '[.records[]|select(.body=="w-reply-cli")]|length')" = 1 ]; then
-    pass "2.reply" "B -> A reply delivered (receipt after $WAITED_MS ms) and present in A's inbox" "agentnet send <A> w-reply-cli (from B)"
-  else fail "2.reply" "reply state $(mstate b "$idr")" "agentnet send (B->A)"; fi
+    pass "2.reply" "B -> A reply delivered (receipt after $WAITED_MS ms) and present in A's inbox" "elipsis send <A> w-reply-cli (from B)"
+  else fail "2.reply" "reply state $(mstate b "$idr")" "elipsis send (B->A)"; fi
   # MCP path
   q step2-mcp "$DRV" step2 --bin "$BIN" --a "$WORK/a" --b "$WORK/b" --b-addr "$(addr_of b)" --out "$RES/evidence/step2-mcp.json"
   if [ "$RC" = 0 ] && [ "$(jq -r '.A_status_timeline[-1].state' "$RES/evidence/step2-mcp.json")" = delivered ]; then
-    pass "2.mcp" "A -> B via MCP send_message (rmcp over stdio, negotiated $(jq -r '.protocol_client_A.negotiated_protocol_version' "$RES/evidence/step2-mcp.json")): B's subscriptions/listen notified after $(jq -r .latency_ms.B_resource_notification "$RES/evidence/step2-mcp.json") ms, B read_inbox at +$(jq -r .latency_ms.B_read_inbox_returned "$RES/evidence/step2-mcp.json") ms, A status delivered at +$(jq -r .latency_ms.A_status_delivered "$RES/evidence/step2-mcp.json") ms" "agentnet-acceptance step2 --bin agentnet --a \$A --b \$B --b-addr <B>"
-  else fail "2.mcp" "step2 driver failed (exit $RC): $(printf '%s' "$OUT" | jq -r .error 2>/dev/null)" "agentnet-acceptance step2"; fi
+    pass "2.mcp" "A -> B via MCP send_message (rmcp over stdio, negotiated $(jq -r '.protocol_client_A.negotiated_protocol_version' "$RES/evidence/step2-mcp.json")): B's subscriptions/listen notified after $(jq -r .latency_ms.B_resource_notification "$RES/evidence/step2-mcp.json") ms, B read_inbox at +$(jq -r .latency_ms.B_read_inbox_returned "$RES/evidence/step2-mcp.json") ms, A status delivered at +$(jq -r .latency_ms.A_status_delivered "$RES/evidence/step2-mcp.json") ms" "elipsis-acceptance step2 --bin elipsis --a \$A --b \$B --b-addr <B>"
+  else fail "2.mcp" "step2 driver failed (exit $RC): $(printf '%s' "$OUT" | jq -r .error 2>/dev/null)" "elipsis-acceptance step2"; fi
   # N messages each way, paced
   q step2-bench "$DRV" bench --a "$WORK/a" --b "$WORK/b" --a-addr "$(addr_of a)" --b-addr "$(addr_of b)" --n "$N_MSGS" --timeout 600 --pace-ms 400 --tag w --out "$RES/evidence/bench.json"
   sleep 5
@@ -207,12 +207,12 @@ step2() {
     lbl="${dir//_to_/ -> }"
     local dl; dl="$(jq ".$dir.delivered" "$RES/evidence/bench.json")"
     if [ "$dl" = "$N_MSGS" ]; then
-      pass "2.bench.$dir" "$lbl: delivered $dl/$N_MSGS (authenticated receipts), send->receipt latency p50/p95/p99 = $(jq -r ".$dir.latency_ms_send_to_delivered|\"\(.p50)/\(.p95)/\(.p99)\"" "$RES/evidence/bench.json") ms (min $(jq ".$dir.latency_ms_send_to_delivered.min" "$RES/evidence/bench.json"), max $(jq ".$dir.latency_ms_send_to_delivered.max" "$RES/evidence/bench.json")), paced 400 ms per send, both directions concurrently; qemu nodes, poll interval 250 ms, includes WireGuard + relay hop" "agentnet-acceptance bench --n $N_MSGS --pace-ms 400 --tag w"
-    else fail "2.bench.$dir" "$lbl delivered $dl/$N_MSGS (see evidence/bench.json)" "agentnet-acceptance bench"; fi
+      pass "2.bench.$dir" "$lbl: delivered $dl/$N_MSGS (authenticated receipts), send->receipt latency p50/p95/p99 = $(jq -r ".$dir.latency_ms_send_to_delivered|\"\(.p50)/\(.p95)/\(.p99)\"" "$RES/evidence/bench.json") ms (min $(jq ".$dir.latency_ms_send_to_delivered.min" "$RES/evidence/bench.json"), max $(jq ".$dir.latency_ms_send_to_delivered.max" "$RES/evidence/bench.json")), paced 400 ms per send, both directions concurrently; qemu nodes, poll interval 250 ms, includes WireGuard + relay hop" "elipsis-acceptance bench --n $N_MSGS --pace-ms 400 --tag w"
+    else fail "2.bench.$dir" "$lbl delivered $dl/$N_MSGS (see evidence/bench.json)" "elipsis-acceptance bench"; fi
   done
   if [ "$ab_rows" = "$N_MSGS" ] && [ "$ab_u" = "$N_MSGS" ] && [ "$ba_rows" = "$N_MSGS" ] && [ "$ba_u" = "$N_MSGS" ] && [ "$dupev" = 0 ]; then
-    pass "2.duplicates" "receiver inbox rows A->B $ab_rows (unique $ab_u), B->A $ba_rows (unique $ba_u); duplicate message.received events: $dupev" "agentnet-acceptance dump --data-dir \$B / \$A"
-  else fail "2.duplicates" "rows A->B $ab_rows/$ab_u, B->A $ba_rows/$ba_u, duplicate events $dupev" "agentnet-acceptance dump"; fi
+    pass "2.duplicates" "receiver inbox rows A->B $ab_rows (unique $ab_u), B->A $ba_rows (unique $ba_u); duplicate message.received events: $dupev" "elipsis-acceptance dump --data-dir \$B / \$A"
+  else fail "2.duplicates" "rows A->B $ab_rows/$ab_u, B->A $ba_rows/$ba_u, duplicate events $dupev" "elipsis-acceptance dump"; fi
 }
 
 # ------------------------------------------------------------------ packet analysis of an underlay capture
@@ -229,20 +229,20 @@ analyze_underlay() {
   U_IP6="$(cap_count "$f" 'ip6 and not dst net ff02::/16')"
   U_REST="$(cap_count "$f" "tcp and host $IP_GW")"
   U_MULTISTREAM="$(cap_grep "$f" 'multistream' "not host $IP_GW")"
-  U_AGENTNET="$(cap_grep "$f" 'agentnet' "not host $IP_GW")"
+  U_ELIPSIS="$(cap_grep "$f" 'elipsis' "not host $IP_GW")"
   cap_list "$f" "ip and not (src net $UL and dst net $UL)" "$e/$p-outside-subnets.txt"
   cap_list "$f" "tcp and not host $IP_GW and not host $IP_I" "$e/$p-tcp-between-machines.txt"
   cap_list "$f" "udp and not port 51820" "$e/$p-non-wireguard-udp.txt"
   cap_flows "$f" "$e/$p-flows.txt"
   jq -nc --arg f "$f" --argjson total "${U_TOTAL:-0}" --argjson wg "${U_WG:-0}" --argjson nonwg "${U_NONWG_UDP:--1}" --argjson tcpm "${U_TCP_M:--1}" --argjson t60 "${U_TCP_60000:--1}" \
-    --argjson out "${U_OUTSIDE:--1}" --argjson ov "${U_OVERLAY:--1}" --argjson ip6 "${U_IP6:--1}" --argjson rest "${U_REST:--1}" --argjson ms "${U_MULTISTREAM:--1}" --argjson an "${U_AGENTNET:--1}" \
+    --argjson out "${U_OUTSIDE:--1}" --argjson ov "${U_OVERLAY:--1}" --argjson ip6 "${U_IP6:--1}" --argjson rest "${U_REST:--1}" --argjson ms "${U_MULTISTREAM:--1}" --argjson an "${U_ELIPSIS:--1}" \
     '{pcap:$f, packets_ip_ip6_arp:$total, wireguard_udp_51820_between_underlay_addresses:$wg, udp_not_51820:$nonwg, tcp_not_involving_docker_host_or_intruder:$tcpm, tcp_port_60000:$t60,
       ip_packets_with_an_endpoint_outside_underlay_subnet:$out, packets_with_an_overlay_10_66_0_0_24_address_on_the_underlay:$ov, ip6_non_multicast_listener:$ip6,
-      tcp_to_or_from_docker_host_gateway_REST_agent_to_node:$rest, packets_containing_ascii_multistream:$ms, packets_containing_ascii_agentnet:$an,
+      tcp_to_or_from_docker_host_gateway_REST_agent_to_node:$rest, packets_containing_ascii_multistream:$ms, packets_containing_ascii_elipsis:$an,
       filters:{wg:"udp and port 51820 and src net 172.29.70.0/24 and dst net 172.29.70.0/24", nonwg_udp:"udp and not port 51820", tcp_between_machines:"tcp and not host 172.29.70.1 and not host 172.29.70.66", tcp_60000:"tcp port 60000 and not host 172.29.70.1 and not host 172.29.70.66", outside:"ip and not (src net 172.29.70.0/24 and dst net 172.29.70.0/24)", overlay:"net 10.66.0.0/24", ip6:"ip6 and not dst net ff02::/16", rest:"tcp and host 172.29.70.1"}}' > "$e/$p-summary.json"
 }
 underlay_clean() { [ "${U_WG:-0}" -gt 0 ] && [ "$U_NONWG_UDP" = 0 ] && [ "$U_TCP_M" = 0 ] && [ "$U_TCP_60000" = 0 ] && [ "$U_OUTSIDE" = 0 ] && [ "$U_OVERLAY" = 0 ] && [ "$U_IP6" = 0 ]; }
-underlay_text() { echo "$U_TOTAL packets total; WireGuard UDP/51820 between underlay addresses: $U_WG; UDP other than 51820: $U_NONWG_UDP; TCP between the machines (excluding the docker host's REST connections): $U_TCP_M; tcp/60000 (excluding the docker host and the intruder): $U_TCP_60000; IP packets with an endpoint outside 172.29.70.0/24: $U_OUTSIDE; packets carrying an overlay 10.66.0.0/24 address: $U_OVERLAY; non-multicast IPv6: $U_IP6; packets containing the ASCII strings 'multistream' / 'agentnet': $U_MULTISTREAM / $U_AGENTNET; (REST between the host and the nodes via the docker gateway, cleartext by design, loopback in a real deployment: $U_REST)"; }
+underlay_text() { echo "$U_TOTAL packets total; WireGuard UDP/51820 between underlay addresses: $U_WG; UDP other than 51820: $U_NONWG_UDP; TCP between the machines (excluding the docker host's REST connections): $U_TCP_M; tcp/60000 (excluding the docker host and the intruder): $U_TCP_60000; IP packets with an endpoint outside 172.29.70.0/24: $U_OUTSIDE; packets carrying an overlay 10.66.0.0/24 address: $U_OVERLAY; non-multicast IPv6: $U_IP6; packets containing the ASCII strings 'multistream' / 'elipsis': $U_MULTISTREAM / $U_ELIPSIS; (REST between the host and the nodes via the docker gateway, cleartext by design, loopback in a real deployment: $U_REST)"; }
 
 # ================================================================== STEP 3
 step3() {
@@ -252,9 +252,9 @@ step3() {
   if underlay_clean; then
     pass "3.underlay_only_wg" "capture 'main' (from before the first handshake through bring-up, contacts, CLI+MCP messages and 2x$N_MSGS paced messages): $(underlay_text)" "tcpdump -i $BR -nn -s 0 -w main-$BR.pcap (docker run --net host in the colima VM); read back with the filters in evidence/u-main-summary.json"
   else fail "3.underlay_only_wg" "$(underlay_text) (see evidence/u-main-*.txt)" "tcpdump read-back filters"; fi
-  if [ "$U_MULTISTREAM" = 0 ] && [ "$U_AGENTNET" = 0 ]; then
-    pass "3.no_cleartext" "no packet on the underlay carries the ASCII strings 'multistream' (libp2p protocol negotiation, cleartext inside TCP) or 'agentnet' (content topic /agentnet/1/...); positive control for the string search is check 4.control_cleartext, where the same strings DO appear when the firewall is opened" "tcpdump -nn -A -r main-$BR.pcap | grep -a -c multistream"
-  else fail "3.no_cleartext" "multistream=$U_MULTISTREAM agentnet=$U_AGENTNET" "tcpdump -A | grep"; fi
+  if [ "$U_MULTISTREAM" = 0 ] && [ "$U_ELIPSIS" = 0 ]; then
+    pass "3.no_cleartext" "no packet on the underlay carries the ASCII strings 'multistream' (libp2p protocol negotiation, cleartext inside TCP) or 'elipsis' (content topic /elipsis/1/...); positive control for the string search is check 4.control_cleartext, where the same strings DO appear when the firewall is opened" "tcpdump -nn -A -r main-$BR.pcap | grep -a -c multistream"
+  else fail "3.no_cleartext" "multistream=$U_MULTISTREAM elipsis=$U_ELIPSIS" "tcpdump -A | grep"; fi
   # ---- 3.paths: probes from a keyed machine (own captures, so they do not contaminate the 'main' capture)
   local pr
   for pr in unguarded guarded; do
@@ -274,7 +274,7 @@ step3() {
     cap_list "paths-$pr-$BR.pcap" "net $OVL" "$RES/evidence/paths-$pr-overlay-addr-packets.txt"
     if [ "$rc_ul" != 0 ] && [ "$rc_ab" != 0 ] && [ "$rc_ov" = 0 ]; then
       if [ $pr = unguarded ]; then
-        pass "3.paths_unguarded" "from A's namespace (a keyed machine): R's UNDERLAY address $IP_R:60000 fails (exit $rc_ul, timed out: the SYNs reached R and were dropped, $syn_ul on the wire); B's overlay address 10.66.0.3:60000 fails (exit $rc_ab; A's only WireGuard peer is R) BUT $leak SYN packets for the overlay address were sent out of eth0 in cleartext via the default route (evidence/paths-unguarded-overlay-addr-packets.txt): WireGuard AllowedIPs does not stop a host from sending overlay-prefix traffic elsewhere. AgentNet never does (its only destination is R's configured address); a hardened client needs the OUTPUT guard of 3.paths_guarded. R's overlay address succeeds ($(echo "$out_ov" | tr '\n' ' '))." "docker exec an-wg-a nc -zv -w 5 172.29.70.10 60000 ; nc -zv 10.66.0.3 60000 ; nc -zv 10.66.0.1 60000 (tcpdump on $BR)"
+        pass "3.paths_unguarded" "from A's namespace (a keyed machine): R's UNDERLAY address $IP_R:60000 fails (exit $rc_ul, timed out: the SYNs reached R and were dropped, $syn_ul on the wire); B's overlay address 10.66.0.3:60000 fails (exit $rc_ab; A's only WireGuard peer is R) BUT $leak SYN packets for the overlay address were sent out of eth0 in cleartext via the default route (evidence/paths-unguarded-overlay-addr-packets.txt): WireGuard AllowedIPs does not stop a host from sending overlay-prefix traffic elsewhere. Elipsis never does (its only destination is R's configured address); a hardened client needs the OUTPUT guard of 3.paths_guarded. R's overlay address succeeds ($(echo "$out_ov" | tr '\n' ' '))." "docker exec an-wg-a nc -zv -w 5 172.29.70.10 60000 ; nc -zv 10.66.0.3 60000 ; nc -zv 10.66.0.1 60000 (tcpdump on $BR)"
       else
         if [ "$leak" = 0 ]; then
           pass "3.paths_guarded" "with 'iptables -I OUTPUT -d 10.66.0.0/24 ! -o wg0 -j REJECT' on every machine the same probes give: underlay R:60000 fails (exit $rc_ul), B's overlay address fails immediately (exit $rc_ab: $(echo "$out_ab" | tr '\n' ' ')) with 0 packets for overlay addresses on the underlay, R's overlay address succeeds" "iptables -I OUTPUT -d 10.66.0.0/24 ! -o wg0 -j REJECT ; nc -zv ..."
@@ -407,16 +407,16 @@ for f in frames:
     leak = leak or hit
     out["frames"].append({"contentTopic": f.get("contentTopic"), "payload_bytes": len(raw), "first_8_bytes_hex": raw[:8].hex(), "plaintext_marker_or_address_found": hit})
 out["any_plaintext_found"] = leak
-out["note"] = "The intruder holds no AgentNet identity key: it sees ciphertext frames (padded length, topic, time). It is NOT shown here that decryption is impossible beyond the absence of plaintext in the payload; the wrong-recipient test is results/a2-e2e-crypto."
+out["note"] = "The intruder holds no Elipsis identity key: it sees ciphertext frames (padded length, topic, time). It is NOT shown here that decryption is impossible beyond the absence of plaintext in the payload; the wrong-recipient test is results/a2-e2e-crypto."
 print(json.dumps(out, indent=1))
 PY
   if [ "$(jq .frames_examined "$e/intruder-frames-analysis.json")" -ge 1 ] && [ "$(jq .any_plaintext_found "$e/intruder-frames-analysis.json")" = false ]; then
     pass "4.control_ciphertext_only" "the $(jq .frames_examined "$e/intruder-frames-analysis.json") frame(s) the intruder obtained contain no plaintext marker or address (payload sizes $(jq -c '[.frames[].payload_bytes]' "$e/intruder-frames-analysis.json")): ciphertext only. That is the application-layer E2E encryption working, and exactly why cluster/shard separation is not access control: the intruder still learns topics, timing, sizes and sees the traffic of everyone on the shard." "evidence/intruder-frames-analysis.json"
   else fail "4.control_ciphertext_only" "frames=$(jq .frames_examined "$e/intruder-frames-analysis.json") plaintext=$(jq .any_plaintext_found "$e/intruder-frames-analysis.json")" "analysis"; fi
   cap_stop s4b "$BR"
-  U_MULTISTREAM="$(cap_grep "s4b-$BR.pcap" 'multistream' "not host $IP_GW")"; local t60; t60="$(cap_count "s4b-$BR.pcap" "tcp port 60000 and host $IP_I")"; local u_ag; u_ag="$(cap_grep "s4b-$BR.pcap" 'agentnet' "not host $IP_GW")"
+  U_MULTISTREAM="$(cap_grep "s4b-$BR.pcap" 'multistream' "not host $IP_GW")"; local t60; t60="$(cap_count "s4b-$BR.pcap" "tcp port 60000 and host $IP_I")"; local u_ag; u_ag="$(cap_grep "s4b-$BR.pcap" 'elipsis' "not host $IP_GW")"
   if [ "${t60:-0}" -gt 0 ] && [ "${U_MULTISTREAM:-0}" -gt 0 ]; then
-    pass "4.control_cleartext" "CONTROL capture: $t60 tcp/60000 packets between the intruder and R on the underlay, $U_MULTISTREAM contain the cleartext libp2p 'multistream' negotiation (and $u_ag the ASCII 'agentnet'): the string search of check 3.no_cleartext can detect cleartext when it exists" "tcpdump -nn -A -r s4b-$BR.pcap | grep -a -c multistream"
+    pass "4.control_cleartext" "CONTROL capture: $t60 tcp/60000 packets between the intruder and R on the underlay, $U_MULTISTREAM contain the cleartext libp2p 'multistream' negotiation (and $u_ag the ASCII 'elipsis'): the string search of check 3.no_cleartext can detect cleartext when it exists" "tcpdump -nn -A -r s4b-$BR.pcap | grep -a -c multistream"
   else fail "4.control_cleartext" "tcp60000 packets=$t60 multistream=$U_MULTISTREAM" "tcpdump"; fi
   # ---- 4c restore
   log "--- restore the firewall rule"
@@ -468,12 +468,12 @@ step5() {
   q step5-b-status "$BIN" --json --data-dir "$WORK/b" network status; printf '%s\n' "$OUT" > "$e/network-status-b-peer-removed.json"
   jq -nc --argjson tn "${t_node:--1}" --argjson tr "${t_ready:--1}" --arg st "$st_end" --argjson bin "$b_in" --argjson to "$PEER_LOSS_TIMEOUT" '{ms_until_B_node_stops_listing_R_as_connected:$tn, ms_until_B_daemon_not_ready:$tr, A_state_of_message_sent_after_removal:$st, B_inbox_rows_for_it:$bin, observation_window_s_max:$to}' > "$e/peer-removal-times.json"
   if [ "$delivered_early" = 0 ] && [ "$b_in" = 0 ]; then
-    pass "5.undelivered" "after R dropped B's WireGuard peer, A's message to B stayed '$st_end' for the whole observation ($(( ($(now_ms) - t0) / 1000 )) s) and B's inbox has 0 rows for it (A's own path to R is intact, so the frame is accepted by R but cannot reach B)" "docker exec an-wg-r wg set wg0 peer <B pub> remove ; agentnet send ; agentnet status"
+    pass "5.undelivered" "after R dropped B's WireGuard peer, A's message to B stayed '$st_end' for the whole observation ($(( ($(now_ms) - t0) / 1000 )) s) and B's inbox has 0 rows for it (A's own path to R is intact, so the frame is accepted by R but cannot reach B)" "docker exec an-wg-r wg set wg0 peer <B pub> remove ; elipsis send ; elipsis status"
   else fail "5.undelivered" "state=$st_end B rows=$b_in delivered_early=$delivered_early" "peer remove"; fi
   if [ -n "$t_node" ]; then pass "5.b_node_loses_r" "B's node stopped listing R as Connected $t_node ms after the peer removal (note: removal drops packets silently, so the node learns it only by its own timeouts)" "curl $NB/admin/v1/peers"
   else fail "5.b_node_loses_r" "B's node STILL listed R as Connected ${PEER_LOSS_TIMEOUT}s after all its packets to R were being dropped (a zombie TCP connection; kernel retransmission, not libp2p, decides when it ends). evidence/b-established-tcp-after-remove.txt" "curl $NB/admin/v1/peers"; fi
-  if [ -n "$t_ready" ]; then pass "5.b_daemon_not_ready" "B's daemon reported network.ready=false $t_ready ms after the removal" "agentnet --json network status (B)"
-  else fail "5.b_daemon_not_ready" "B's daemon still reported ready=true after the observation window (it trusts the node's peer list, see 5.b_node_loses_r): $(jq -c .network "$e/network-status-b-peer-removed.json")" "agentnet --json network status (B)"; fi
+  if [ -n "$t_ready" ]; then pass "5.b_daemon_not_ready" "B's daemon reported network.ready=false $t_ready ms after the removal" "elipsis --json network status (B)"
+  else fail "5.b_daemon_not_ready" "B's daemon still reported ready=true after the observation window (it trusts the node's peer list, see 5.b_node_loses_r): $(jq -c .network "$e/network-status-b-peer-removed.json")" "elipsis --json network status (B)"; fi
   # capture so far: nothing but WireGuard on the underlay; B's attempts continue
   sleep 2; cap_stop s5 "$BR" ; cap_start s5b "$BR"; sleep 1
   # re-add
@@ -519,7 +519,7 @@ step6() {
   local b_in; b_in="$(inbox_count b s6)"
   echo "A wg latest handshake epoch: $hs; now: $(date +%s)" > "$e/s6-wg-still-up.txt"
   if { [ "$st" = queued ] || [ "$st" = sent ]; } && [ "$b_in" = 0 ] && [ "$rd" = false ]; then
-    pass "6.queued" "R's node stopped (tunnel and R's wg0 still up): A's message is '$st' after 60 s, A's network status ready=$rd ($det), B received $b_in" "docker stop an-wg-r-node ; agentnet send ; agentnet network status"
+    pass "6.queued" "R's node stopped (tunnel and R's wg0 still up): A's message is '$st' after 60 s, A's network status ready=$rd ($det), B received $b_in" "docker stop an-wg-r-node ; elipsis send ; elipsis network status"
   else fail "6.queued" "state=$st ready=$rd B rows=$b_in" "relay down"; fi
   docker start an-wg-r-node >> "$RES/logs/docker.log" 2>&1
   wait_for 120 "R health" health "$R"; local t_h=$(( $(now_ms) - t0 )); local t1; t1=$(now_ms)

@@ -6,13 +6,13 @@
 # Env: CACHE (client relay cache capacity, default 50), RUNS (3), N (messages per direction, 100),
 #      PACE_MS (25), HIST_S (daemon delivery.history_sync_interval_s, default: the daemon default 60), NOPROBE=1 (skip the 20 s live-relay probe before each run), COLD=1 (recreate an-na/an-nb before every run: measures a freshly started mesh), OUT (output dir, default results/fixups/burst-<cache>-<UTC>), TIMEOUT_S (600).
 # Per run: fresh agents A (on NA) and B (on NB), two daemons, 100 messages each way concurrently via
-# `agentnet-acceptance bench`, then the daemons' `metrics` (engine counters) are saved.
-# Needs target/release/{agentnet,agentnet-acceptance}, docker-compose, jq, curl, python3.
+# `elipsis-acceptance bench`, then the daemons' `metrics` (engine counters) are saved.
+# Needs target/release/{elipsis,elipsis-acceptance}, docker-compose, jq, curl, python3.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RELAY_DIR="$ROOT/spike/relay"
-BIN="$ROOT/target/release/agentnet"
-DRV="$ROOT/target/release/agentnet-acceptance"
+BIN="$ROOT/target/release/elipsis"
+DRV="$ROOT/target/release/elipsis-acceptance"
 CACHE="${CACHE:-50}"; RUNS="${RUNS:-3}"; N="${N:-100}"; PACE_MS="${PACE_MS:-25}"; TIMEOUT_S="${TIMEOUT_S:-600}"
 OUT="${OUT:-$ROOT/results/fixups/burst-cache${CACHE}-$(date -u +%Y%m%dT%H%M%SZ)}"
 NA=http://127.0.0.1:18641; NB=http://127.0.0.1:18642
@@ -31,7 +31,7 @@ wait_for() { local end=$(( $(now_ms) + $1 * 1000 )); shift; while [ "$(now_ms)" 
 cache_of() { docker inspect "$1" --format '{{join .Args " "}}' | tr ' ' '\n' | sed -n 's/^--rest-relay-cache-capacity=//p'; }
 
 # A freshly (re)created client node does not always dial its --staticnode by itself (seen: disconnected for 12 min with no
-# daemon). The agentnet adapter POSTs its static peer in that case, so do the same here.
+# daemon). The elipsis adapter POSTs its static peer in that case, so do the same here.
 dial_r1() { curl -s -m 10 -X POST -H 'content-type: application/json' -d "[\"$R1_MADDR\"]" "$1/admin/v1/peers" >/dev/null || true; }
 recreate_clients() {
   ( cd "$RELAY_DIR" && CLIENT_CACHE="$CACHE" DNS_NS=127.0.0.1 docker-compose up -d --force-recreate na nb ) >> "$OUT/docker.log" 2>&1
@@ -55,7 +55,7 @@ echo "cache capacity: na=$(cache_of an-na) nb=$(cache_of an-nb)" | tee "$OUT/nod
 for run in $(seq 1 "$RUNS"); do
   R="$OUT/run$run"; mkdir -p "$R"
   [ "${COLD:-0}" = 1 ] && [ "$run" -gt 1 ] && recreate_clients
-  # is live relay between the two client nodes working right now? (independent of AgentNet)
+  # is live relay between the two client nodes working right now? (independent of Elipsis)
   if [ "${NOPROBE:-0}" = 1 ]; then echo null > "$R/live-probe-before.json"; else
     python3 "$ROOT/scripts/relay-live-probe.py" 20 > "$R/live-probe-before.json" 2>"$R/live-probe-before.stderr" || echo null > "$R/live-probe-before.json"; fi
   log "live relay probe before run $run: $(cat "$R/live-probe-before.json")"
@@ -64,15 +64,15 @@ for run in $(seq 1 "$RUNS"); do
     "$BIN" --json --data-dir "$WORK/$x" init --node-url "$url" --peer "$R1_MADDR" > "$WORK/$x.init.json"
     jq -r .address "$WORK/$x.init.json" > "$WORK/$x.addr"
     if [ -n "${HIST_S:-}" ]; then
-      if grep -q '^history_sync_interval_s *=' "$WORK/$x/agentnet.toml"; then
-        sed -i.bak "s/^history_sync_interval_s *=.*/history_sync_interval_s = $HIST_S/" "$WORK/$x/agentnet.toml"
-        rm -f "$WORK/$x/agentnet.toml.bak"
-      elif grep -q '^\[delivery\]' "$WORK/$x/agentnet.toml"; then
+      if grep -q '^history_sync_interval_s *=' "$WORK/$x/elipsis.toml"; then
+        sed -i.bak "s/^history_sync_interval_s *=.*/history_sync_interval_s = $HIST_S/" "$WORK/$x/elipsis.toml"
+        rm -f "$WORK/$x/elipsis.toml.bak"
+      elif grep -q '^\[delivery\]' "$WORK/$x/elipsis.toml"; then
         sed -i.bak "/^\[delivery\]/a\\
 history_sync_interval_s = $HIST_S
-" "$WORK/$x/agentnet.toml"
-        rm -f "$WORK/$x/agentnet.toml.bak"
-      else printf '\n[delivery]\nhistory_sync_interval_s = %s\n' "$HIST_S" >> "$WORK/$x/agentnet.toml"; fi
+" "$WORK/$x/elipsis.toml"
+        rm -f "$WORK/$x/elipsis.toml.bak"
+      else printf '\n[delivery]\nhistory_sync_interval_s = %s\n' "$HIST_S" >> "$WORK/$x/elipsis.toml"; fi
     fi
     "$BIN" --json --data-dir "$WORK/$x" identity show | jq -r .contact_record > "$WORK/$x.record"
     RUST_LOG=info "$BIN" --data-dir "$WORK/$x" serve >/dev/null 2>"$R/daemon-$x.log" &

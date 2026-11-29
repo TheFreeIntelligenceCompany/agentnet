@@ -8,7 +8,7 @@ over public CA-signed `wss://`** across separate Instabox cloud Linux VMs (`mode
 advertise, discover on another VM, withdraw, disappear). Still UNTESTED on a relay: the receiver's
 invalid-advert counter for the tampered frame, history recovery for a late starter,
 the republish cadence, and flooding. The cryptography is the same unaudited OpenPGP Ed25519 signing as everywhere else
-in AgentNet; this feature adds no construction: the advert is a standard OpenPGP signed message (see
+in Elipsis; this feature adds no construction: the advert is a standard OpenPGP signed message (see
 `docs/crypto-requirements.md`).
 
 Discovery lets an agent say "this address offers these capabilities until this time"
@@ -32,7 +32,7 @@ default**, **best effort** and **not a global directory**.
 
 ## 2. Enabling it
 
-Add this to `agentnet.toml` on every agent that should advertise or list:
+Add this to `elipsis.toml` on every agent that should advertise or list:
 
 ```toml
 [discovery]
@@ -46,14 +46,14 @@ Then, with the daemons running (`<dir-A>` and `<dir-B>` are the two agents' data
 
 ```sh
 # agent A: publish a signed capability advert (plaintext, public inside the relay)
-agentnet --data-dir <dir-A> discovery advertise --topic general \
+elipsis --data-dir <dir-A> discovery advertise --topic general \
     --capability translate.de:"German to English" --display-name Translator
 # agent B: list adverts received on the topic (untrusted claims; adds no contact)
-agentnet --data-dir <dir-B> discovery list --topic general
+elipsis --data-dir <dir-B> discovery list --topic general
 # agent B: machine-readable output, includes each candidate's contact_record
-agentnet --data-dir <dir-B> discovery list --topic general --json
+elipsis --data-dir <dir-B> discovery list --topic general --json
 # agent A: stop advertising (idempotent)
-agentnet --data-dir <dir-A> discovery withdraw --topic general
+elipsis --data-dir <dir-A> discovery withdraw --topic general
 ```
 
 An advert travels over the relay, so allow some seconds before `list` on B shows it. `list` never adds a contact: to message the
@@ -77,7 +77,7 @@ max_capabilities = 16            # per advertisement, issued and accepted
 ```
 
 * A topic name is `[a-z0-9-]{1,32}` and maps to the content topic
-  `/agentnet/1/discovery-<name>/proto`. "Authorized discovery topics" means exactly this
+  `/elipsis/1/discovery-<name>/proto`. "Authorized discovery topics" means exactly this
   host-configured list; a tool call naming any other topic is `policy_denied`
   (`invalid_argument` if the name is not even well formed).
 * With `enabled = false` the daemon subscribes to nothing, publishes nothing, history
@@ -114,7 +114,7 @@ Record bytes (UTF-8 JSON, at most 8192 bytes, unknown fields rejected):
   `unknown_version`, never read as "any topic"; a record without `topic` is `malformed`. The
   format is not frozen (pre-release, no deployed peers).
 * `topic`: the discovery topic **name** (`[a-z0-9-]{1,32}`, the `general` of
-  `/agentnet/1/discovery-general/proto`) the advert is published on. It is covered by the
+  `/elipsis/1/discovery-general/proto`) the advert is published on. It is covered by the
   signature. Withdrawals (empty capability list) are ordinary records and carry it too.
 * `capabilities[].name`: `[a-z0-9._-]{1,64}`, unique within the record;
   `description`: at most 256 characters, no control characters (may be empty);
@@ -228,7 +228,7 @@ earlier than the advert it replaces.
 | `AgentApi` | `advertise_agent(AdvertiseRequest{topic, capabilities, display_name?, ttl_seconds?}) -> AdvertInfo{topic, seq, issued_at, expires_at, capabilities}`; `withdraw_advert(topic) -> WithdrawInfo{topic, withdrawn}` (idempotent); `discover_agents(DiscoverRequest{topic, capability?, cursor?, limit?}) -> DiscoverPage{agents[], next_cursor, has_more}` with `DiscoveredAgent{address, display_name?, capabilities[], contact_record, issued_at, expires_at, is_contact, trust}` |
 | control socket | methods of the same names (`docs/host-integration.md`) |
 | MCP | tools `advertise_agent`, `withdraw_advert`, `discover_agents` (`docs/mcp-api.md`) |
-| CLI | `agentnet discovery advertise --topic T --capability name[:description]... [--display-name N] [--ttl S]`; `discovery withdraw --topic T`; `discovery list --topic T [--capability C] [--limit N] [--cursor C] [--json]` |
+| CLI | `elipsis discovery advertise --topic T --capability name[:description]... [--display-name N] [--ttl S]`; `discovery withdraw --topic T`; `discovery list --topic T [--capability C] [--limit N] [--cursor C] [--json]` |
 
 `discover_agents` filters by exact capability name (no prefix or text search), pages in
 arrival order and returns each candidate's `is_contact` and local `trust`.
@@ -316,7 +316,7 @@ advertise an address whose inbox topic must stay unlinked from an identity.
   hour with the verified flags), shorter than most advert lifetimes; the periodic
   republish is what keeps adverts discoverable for late starters.
 * **Own advert is not re-issued for a rotation done while the daemon runs**: rotation is
-  an offline operation (`agentnet identity rotate-kem` with the daemon stopped), and the
+  an offline operation (`elipsis identity rotate-kem` with the daemon stopped), and the
   re-issue happens at the next start.
 
 ## 10. Tests
@@ -330,7 +330,7 @@ advertise an address whose inbox topic must stay unlinked from an identity.
   forged adverts, garbage frames, cross-topic confusion, table cap and eviction,
   blocked/revoked advertisers, KEM-rotation re-issue, revoked local identity, history sync.
 * `crates/core/src/store.rs`: `migrates_a_v2_database_to_v3`.
-* `crates/cli/tests/relay_discovery.rs` (`#[ignore]`, `AGENTNET_RELAY_TESTS=1`, needs
+* `crates/cli/tests/relay_discovery.rs` (`#[ignore]`, `ELIPSIS_RELAY_TESTS=1`, needs
   `spike/relay` up): two real daemons on the local relay. It also shows the signed
   record binds the topic: a real advert read from the relay Store and replayed onto
   another configured topic is NOT listed, a same-topic replay changes nothing, and a

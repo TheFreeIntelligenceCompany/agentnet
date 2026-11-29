@@ -1,5 +1,5 @@
 //! Receiver-policy rejection branches that Sequoia's high-level API cannot construct, driven by
-//! messages built by rPGP (a second implementation) and fed to AgentNet's normal `open` path.
+//! messages built by rPGP (a second implementation) and fed to Elipsis's normal `open` path.
 //! Every negative is paired with a positive control that differs only in the property under test
 //! (same sender, recipient, payload and builder code path), so a case cannot pass for the wrong
 //! reason. The expected `OpenError` and the `open_error.*` counter the engine would increment
@@ -7,14 +7,14 @@
 //! `SenderRevoked` and `FromFuture`) are asserted exactly.
 //! Run: `cd tests/interop-rpgp && cargo test --locked -- --nocapture rejection`.
 
-use agentnet_core::crypto::testing as t;
-use agentnet_core::crypto::{
+use elipsis_core::crypto::testing as t;
+use elipsis_core::crypto::{
     Address, Identity, MessageProtection, NoSenders, OpenLimits, OpenPgpProtection, SenderAuth,
     SenderDirectory, VerifiedContact,
 };
-use agentnet_core::envelope::{Envelope, MESSAGE_TYPE_MESSAGE};
-use agentnet_core::error::OpenError;
-use agentnet_interop_rpgp as rp;
+use elipsis_core::envelope::{Envelope, MESSAGE_TYPE_MESSAGE};
+use elipsis_core::error::OpenError;
+use elipsis_interop_rpgp as rp;
 use pgp::crypto::aead::AeadAlgorithm;
 
 type Opened = Result<(SenderAuth, String), OpenError>;
@@ -50,11 +50,11 @@ impl SenderDirectory for Pinned {
 }
 
 fn rp_secret(id: &Identity) -> rpgpie::tsk::Tsk {
-    rp::tsk_from_doc(&t::secret_cert_document(id)).expect("rPGP loads the AgentNet secret key")
+    rp::tsk_from_doc(&t::secret_cert_document(id)).expect("rPGP loads the Elipsis secret key")
 }
 fn rp_public(id: &Identity) -> rpgpie::certificate::Certificate {
     rp::cert_from_doc(&id.contact_record().to_document())
-        .expect("rPGP loads the AgentNet certificate")
+        .expect("rPGP loads the Elipsis certificate")
 }
 
 fn ident() -> Identity {
@@ -259,7 +259,7 @@ fn rejection_v4_signature_and_v4_key() {
         },
     );
     // Sequoia's verifier refuses a v4 signature by a v6 key itself ("Signature (v4) and key (v6)
-    // version mismatch", sequoia-openpgp 2.5.0 src/packet/signature.rs:2872), so AgentNet sees a
+    // version mismatch", sequoia-openpgp 2.5.0 src/packet/signature.rs:2872), so Elipsis sees a
     // failed verification, not a good signature of the wrong version.
     expect_rejected(
         "v4 signature by the pinned v6 key",
@@ -275,7 +275,7 @@ fn rejection_v4_signature_and_v4_key() {
     );
 
     // A genuine v4 key signs a message that names alice as the sender: its 20-byte issuer
-    // fingerprint is not an AgentNet address, so the signer stays unknown.
+    // fingerprint is not an Elipsis address, so the signer stays unknown.
     let v4_key = rp::generate(true).expect("rPGP generates a v4 key");
     let m = rp::seal(
         &v4_key,

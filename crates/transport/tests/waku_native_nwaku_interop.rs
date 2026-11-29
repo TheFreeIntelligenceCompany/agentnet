@@ -4,7 +4,7 @@
 //! Run against a local `nwaku` container exposing libp2p TCP on 127.0.0.1:16000
 //! and REST on 127.0.0.1:18649:
 //! ```sh
-//! AGENTNET_NWAKU_INTEROP=1 cargo test -p agentnet-transport --all-features \
+//! ELIPSIS_NWAKU_INTEROP=1 cargo test -p elipsis-transport --all-features \
 //!   --test waku_native_nwaku_interop -- --ignored --nocapture
 //! ```
 
@@ -12,24 +12,24 @@
 
 use std::time::{Duration, Instant};
 
-use agentnet_transport::logos_rest::{LogosRestConfig, LogosRestTransport, NetworkMode};
-use agentnet_transport::waku_native::{
+use elipsis_transport::logos_rest::{LogosRestConfig, LogosRestTransport, NetworkMode};
+use elipsis_transport::waku_native::{
     NativeRelayConfig, NativeWakuConfig, NativeWakuRelay, NativeWakuTransport,
 };
-use agentnet_transport::{ContentTopic, FrameSource, HistoryQuery, Transport};
+use elipsis_transport::{ContentTopic, FrameSource, HistoryQuery, Transport};
 
 const DEFAULT_PEER: &str =
     "/ip4/127.0.0.1/tcp/16000/p2p/16Uiu2HAm8fsfg223p9wnEDbuYEKrs2dMK4zSPzghoyfpJoCYesLV";
 const DEFAULT_REST: &str = "http://127.0.0.1:18649";
 
 fn interop_env() -> Option<(String, String)> {
-    if std::env::var("AGENTNET_NWAKU_INTEROP").as_deref() != Ok("1") {
+    if std::env::var("ELIPSIS_NWAKU_INTEROP").as_deref() != Ok("1") {
         return None;
     }
     let peer =
-        std::env::var("AGENTNET_NWAKU_INTEROP_PEER").unwrap_or_else(|_| DEFAULT_PEER.to_owned());
+        std::env::var("ELIPSIS_NWAKU_INTEROP_PEER").unwrap_or_else(|_| DEFAULT_PEER.to_owned());
     let rest =
-        std::env::var("AGENTNET_NWAKU_INTEROP_REST").unwrap_or_else(|_| DEFAULT_REST.to_owned());
+        std::env::var("ELIPSIS_NWAKU_INTEROP_REST").unwrap_or_else(|_| DEFAULT_REST.to_owned());
     Some((peer, rest))
 }
 
@@ -49,7 +49,7 @@ async fn wait_ready(t: &NativeWakuTransport, timeout: Duration) {
 }
 
 #[tokio::test]
-#[ignore = "needs a running nwaku v0.39.2 container: set AGENTNET_NWAKU_INTEROP=1"]
+#[ignore = "needs a running nwaku v0.39.2 container: set ELIPSIS_NWAKU_INTEROP=1"]
 async fn native_rust_client_interoperates_with_real_nwaku_relay_and_store_v3() {
     let Some((peer, rest_url)) = interop_env() else {
         return;
@@ -95,7 +95,7 @@ async fn native_rust_client_interoperates_with_real_nwaku_relay_and_store_v3() {
     })
     .expect("build LogosRestTransport to nwaku");
 
-    let topic = ContentTopic::new("/agentnet/1/interop-nwaku/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/interop-nwaku/proto").unwrap();
     native.subscribe(&topic).await.unwrap();
     native2.subscribe(&topic).await.unwrap();
     nwaku_rest.subscribe(&topic).await.unwrap();
@@ -187,15 +187,15 @@ async fn native_rust_client_interoperates_with_real_nwaku_relay_and_store_v3() {
 }
 
 #[tokio::test]
-#[ignore = "needs a running nwaku v0.39.2 container with --websocket-support=true: set AGENTNET_NWAKU_INTEROP=1 AGENTNET_NWAKU_WS_PEER=..."]
+#[ignore = "needs a running nwaku v0.39.2 container with --websocket-support=true: set ELIPSIS_NWAKU_INTEROP=1 ELIPSIS_NWAKU_WS_PEER=..."]
 async fn native_rust_client_interoperates_with_real_nwaku_over_websocket() {
-    if std::env::var("AGENTNET_NWAKU_INTEROP").as_deref() != Ok("1") {
+    if std::env::var("ELIPSIS_NWAKU_INTEROP").as_deref() != Ok("1") {
         return;
     }
-    let ws_peer = std::env::var("AGENTNET_NWAKU_WS_PEER")
-        .expect("AGENTNET_NWAKU_INTEROP=1 requires AGENTNET_NWAKU_WS_PEER for WebSocket interop");
+    let ws_peer = std::env::var("ELIPSIS_NWAKU_WS_PEER")
+        .expect("ELIPSIS_NWAKU_INTEROP=1 requires ELIPSIS_NWAKU_WS_PEER for WebSocket interop");
     let rest_url =
-        std::env::var("AGENTNET_NWAKU_INTEROP_REST").unwrap_or_else(|_| DEFAULT_REST.to_owned());
+        std::env::var("ELIPSIS_NWAKU_INTEROP_REST").unwrap_or_else(|_| DEFAULT_REST.to_owned());
 
     let native = NativeWakuTransport::start(NativeWakuConfig {
         mode: NetworkMode::Public,
@@ -221,7 +221,7 @@ async fn native_rust_client_interoperates_with_real_nwaku_over_websocket() {
     })
     .expect("build LogosRestTransport");
 
-    let topic = ContentTopic::new("/agentnet/1/interop-nwaku-ws/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/interop-nwaku-ws/proto").unwrap();
     native.subscribe(&topic).await.unwrap();
     nwaku_rest.subscribe(&topic).await.unwrap();
 
@@ -278,15 +278,15 @@ async fn native_rust_client_interoperates_with_real_nwaku_over_websocket() {
 }
 
 #[tokio::test]
-#[ignore = "needs a running nwaku v0.39.2 container with --rest-admin=true: set AGENTNET_NWAKU_INTEROP=1 AGENTNET_HOST_IP=..."]
+#[ignore = "needs a running nwaku v0.39.2 container with --rest-admin=true: set ELIPSIS_NWAKU_INTEROP=1 ELIPSIS_HOST_IP=..."]
 async fn nwaku_client_dials_native_rust_relay_and_queries_rust_store_v3() {
-    if std::env::var("AGENTNET_NWAKU_INTEROP").as_deref() != Ok("1") {
+    if std::env::var("ELIPSIS_NWAKU_INTEROP").as_deref() != Ok("1") {
         return;
     }
-    let host_ip = std::env::var("AGENTNET_HOST_IP")
-        .expect("AGENTNET_NWAKU_INTEROP=1 requires AGENTNET_HOST_IP for reverse interop");
+    let host_ip = std::env::var("ELIPSIS_HOST_IP")
+        .expect("ELIPSIS_NWAKU_INTEROP=1 requires ELIPSIS_HOST_IP for reverse interop");
     let rest_url =
-        std::env::var("AGENTNET_NWAKU_INTEROP_REST").unwrap_or_else(|_| DEFAULT_REST.to_owned());
+        std::env::var("ELIPSIS_NWAKU_INTEROP_REST").unwrap_or_else(|_| DEFAULT_REST.to_owned());
 
     // 1. Start our pure-Rust NativeWakuRelay on 0.0.0.0:0 (reachable from Docker container via host_ip).
     let relay = NativeWakuRelay::start(NativeRelayConfig {
@@ -349,7 +349,7 @@ async fn nwaku_client_dials_native_rust_relay_and_queries_rust_store_v3() {
     })
     .expect("build LogosRestTransport pointing store_peer at NativeWakuRelay");
 
-    let topic = ContentTopic::new("/agentnet/1/interop-reverse/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/interop-reverse/proto").unwrap();
     rust_client.subscribe(&topic).await.unwrap();
     nwaku_rest.subscribe(&topic).await.unwrap();
 

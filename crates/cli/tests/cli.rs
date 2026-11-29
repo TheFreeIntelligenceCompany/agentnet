@@ -5,10 +5,10 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentnet_core::api::ReadInboxRequest;
-use agentnet_daemon::{Daemon, DaemonConfig};
-use agentnet_transport::mock::{MockClock, MockNetwork};
 use common::*;
+use elipsis_core::api::ReadInboxRequest;
+use elipsis_daemon::{Daemon, DaemonConfig};
+use elipsis_transport::mock::{MockClock, MockNetwork};
 use serde_json::json;
 
 fn mode(p: &std::path::Path) -> u32 {
@@ -19,20 +19,20 @@ fn mode(p: &std::path::Path) -> u32 {
 fn init_creates_private_files_and_refuses_to_overwrite() {
     let t = tempfile::tempdir().unwrap();
     let dir = t.path().join("home");
-    let out = agentnet(&dir, &["--json", "init", "--peer", PEER]);
+    let out = elipsis(&dir, &["--json", "init", "--peer", PEER]);
     assert!(out.status.success(), "{}", stderr(&out));
     let v: serde_json::Value = serde_json::from_str(stdout(&out).trim()).unwrap();
     assert!(v["address"].as_str().unwrap().starts_with("an2"));
-    agentnet_core::crypto::VerifiedContact::parse_and_verify(
+    elipsis_core::crypto::VerifiedContact::parse_and_verify(
         v["contact_record"].as_str().unwrap(),
-        agentnet_core::clock::system_now_ms(),
+        elipsis_core::clock::system_now_ms(),
     )
     .expect("init prints a valid public certificate");
     assert_eq!(v["peers_configured"], true);
     assert_eq!(mode(&dir), 0o700);
     for f in [
         "identity.json",
-        "agentnet.toml",
+        "elipsis.toml",
         "control.token",
         "mcp-http.token",
         "lock",
@@ -50,7 +50,7 @@ fn init_creates_private_files_and_refuses_to_overwrite() {
     assert!(!stdout(&out).contains(token.trim()) && !stderr(&out).contains(token.trim()));
 
     // second init refuses and leaves the identity untouched
-    let again = agentnet(&dir, &["init"]);
+    let again = elipsis(&dir, &["init"]);
     assert_eq!(again.status.code(), Some(1));
     assert!(
         stderr(&again).contains("refusing to overwrite"),
@@ -65,7 +65,7 @@ fn init_creates_private_files_and_refuses_to_overwrite() {
     // `identity show` agrees and the config is valid for doctor's config check
     let shown = json_ok(&dir, &["identity", "show"]);
     assert_eq!(shown["agent_id"], v["address"]);
-    let cfg = agentnet_daemon::DaemonConfig::load(&dir.join("agentnet.toml")).unwrap();
+    let cfg = elipsis_daemon::DaemonConfig::load(&dir.join("elipsis.toml")).unwrap();
     assert_eq!(cfg.network.peers, vec![PEER.to_owned()]);
 }
 
@@ -73,21 +73,21 @@ fn init_creates_private_files_and_refuses_to_overwrite() {
 fn printed_next_steps_keep_the_data_dir_shell_quoted() {
     let t = tempfile::tempdir().unwrap();
     let dir = t.path().join("my agent");
-    let out = agentnet(&dir, &["init", "--peer", PEER]);
+    let out = elipsis(&dir, &["init", "--peer", PEER]);
     assert!(out.status.success(), "{}", stderr(&out));
-    let want = format!("Next: agentnet --data-dir '{}' serve", dir.display());
+    let want = format!("Next: elipsis --data-dir '{}' serve", dir.display());
     assert!(stdout(&out).contains(&want), "{}", stdout(&out));
     // no peers: the warning names the config file in that directory
     let dir2 = t.path().join("b");
-    let out = agentnet(&dir2, &["init"]);
+    let out = elipsis(&dir2, &["init"]);
     assert!(
-        stdout(&out).contains(&format!("{}", dir2.join("agentnet.toml").display())),
+        stdout(&out).contains(&format!("{}", dir2.join("elipsis.toml").display())),
         "{}",
         stdout(&out)
     );
     assert!(
         stdout(&out).contains(&format!(
-            "Next: agentnet --data-dir {} serve",
+            "Next: elipsis --data-dir {} serve",
             dir2.display()
         )),
         "{}",
@@ -100,9 +100,9 @@ fn missing_daemon_error_names_the_data_dir() {
     let t = tempfile::tempdir().unwrap();
     let a = t.path().join("my agent");
     ok(&a, &["init", "--peer", PEER]);
-    let o = agentnet(&a, &["inbox"]);
+    let o = elipsis(&a, &["inbox"]);
     assert_eq!(o.status.code(), Some(3), "{}", stderr(&o));
-    let want = format!("`agentnet --data-dir '{}' serve`", a.display());
+    let want = format!("`elipsis --data-dir '{}' serve`", a.display());
     assert!(stderr(&o).contains(&want), "{}", stderr(&o));
 }
 
@@ -117,18 +117,18 @@ async fn sending_to_an_unknown_recipient_prescribes_the_cli_command() {
         .as_nanos() as i64;
     let clock = MockClock::new(now_ns);
     let net = MockNetwork::with_clock(clock.clone());
-    let cfg = DaemonConfig::load(&a.join("agentnet.toml")).unwrap();
+    let cfg = DaemonConfig::load(&a.join("elipsis.toml")).unwrap();
     let d = Daemon::start_with_transport(&a, cfg, Arc::new(net.endpoint()), Arc::new(clock))
         .await
         .unwrap();
     let (a2, to) = (a.clone(), addr_b.clone());
-    let o = tokio::task::spawn_blocking(move || agentnet(&a2, &["send", &to, "hi"]))
+    let o = tokio::task::spawn_blocking(move || elipsis(&a2, &["send", &to, "hi"]))
         .await
         .unwrap();
     assert_eq!(o.status.code(), Some(5), "{}", stderr(&o));
     assert!(
         stderr(&o).contains(&format!(
-            "error: Recipient is not a known contact. Add their public certificate with `agentnet --data-dir {} contact add @<file> --expect <address>`.",
+            "error: Recipient is not a known contact. Add their public certificate with `elipsis --data-dir {} contact add @<file> --expect <address>`.",
             a.display()
         )),
         "{}",
@@ -142,10 +142,10 @@ async fn sending_to_an_unknown_recipient_prescribes_the_cli_command() {
 fn init_without_peers_warns_and_serve_refuses_until_configured() {
     let t = tempfile::tempdir().unwrap();
     let dir = t.path().join("home");
-    let out = agentnet(&dir, &["init"]);
+    let out = elipsis(&dir, &["init"]);
     assert!(out.status.success());
     assert!(stdout(&out).contains("no peers configured"));
-    let serve = agentnet(&dir, &["serve"]);
+    let serve = elipsis(&dir, &["serve"]);
     assert_eq!(serve.status.code(), Some(4), "{}", stderr(&serve));
     assert!(stderr(&serve).contains("network.peers"));
 }
@@ -156,7 +156,7 @@ fn identity_export_import_round_trip_gives_the_same_address() {
     let (a, addr) = init(t.path(), "a");
     let pw = write_file(t.path(), "pw", "correct horse battery staple\n");
     let export = t.path().join("export.age");
-    let out = agentnet(
+    let out = elipsis(
         &a,
         &[
             "identity",
@@ -171,7 +171,7 @@ fn identity_export_import_round_trip_gives_the_same_address() {
     assert_eq!(mode(&export), 0o600);
     assert!(!stdout(&out).contains("signing_sk"));
     // never overwrites
-    let again = agentnet(
+    let again = elipsis(
         &a,
         &[
             "identity",
@@ -186,7 +186,7 @@ fn identity_export_import_round_trip_gives_the_same_address() {
 
     // import into a new data dir
     let b = t.path().join("b");
-    let imp = agentnet(
+    let imp = elipsis(
         &b,
         &[
             "--json",
@@ -207,7 +207,7 @@ fn identity_export_import_round_trip_gives_the_same_address() {
     // identical contact record
     assert_eq!(contact_record(&a), contact_record(&b));
     // import refuses an existing identity
-    let imp2 = agentnet(
+    let imp2 = elipsis(
         &b,
         &[
             "identity",
@@ -222,7 +222,7 @@ fn identity_export_import_round_trip_gives_the_same_address() {
     // wrong passphrase
     let bad = write_file(t.path(), "bad", "wrong\n");
     let c = t.path().join("c");
-    let imp3 = agentnet(
+    let imp3 = elipsis(
         &c,
         &[
             "identity",
@@ -237,7 +237,7 @@ fn identity_export_import_round_trip_gives_the_same_address() {
     // insecure passphrase file permissions are refused
     std::fs::set_permissions(&pw, std::fs::Permissions::from_mode(0o644)).unwrap();
     let d = t.path().join("d");
-    let imp4 = agentnet(
+    let imp4 = elipsis(
         &d,
         &[
             "identity",
@@ -265,7 +265,7 @@ fn rotate_kem_keeps_the_address_and_changes_the_record() {
 #[test]
 fn every_command_has_help_and_the_top_level_documents_exit_codes() {
     let t = tempfile::tempdir().unwrap();
-    let top = agentnet(t.path(), &["--help"]);
+    let top = elipsis(t.path(), &["--help"]);
     assert!(top.status.success());
     assert!(stdout(&top).contains("EXIT CODES"));
     let cmds: &[&[&str]] = &[
@@ -316,18 +316,18 @@ fn every_command_has_help_and_the_top_level_documents_exit_codes() {
     for c in cmds {
         let mut a: Vec<&str> = c.to_vec();
         a.push("--help");
-        let o = agentnet(t.path(), &a);
+        let o = elipsis(t.path(), &a);
         assert!(o.status.success(), "{c:?}: {}", stderr(&o));
         assert!(stdout(&o).contains("Usage"), "{c:?}");
     }
-    let bad = agentnet(t.path(), &["frobnicate"]);
+    let bad = elipsis(t.path(), &["frobnicate"]);
     assert_eq!(bad.status.code(), Some(2));
 }
 
 #[test]
 fn relay_print_config_has_the_verified_flags_and_marks_tailscale_untested() {
     let t = tempfile::tempdir().unwrap();
-    let o = agentnet(
+    let o = elipsis(
         t.path(),
         &[
             "relay",
@@ -376,7 +376,7 @@ fn relay_print_config_has_the_verified_flags_and_marks_tailscale_untested() {
     let host = s
         .split("## docker-compose: relay node, host network")
         .nth(1)
-        .and_then(|t| t.split("## agentnet.toml").next())
+        .and_then(|t| t.split("## elipsis.toml").next())
         .expect("host-network compose snippet");
     assert!(host.contains("network_mode: host"));
     assert!(host.contains("--rest-address=127.0.0.1"));
@@ -402,7 +402,7 @@ fn relay_print_config_has_the_verified_flags_and_marks_tailscale_untested() {
         &["relay", "print-config", "--peer-id", "16Uiu\n--extra=1"][..],
         &["relay", "print-config", "--peer-id", "0OIl_not_base58"][..],
     ] {
-        let bad = agentnet(t.path(), args);
+        let bad = elipsis(t.path(), args);
         assert_eq!(bad.status.code(), Some(4), "{args:?}: {}", stderr(&bad));
     }
 }
@@ -411,7 +411,7 @@ fn relay_print_config_has_the_verified_flags_and_marks_tailscale_untested() {
 fn doctor_reports_problems_with_actions_and_exit_code_7() {
     let t = tempfile::tempdir().unwrap();
     let (a, _) = init(t.path(), "a");
-    let o = agentnet(&a, &["doctor"]);
+    let o = elipsis(&a, &["doctor"]);
     // no node and no daemon in this test
     assert_eq!(o.status.code(), Some(7), "{}", stdout(&o));
     let s = stdout(&o);
@@ -420,21 +420,21 @@ fn doctor_reports_problems_with_actions_and_exit_code_7() {
     assert!(s.contains("[FAIL] node reachable"), "{s}");
     assert!(s.contains("--data-dir") && s.contains(" serve`"), "{s}");
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let o = agentnet(&a, &["doctor"]);
+    let o = elipsis(&a, &["doctor"]);
     assert!(stdout(&o).contains("[FAIL] data dir permissions"));
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o700)).unwrap();
     // Loose permissions on native `node.key` must also fail the permissions check.
     let node_key = a.join("node.key");
     std::fs::write(&node_key, "00".repeat(32)).unwrap();
     std::fs::set_permissions(&node_key, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let o = agentnet(&a, &["doctor"]);
+    let o = elipsis(&a, &["doctor"]);
     assert!(
         stdout(&o).contains("[FAIL] data dir permissions") && stdout(&o).contains("node.key"),
         "{}",
         stdout(&o)
     );
     std::fs::remove_file(&node_key).unwrap();
-    let o = agentnet(&a, &["--json", "doctor"]);
+    let o = elipsis(&a, &["--json", "doctor"]);
     assert_eq!(o.status.code(), Some(7));
     let j: serde_json::Value = serde_json::from_str(stdout(&o).trim()).unwrap();
     assert!(j
@@ -468,7 +468,7 @@ fn doctor_exit_zero_with_the_daemon_down_but_ready_mode_fails_and_says_why() {
     let node = fake_node();
     ok(&a, &["init", "--peer", PEER, "--node-url", &node]);
     // default mode: the unavailable daemon is only a warning
-    let o = agentnet(&a, &["doctor"]);
+    let o = elipsis(&a, &["doctor"]);
     assert_eq!(o.status.code(), Some(0), "{}{}", stdout(&o), stderr(&o));
     assert!(
         stdout(&o).contains("[warn] daemon socket"),
@@ -477,7 +477,7 @@ fn doctor_exit_zero_with_the_daemon_down_but_ready_mode_fails_and_says_why() {
     );
     assert!(stdout(&o).contains("[skip] isolation"), "{}", stdout(&o));
     // readiness mode: same stdout, exit 7, reasons on stderr
-    let r = agentnet(&a, &["doctor", "--ready"]);
+    let r = elipsis(&a, &["doctor", "--ready"]);
     assert_eq!(r.status.code(), Some(7), "{}{}", stdout(&r), stderr(&r));
     assert_eq!(stdout(&r), stdout(&o));
     let e = stderr(&r);
@@ -499,13 +499,13 @@ async fn doctor_ready_mode_passes_for_a_running_daemon_with_a_ready_transport() 
         .as_nanos() as i64;
     let clock = MockClock::new(now_ns);
     let net = MockNetwork::with_clock(clock.clone());
-    let cfg = DaemonConfig::load(&a.join("agentnet.toml")).unwrap();
+    let cfg = DaemonConfig::load(&a.join("elipsis.toml")).unwrap();
     let d =
         Daemon::start_with_transport(&a, cfg, Arc::new(net.endpoint()), Arc::new(clock.clone()))
             .await
             .unwrap();
     let a2 = a.clone();
-    let r = tokio::task::spawn_blocking(move || agentnet(&a2, &["doctor", "--ready"]))
+    let r = tokio::task::spawn_blocking(move || elipsis(&a2, &["doctor", "--ready"]))
         .await
         .unwrap();
     assert_eq!(r.status.code(), Some(0), "{}{}", stdout(&r), stderr(&r));
@@ -533,7 +533,7 @@ async fn doctor_ready_mode_passes_for_a_running_daemon_with_a_ready_transport() 
 fn doctor_ready_mode_with_a_failing_check_still_exits_7_and_json_stays_a_check_array() {
     let t = tempfile::tempdir().unwrap();
     let (a, _) = init(t.path(), "a");
-    let r = agentnet(&a, &["--json", "doctor", "--ready"]);
+    let r = elipsis(&a, &["--json", "doctor", "--ready"]);
     assert_eq!(r.status.code(), Some(7));
     let j: serde_json::Value = serde_json::from_str(stdout(&r).trim()).unwrap();
     assert!(j.as_array().unwrap().iter().any(|c| c["name"] == "config"));
@@ -552,7 +552,7 @@ fn serve_runs_rejects_a_second_instance_and_stops_cleanly_on_sigterm() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let sock = a.join("agentnet.sock");
+    let sock = a.join("elipsis.sock");
     let start = std::time::Instant::now();
     while !sock.exists() && start.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(50));
@@ -561,17 +561,17 @@ fn serve_runs_rejects_a_second_instance_and_stops_cleanly_on_sigterm() {
     assert_eq!(mode(&sock), 0o600);
 
     // a second daemon exits with a clear error
-    let second = agentnet(&a, &["serve"]);
+    let second = elipsis(&a, &["serve"]);
     assert_eq!(second.status.code(), Some(1));
     assert!(
-        stderr(&second).contains("another AgentNet process"),
+        stderr(&second).contains("another Elipsis process"),
         "{}",
         stderr(&second)
     );
     // maintenance commands that need the lock refuse too
-    let rot = agentnet(&a, &["identity", "rotate-kem"]);
+    let rot = elipsis(&a, &["identity", "rotate-kem"]);
     assert!(!rot.status.success());
-    assert!(stderr(&rot).contains("another AgentNet process"));
+    assert!(stderr(&rot).contains("another Elipsis process"));
 
     // CLI talks to the daemon: the node is not running, so status is not ready
     let st = json_ok(&a, &["network", "status"]);
@@ -582,7 +582,7 @@ fn serve_runs_rejects_a_second_instance_and_stops_cleanly_on_sigterm() {
     assert_eq!(ob["records"].as_array().unwrap().len(), 0);
     // an unknown recipient is a clean error with the right exit code
     let (_, stranger) = init(t.path(), "z");
-    let send = agentnet(&a, &["send", &stranger, "hi"]);
+    let send = elipsis(&a, &["send", &stranger, "hi"]);
     assert_eq!(send.status.code(), Some(5), "{}", stderr(&send));
 
     kill_term(child.id());
@@ -624,7 +624,7 @@ async fn mcp_without_a_daemon_starts_and_every_tool_says_unavailable() {
 
 #[tokio::test]
 async fn mcp_stdio_is_a_thin_client_of_a_running_daemon() {
-    // Two daemons in this process on a mock network; `agentnet mcp` (a child
+    // Two daemons in this process on a mock network; `elipsis mcp` (a child
     // process) is the thin client of A.
     let t = tempfile::tempdir().unwrap();
     let (a, addr_a) = init(t.path(), "a");
@@ -635,7 +635,7 @@ async fn mcp_stdio_is_a_thin_client_of_a_running_daemon() {
         .as_nanos() as i64;
     let clock = MockClock::new(now_ns);
     let net = MockNetwork::with_clock(clock.clone());
-    let mut cfg = DaemonConfig::load(&a.join("agentnet.toml")).unwrap();
+    let mut cfg = DaemonConfig::load(&a.join("elipsis.toml")).unwrap();
     cfg.delivery.poll_interval_ms = 20;
     let da = Daemon::start_with_transport(
         &a,
@@ -701,8 +701,8 @@ async fn mcp_stdio_is_a_thin_client_of_a_running_daemon() {
             let (b3, mid3) = (b.clone(), mid.clone());
             let (one, nf, conflicting) = tokio::task::spawn_blocking(move || {
                 let one = json_ok(&b3, &["inbox", "--message-id", &mid3]);
-                let nf = agentnet(&b3, &["inbox", "--message-id", "no-such-id"]);
-                let conflicting = agentnet(&b3, &["inbox", "--message-id", &mid3, "--limit", "1"]);
+                let nf = elipsis(&b3, &["inbox", "--message-id", "no-such-id"]);
+                let conflicting = elipsis(&b3, &["inbox", "--message-id", &mid3, "--limit", "1"]);
                 (one, nf, conflicting)
             })
             .await
@@ -741,7 +741,7 @@ async fn mcp_stdio_is_a_thin_client_of_a_running_daemon() {
     }
 
     // subscriptions/listen on the inbox sees B's reply arrive in A
-    let mut sub = c.listen(sub_filter(&["agentnet://inbox"])).await.unwrap();
+    let mut sub = c.listen(sub_filter(&["elipsis://inbox"])).await.unwrap();
     let ba = b.clone();
     let addr_a2 = addr_a.clone();
     tokio::task::spawn_blocking(move || {
@@ -753,7 +753,7 @@ async fn mcp_stdio_is_a_thin_client_of_a_running_daemon() {
         .await
         .expect("no update")
         .unwrap();
-    assert!(format!("{ev:?}").contains("agentnet://inbox"), "{ev:?}");
+    assert!(format!("{ev:?}").contains("elipsis://inbox"), "{ev:?}");
     let inbox = structured(&call(&c, "read_inbox", json!({})).await);
     assert_eq!(inbox["records"][0]["body"], "reply");
     c.cancel().await.unwrap();
@@ -772,12 +772,12 @@ async fn mcp_embedded_runs_the_daemon_in_process_and_holds_the_lock() {
     assert_eq!(structured(&id)["agent_id"], addr.as_str());
     // The embedded process owns the data-directory lock: no second daemon.
     let a2 = a.clone();
-    let second = tokio::task::spawn_blocking(move || agentnet(&a2, &["serve"]))
+    let second = tokio::task::spawn_blocking(move || elipsis(&a2, &["serve"]))
         .await
         .unwrap();
     assert_eq!(second.status.code(), Some(1));
     assert!(
-        stderr(&second).contains("another AgentNet process"),
+        stderr(&second).contains("another Elipsis process"),
         "{}",
         stderr(&second)
     );
@@ -816,14 +816,14 @@ fn rotate_kem_with_revoke_previous_destroys_old_keys_and_publishes_a_new_subkey(
     let id: serde_json::Value =
         serde_json::from_slice(&std::fs::read(a.join("identity.json")).unwrap()).unwrap();
     assert_eq!(id["retained_subkeys"].as_array().unwrap().len(), 0);
-    let rec = agentnet_core::crypto::VerifiedContact::parse_and_verify(
+    let rec = elipsis_core::crypto::VerifiedContact::parse_and_verify(
         v["contact_record"].as_str().unwrap(),
-        agentnet_core::clock::system_now_ms(),
+        elipsis_core::clock::system_now_ms(),
     )
     .unwrap();
     assert_eq!(rec.address.to_string(), addr);
     // the new subkey expires in about 30 days
-    let exp = rec.kem_expires_at.unwrap() - agentnet_core::clock::system_now_ms();
+    let exp = rec.kem_expires_at.unwrap() - elipsis_core::clock::system_now_ms();
     assert!(exp > 29 * 86_400_000 && exp <= 30 * 86_400_000, "{exp}");
 }
 
@@ -831,9 +831,9 @@ fn rotate_kem_with_revoke_previous_destroys_old_keys_and_publishes_a_new_subkey(
 fn identity_revoke_writes_a_key_revocation_and_blocks_further_changes() {
     let t = tempfile::tempdir().unwrap();
     let (a, addr) = init(t.path(), "a");
-    let o = agentnet(&a, &["identity", "show-revocation"]);
+    let o = elipsis(&a, &["identity", "show-revocation"]);
     assert_eq!(o.status.code(), Some(5), "not revoked yet: {}", stderr(&o));
-    let bad = agentnet(&a, &["identity", "revoke", "--reason", ""]);
+    let bad = elipsis(&a, &["identity", "revoke", "--reason", ""]);
     assert!(!bad.status.success());
     assert!(!a.join("revocation.json").exists());
 
@@ -842,9 +842,9 @@ fn identity_revoke_writes_a_key_revocation_and_blocks_further_changes() {
     let doc = v["revocation"].as_str().unwrap().to_owned();
     assert_eq!(mode(&a.join("revocation.json")), 0o600);
     // the printed document verifies and names this address
-    let rev = agentnet_core::crypto::VerifiedRevocation::parse_and_verify(
+    let rev = elipsis_core::crypto::VerifiedRevocation::parse_and_verify(
         &doc,
-        agentnet_core::clock::system_now_ms(),
+        elipsis_core::clock::system_now_ms(),
     )
     .unwrap();
     assert_eq!(rev.address.to_string(), addr);
@@ -854,12 +854,12 @@ fn identity_revoke_writes_a_key_revocation_and_blocks_further_changes() {
     assert_eq!(s["revocation"].as_str().unwrap(), doc);
     assert_eq!(json_ok(&a, &["identity", "show"])["revoked"], true);
     // irreversible and not repeatable; rotating is refused
-    assert!(!agentnet(&a, &["identity", "revoke", "--reason", "again"])
+    assert!(!elipsis(&a, &["identity", "revoke", "--reason", "again"])
         .status
         .success());
-    assert!(!agentnet(&a, &["identity", "rotate-kem"]).status.success());
+    assert!(!elipsis(&a, &["identity", "rotate-kem"]).status.success());
     // doctor says so
-    let d = stdout(&agentnet(&a, &["doctor"]));
+    let d = stdout(&elipsis(&a, &["doctor"]));
     assert!(d.contains("[warn] identity revoked"), "{d}");
 }
 
@@ -903,27 +903,27 @@ fn identity_import_starts_in_replay_guard_mode_unless_told_otherwise() {
     let v = run(&guarded, &[]);
     assert_eq!(v["address"], addr.as_str());
     assert_eq!(v["replay_guard"], true);
-    let sidecar = std::fs::read_to_string(guarded.join("agentnet.generation")).unwrap();
+    let sidecar = std::fs::read_to_string(guarded.join("elipsis.generation")).unwrap();
     assert!(sidecar.contains("\"guard\":\"imported\""), "{sidecar}");
-    let d = stdout(&agentnet(&guarded, &["doctor"]));
+    let d = stdout(&elipsis(&guarded, &["doctor"]));
     assert!(d.contains("[warn] replay guard"), "{d}");
 
     let open = t.path().join("open");
     let v = run(&open, &["--no-replay-guard"]);
     assert_eq!(v["replay_guard"], false);
-    assert!(!open.join("agentnet.generation").exists());
-    let d = stdout(&agentnet(&open, &["doctor"]));
+    assert!(!open.join("elipsis.generation").exists());
+    let d = stdout(&elipsis(&open, &["doctor"]));
     assert!(d.contains("[ok  ] replay guard"), "{d}");
 
     // `doctor --accept-rollback` drops the import marker (daemon stopped)
-    let o = agentnet(&guarded, &["doctor", "--accept-rollback"]);
+    let o = elipsis(&guarded, &["doctor", "--accept-rollback"]);
     assert!(stderr(&o).contains("accepted"), "{}", stderr(&o));
-    let sidecar = std::fs::read_to_string(guarded.join("agentnet.generation")).unwrap();
+    let sidecar = std::fs::read_to_string(guarded.join("elipsis.generation")).unwrap();
     assert!(sidecar.contains("\"guard\":null"), "{sidecar}");
-    let d = stdout(&agentnet(&guarded, &["doctor"]));
+    let d = stdout(&elipsis(&guarded, &["doctor"]));
     assert!(d.contains("[ok  ] replay guard"), "{d}");
     // nothing left to accept
-    let o = agentnet(&guarded, &["doctor", "--accept-rollback"]);
+    let o = elipsis(&guarded, &["doctor", "--accept-rollback"]);
     assert!(stderr(&o).contains("nothing to accept"), "{}", stderr(&o));
 }
 
@@ -931,7 +931,7 @@ fn identity_import_starts_in_replay_guard_mode_unless_told_otherwise() {
 fn doctor_always_warns_that_a_second_instance_of_the_identity_cannot_be_detected() {
     let t = tempfile::tempdir().unwrap();
     let (a, _) = init(t.path(), "a");
-    let d = stdout(&agentnet(&a, &["doctor"]));
+    let d = stdout(&elipsis(&a, &["doctor"]));
     assert!(d.contains("[warn] single instance"), "{d}");
 }
 
@@ -952,7 +952,7 @@ async fn contact_revoke_imports_a_tombstone_into_a_running_daemon() {
         .as_nanos() as i64;
     let clock = MockClock::new(now_ns);
     let net = MockNetwork::with_clock(clock.clone());
-    let cfg = DaemonConfig::load(&a.join("agentnet.toml")).unwrap();
+    let cfg = DaemonConfig::load(&a.join("elipsis.toml")).unwrap();
     let da = Daemon::start_with_transport(&a, cfg, Arc::new(net.endpoint()), Arc::new(clock))
         .await
         .unwrap();
@@ -974,9 +974,9 @@ async fn contact_revoke_imports_a_tombstone_into_a_running_daemon() {
         let again = json_ok(&a2, &["contact", "revoke", &format!("@{}", ft.display())]);
         let list = json_ok(&a2, &["contact", "list"]);
         // re-adding / re-trusting a revoked address is refused (exit 6)
-        let readd = agentnet(&a2, &["contact", "add", &format!("@{}", fr.display())]);
-        let retrust = agentnet(&a2, &["contact", "trust", &addr_b2, "trusted"]);
-        let garbage = agentnet(&a2, &["contact", "revoke", "not a document"]);
+        let readd = elipsis(&a2, &["contact", "add", &format!("@{}", fr.display())]);
+        let retrust = elipsis(&a2, &["contact", "trust", &addr_b2, "trusted"]);
+        let garbage = elipsis(&a2, &["contact", "revoke", "not a document"]);
         (
             first,
             again,
@@ -1003,7 +1003,7 @@ async fn contact_revoke_imports_a_tombstone_into_a_running_daemon() {
 #[test]
 fn top_level_help_says_the_cryptography_is_not_audited() {
     let t = tempfile::tempdir().unwrap();
-    let h = stdout(&agentnet(t.path(), &["--help"]));
+    let h = stdout(&elipsis(t.path(), &["--help"]));
     assert!(h.contains("NOT AUDITED"), "{h}");
     assert!(h.contains("independent cryptographic review"), "{h}");
 }
@@ -1014,7 +1014,7 @@ async fn discovery_commands_are_denied_by_default() {
     let (a, _) = init(t.path(), "a");
     let clock = MockClock::new(wall_ns());
     let net = MockNetwork::with_clock(clock.clone());
-    let cfg = DaemonConfig::load(&a.join("agentnet.toml")).unwrap();
+    let cfg = DaemonConfig::load(&a.join("elipsis.toml")).unwrap();
     assert!(!cfg.discovery.enabled, "init must write discovery off");
     let da = Daemon::start_with_transport(&a, cfg, Arc::new(net.endpoint()), Arc::new(clock))
         .await
@@ -1022,7 +1022,7 @@ async fn discovery_commands_are_denied_by_default() {
     let a2 = a.clone();
     let outs = tokio::task::spawn_blocking(move || {
         vec![
-            agentnet(
+            elipsis(
                 &a2,
                 &[
                     "discovery",
@@ -1033,8 +1033,8 @@ async fn discovery_commands_are_denied_by_default() {
                     "x",
                 ],
             ),
-            agentnet(&a2, &["discovery", "withdraw", "--topic", "general"]),
-            agentnet(&a2, &["--json", "discovery", "list", "--topic", "general"]),
+            elipsis(&a2, &["discovery", "withdraw", "--topic", "general"]),
+            elipsis(&a2, &["--json", "discovery", "list", "--topic", "general"]),
         ]
     })
     .await
@@ -1059,7 +1059,7 @@ async fn discovery_advertise_list_add_contact_and_withdraw_via_the_cli() {
     let (b, _) = init(t.path(), "b");
     let clock = MockClock::new(wall_ns());
     let net = MockNetwork::with_clock(clock.clone());
-    let mut cfg = DaemonConfig::load(&a.join("agentnet.toml")).unwrap();
+    let mut cfg = DaemonConfig::load(&a.join("elipsis.toml")).unwrap();
     cfg.delivery.poll_interval_ms = 20;
     cfg.discovery.enabled = true;
     cfg.discovery.topics = vec!["general".into()];
@@ -1141,7 +1141,7 @@ async fn discovery_advertise_list_add_contact_and_withdraw_via_the_cli() {
                 &addr_a2,
             ],
         );
-        let wrong_topic = agentnet(&b2, &["discovery", "list", "--topic", "elsewhere"]);
+        let wrong_topic = elipsis(&b2, &["discovery", "list", "--topic", "elsewhere"]);
         let withdrawn = json_ok(&a2, &["discovery", "withdraw", "--topic", "general"]);
         let again = json_ok(&a2, &["discovery", "withdraw", "--topic", "general"]);
         let mut after = serde_json::Value::Null;
@@ -1198,10 +1198,10 @@ async fn discovery_advertise_list_add_contact_and_withdraw_via_the_cli() {
 #[test]
 fn discovery_help_warns_that_adverts_are_public() {
     let t = tempfile::tempdir().unwrap();
-    let h = stdout(&agentnet(t.path(), &["discovery", "--help"]));
+    let h = stdout(&elipsis(t.path(), &["discovery", "--help"]));
     assert!(h.contains("PLAINTEXT"), "{h}");
     assert!(h.contains("not a global directory"), "{h}");
-    let h = stdout(&agentnet(t.path(), &["discovery", "advertise", "--help"]));
+    let h = stdout(&elipsis(t.path(), &["discovery", "advertise", "--help"]));
     assert!(h.contains("NAME[:DESCRIPTION]"), "{h}");
 }
 
@@ -1224,12 +1224,12 @@ fn init_with_a_public_peer_fails_and_names_the_public_relay_flag() {
     let t = tempfile::tempdir().unwrap();
     for (n, peer) in [PUBLIC_IP_PEER, WSS_PEER].into_iter().enumerate() {
         let dir = t.path().join(format!("home{n}"));
-        let out = agentnet(&dir, &["init", "--peer", peer]);
+        let out = elipsis(&dir, &["init", "--peer", peer]);
         assert!(!out.status.success(), "{}", stdout(&out));
         let e = stderr(&out);
         assert!(e.contains("--public-relay"), "{e}");
         assert!(e.contains("private"), "{e}");
-        assert!(!dir.join("agentnet.toml").exists());
+        assert!(!dir.join("elipsis.toml").exists());
         assert!(!dir.join("identity.json").exists());
     }
 }
@@ -1239,14 +1239,14 @@ fn init_public_relay_writes_the_audited_public_config_and_doctor_accepts_it() {
     let t = tempfile::tempdir().unwrap();
     for (n, peer) in [PUBLIC_IP_PEER, WSS_PEER].into_iter().enumerate() {
         let dir = t.path().join(format!("home{n}"));
-        let out = agentnet(&dir, &["init", "--public-relay", "--peer", peer]);
+        let out = elipsis(&dir, &["init", "--public-relay", "--peer", peer]);
         assert!(out.status.success(), "{}", stderr(&out));
-        let cfg = agentnet_daemon::DaemonConfig::load(&dir.join("agentnet.toml")).unwrap();
-        assert_eq!(cfg.network.mode, agentnet_daemon::Mode::Public);
+        let cfg = elipsis_daemon::DaemonConfig::load(&dir.join("elipsis.toml")).unwrap();
+        assert_eq!(cfg.network.mode, elipsis_daemon::Mode::Public);
         assert!(cfg.network.i_understand_public);
         assert!(cfg.network.enforce_peer_allowlist);
         assert_eq!(cfg.network.peers, vec![peer.to_owned()]);
-        let d = agentnet(&dir, &["doctor"]);
+        let d = elipsis(&dir, &["doctor"]);
         assert!(
             stdout(&d).contains("[ok  ] config"),
             "{}{}",
@@ -1260,14 +1260,14 @@ fn init_public_relay_writes_the_audited_public_config_and_doctor_accepts_it() {
 fn init_public_relay_needs_a_peer_and_private_peers_stay_private() {
     let t = tempfile::tempdir().unwrap();
     let a = t.path().join("a");
-    let out = agentnet(&a, &["init", "--public-relay"]);
+    let out = elipsis(&a, &["init", "--public-relay"]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("--peer"), "{}", stderr(&out));
-    assert!(!a.join("agentnet.toml").exists());
+    assert!(!a.join("elipsis.toml").exists());
     let b = t.path().join("b");
     ok(&b, &["init", "--peer", PEER]);
-    let cfg = agentnet_daemon::DaemonConfig::load(&b.join("agentnet.toml")).unwrap();
-    assert_eq!(cfg.network.mode, agentnet_daemon::Mode::Private);
+    let cfg = elipsis_daemon::DaemonConfig::load(&b.join("elipsis.toml")).unwrap();
+    assert_eq!(cfg.network.mode, elipsis_daemon::Mode::Private);
     assert!(!cfg.network.enforce_peer_allowlist);
 }
 
@@ -1283,7 +1283,7 @@ async fn contact_add_again_with_expect_raises_an_untrusted_contact_and_says_so()
         .as_nanos() as i64;
     let clock = MockClock::new(now_ns);
     let net = MockNetwork::with_clock(clock.clone());
-    let cfg = DaemonConfig::load(&a.join("agentnet.toml")).unwrap();
+    let cfg = DaemonConfig::load(&a.join("elipsis.toml")).unwrap();
     let da = Daemon::start_with_transport(&a, cfg, Arc::new(net.endpoint()), Arc::new(clock))
         .await
         .unwrap();
@@ -1329,7 +1329,7 @@ fn identity_show_cert_only_and_import_public_relay() {
         ],
     );
     let b = t.path().join("b-pub");
-    let imp = agentnet(
+    let imp = elipsis(
         &b,
         &[
             "identity",
@@ -1344,8 +1344,8 @@ fn identity_show_cert_only_and_import_public_relay() {
         ],
     );
     assert!(imp.status.success(), "{}", stderr(&imp));
-    let cfg = agentnet_daemon::DaemonConfig::load(&b.join("agentnet.toml")).unwrap();
-    assert_eq!(cfg.network.mode, agentnet_daemon::Mode::Public);
+    let cfg = elipsis_daemon::DaemonConfig::load(&b.join("elipsis.toml")).unwrap();
+    assert_eq!(cfg.network.mode, elipsis_daemon::Mode::Public);
     assert!(cfg.network.i_understand_public);
     assert!(cfg.network.enforce_peer_allowlist);
     assert_eq!(json_ok(&b, &["identity", "show"])["agent_id"], addr);
@@ -1363,14 +1363,14 @@ fn stop_command_shuts_down_a_running_daemon() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let sock = a.join("agentnet.sock");
+    let sock = a.join("elipsis.sock");
     let start = std::time::Instant::now();
     while !sock.exists() && start.elapsed() < Duration::from_secs(20) {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(sock.exists(), "daemon did not start");
 
-    let stop = agentnet(&a, &["stop"]);
+    let stop = elipsis(&a, &["stop"]);
     assert!(stop.status.success(), "{}", stderr(&stop));
     assert!(
         stdout(&stop).contains("stopped daemon"),
@@ -1406,7 +1406,7 @@ async fn send_correlation_and_expect_mismatch_and_doctor_wait() {
 
     let clock = MockClock::new(wall_ns());
     let net = MockNetwork::with_clock(clock.clone());
-    let mut cfg = DaemonConfig::load(&a.join("agentnet.toml")).unwrap();
+    let mut cfg = DaemonConfig::load(&a.join("elipsis.toml")).unwrap();
     cfg.delivery.poll_interval_ms = 20;
     let da = Daemon::start_with_transport(
         &a,
@@ -1423,7 +1423,7 @@ async fn send_correlation_and_expect_mismatch_and_doctor_wait() {
     let (a2, b2, addr_a2, addr_b2) = (a.clone(), b.clone(), addr_a.clone(), addr_b.clone());
     tokio::task::spawn_blocking(move || {
         // doctor --ready --wait succeeds immediately when ready
-        let doc = agentnet(&a2, &["doctor", "--ready", "--wait", "5"]);
+        let doc = elipsis(&a2, &["doctor", "--ready", "--wait", "5"]);
         assert_eq!(
             doc.status.code(),
             Some(0),
@@ -1434,7 +1434,7 @@ async fn send_correlation_and_expect_mismatch_and_doctor_wait() {
 
         // --expect mismatch shows both actual and expected addresses
         let fa = write_file(&a2, "b.cert", &rec_b);
-        let mismatch = agentnet(
+        let mismatch = elipsis(
             &a2,
             &[
                 "contact",

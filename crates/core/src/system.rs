@@ -18,7 +18,7 @@
 //! None of this adds cryptography: records are verified by `crypto`, frames are
 //! sealed by [`crate::crypto::MessageProtection`].
 
-use agentnet_transport::InboundFrame;
+use elipsis_transport::InboundFrame;
 use rusqlite::{params, OptionalExtension, Transaction};
 
 use crate::api::{ApiError, ApiResult, ChangeHint, RevocationInfo, Trust};
@@ -303,14 +303,14 @@ impl Node {
         Ok((n > 0, failed))
     }
 
-    /// Import a tombstone obtained out of band (`agentnet contact revoke`).
+    /// Import a tombstone obtained out of band (`elipsis contact revoke`).
     pub fn import_revocation(&self, document: &str) -> ApiResult<RevocationInfo> {
         let now = self.now();
         let rev = VerifiedRevocation::parse_and_verify(document, now)
             .map_err(|e| ApiError::invalid(format!("invalid revocation document: {e}")))?;
         if rev.address == self.own {
             return Err(ApiError::invalid(
-                "this is the local identity's own tombstone; use `agentnet identity revoke`",
+                "this is the local identity's own tombstone; use `elipsis identity revoke`",
             ));
         }
         let (newly, failed) = self

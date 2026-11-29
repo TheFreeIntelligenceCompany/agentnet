@@ -1,6 +1,6 @@
 [package]
-name = "agentnet-core"
-description = "AgentNet core: identities, contact records, sealed envelopes, durable inbox/outbox, triggers and events"
+name = "elipsis-core"
+description = "Elipsis core: identities, contact records, sealed envelopes, durable inbox/outbox, triggers and events"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ publish.workspace = true
 # Every dependency on the cryptographic path is pinned exactly (owner condition 8).
 # Transitive crypto crates (curve25519-dalek, x25519-dalek, chacha20poly1305, hkdf, ...) are
 # pinned by the committed Cargo.lock; CI builds with --locked.
-agentnet-transport.workspace = true
+elipsis-transport.workspace = true
 async-trait.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -47,7 +47,7 @@ crypto-rust = [
 test-support = []
 
 [dev-dependencies]
-agentnet-core = { path = ".", default-features = false, features = ["test-support"] }
+elipsis-core = { path = ".", default-features = false, features = ["test-support"] }
 proptest = "1"
 tempfile = "3"
 

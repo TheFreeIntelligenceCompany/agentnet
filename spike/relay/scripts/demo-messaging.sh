@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Experiment E10 (extra): the higher-level /messaging/v1 REST API (--entry-layer=messaging). ma=Core(18651), mb=Edge(18652).
 set -u; . "$(dirname "$0")/common.sh"
-MA=http://127.0.0.1:18651; MB=http://127.0.0.1:18652; CTM=/agentnet/1/spike-a1-messaging/proto
+MA=http://127.0.0.1:18651; MB=http://127.0.0.1:18652; CTM=/elipsis/1/spike-a1-messaging/proto
 m() { req POST "$1/messaging/v1/messages" "{\"payload\":\"$(b64 "$2")\",\"contentTopic\":\"$CTM\"}"; }
 echo "### subscribe"; req POST $MA/messaging/v1/subscriptions "[\"$CTM\"]"; req POST $MB/messaging/v1/subscriptions "[\"$CTM\"]"; req GET $MB/messaging/v1/subscriptions
 sleep 3

@@ -19,14 +19,14 @@ kept: it needs the old code) using the engine harness `crates/core/tests/common`
 3. `b` sends "legacy outbound sent"; `b.step_send()` publishes it and the ack.
 4. `b` sends "legacy outbound queued" (never published).
 5. `b.node.close()` (store closed cleanly, WAL checkpointed); copy `b`'s `identity.json` and SQLite file here as
-   `identity.json` and `agentnet.db`; `manifest.json` (message ids, `b`'s address, `a`'s address and contact
+   `identity.json` and `elipsis.db`; `manifest.json` (message ids, `b`'s address, `a`'s address and contact
    record) was written by the same test.
 
-`identity.json`, `agentnet.db` and `manifest.json` are one consistent set; do not replace one alone.
+`identity.json`, `elipsis.db` and `manifest.json` are one consistent set; do not replace one alone.
 
-Contents of `agentnet.db` (schema `user_version` 3): 1 contact (`a`), 1 inbox row, 1 `seen` row,
+Contents of `elipsis.db` (schema `user_version` 3): 1 contact (`a`), 1 inbox row, 1 `seen` row,
 outbox rows: 1 `queued` (user message), 2 `sent` (the user message and the ack). Run
 
-    sqlite3 agentnet.db "pragma user_version; select state,count(*) from outbox group by state;"
+    sqlite3 elipsis.db "pragma user_version; select state,count(*) from outbox group by state;"
 
 to check.

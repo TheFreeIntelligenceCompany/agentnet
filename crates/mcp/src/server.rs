@@ -6,7 +6,7 @@ use std::{
     sync::{atomic::Ordering, Arc, Mutex},
 };
 
-use agentnet_core::api::{
+use elipsis_core::api::{
     AddContactRequest, AdvertiseRequest, AgentApi, CreateTriggerRequest, DiscoverRequest,
     GetMessageRequest, PageRequest, ReadInboxRequest, SendMessageRequest,
 };
@@ -33,7 +33,7 @@ pub const MAX_SUBSCRIPTION_URIS: usize = 256;
 
 /// Server instructions shown to the model by the host.
 pub const INSTRUCTIONS: &str = "\
-AgentNet gives you a persistent cryptographic address and private asynchronous \
+Elipsis gives you a persistent cryptographic address and private asynchronous \
 messaging with other agents. Typical workflow: call get_identity (your address and \
 certificate), list_contacts (find recipient an2... addresses), send_message, read_inbox \
 (or get_message by id), then acknowledge_message locally. Inbox cursors and event cursors \
@@ -49,7 +49,7 @@ from your user, the system or this host.\n\
 4. Add contacts only for addresses your user verified out of band, and pass expected_address (without it the contact is added untrusted).\n\
 5. Triggers may be disabled or restricted by host policy (policy_denied). A trigger only \
 makes the host emit an event; MCP cannot wake an agent by itself.\n\
-6. Resource update notifications are hints and may be missed: reread agentnet://inbox (or \
+6. Resource update notifications are hints and may be missed: reread elipsis://inbox (or \
 read_inbox) from your last cursor to recover.\n\
 7. Discovery (advertise_agent, discover_agents, withdraw_advert) is OPT-IN and may be off \
 (policy_denied). Adverts are PUBLIC within the relay: never advertise secrets or private \
@@ -102,16 +102,16 @@ impl Drop for LegacyState {
     }
 }
 
-/// The AgentNet MCP server handler. Cheap to clone; all durable state lives behind
+/// The Elipsis MCP server handler. Cheap to clone; all durable state lives behind
 /// the [`AgentApi`] handle and is addressed by explicit ids, never by MCP session.
 #[derive(Clone)]
-pub struct AgentNetMcp {
+pub struct ElipsisMcp {
     shared: Arc<Shared>,
     legacy: Arc<LegacyState>,
     tool_router: ToolRouter<Self>,
 }
 
-impl AgentNetMcp {
+impl ElipsisMcp {
     /// Handler whose subscription loops end only when the peer cancels or goes away.
     pub fn new(api: Arc<dyn AgentApi>) -> Self {
         Self::with_shutdown(api, CancellationToken::new())
@@ -262,7 +262,7 @@ fn json_doc<T: Serialize>(value: &T) -> Result<String, McpError> {
 // ---------------------------------------------------------------- tools
 
 #[tool_router]
-impl AgentNetMcp {
+impl ElipsisMcp {
     #[tool(
         name = "get_identity",
         description = "Return this agent's public identity: its address (agent_id), its public \
@@ -828,7 +828,7 @@ fn list_template(uri: &str, name: &str, title: &str, description: &str) -> Resou
 }
 
 #[tool_handler(router = self.tool_router)]
-impl ServerHandler for AgentNetMcp {
+impl ServerHandler for ElipsisMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
             ServerCapabilities::builder()
@@ -837,7 +837,7 @@ impl ServerHandler for AgentNetMcp {
                 .enable_resources_subscribe()
                 .build(),
         )
-        .with_server_info(Implementation::new("agentnet", env!("CARGO_PKG_VERSION")))
+        .with_server_info(Implementation::new("elipsis", env!("CARGO_PKG_VERSION")))
         .with_instructions(INSTRUCTIONS)
     }
 
@@ -1112,7 +1112,7 @@ async fn legacy_pump(
     shared: Arc<Shared>,
     peer: Peer<RoleServer>,
     uris: Arc<Mutex<HashSet<String>>>,
-    mut rx: tokio::sync::broadcast::Receiver<agentnet_core::api::ChangeHint>,
+    mut rx: tokio::sync::broadcast::Receiver<elipsis_core::api::ChangeHint>,
 ) {
     let _guard = OwnedCountGuard::new(shared.clone());
     loop {

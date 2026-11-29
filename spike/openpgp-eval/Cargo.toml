@@ -3,7 +3,7 @@ name = "openpgp-eval"
 version = "0.0.1"
 edition = "2021"
 publish = false
-description = "Spike A2 (OpenPGP): RFC 9580 interop evaluation for AgentNet message protection. Disposable. No network use."
+description = "Spike A2 (OpenPGP): RFC 9580 interop evaluation for Elipsis message protection. Disposable. No network use."
 
 # Standalone crate: keep it out of any parent workspace.
 [workspace]

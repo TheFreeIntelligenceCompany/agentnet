@@ -1,23 +1,23 @@
 //! Human-readable rendering. Remote content is untrusted: control characters
 //! (including terminal escape sequences) are neutralised before printing.
 
-use agentnet_core::api::*;
+use elipsis_core::api::*;
 use serde_json::Value;
 
 use std::path::Path;
 
-use agentnet_daemon::client::agentnet_command;
+use elipsis_daemon::client::elipsis_command;
 
 use crate::doctor::{Check, Level};
 
-/// `agentnet --data-dir <dir> <rest>` (directory shell-quoted).
+/// `elipsis --data-dir <dir> <rest>` (directory shell-quoted).
 pub fn cmd(dir: &Path, rest: &str) -> String {
-    agentnet_command(dir, rest)
+    elipsis_command(dir, rest)
 }
 
 /// Make corrective hints in an error message fit the command line: they name the
 /// real data directory and the CLI command (the engine and MCP wording stays
-/// tool-oriented, so it is translated here, not in `agentnet_core`).
+/// tool-oriented, so it is translated here, not in `elipsis_core`).
 pub fn present_error(dir: &Path, msg: &str) -> String {
     let contact_add = format!("`{}`", cmd(dir, "contact add @<file> --expect <address>"));
     if msg.contains("recipient is not a known contact") {
@@ -25,16 +25,16 @@ pub fn present_error(dir: &Path, msg: &str) -> String {
             "Recipient is not a known contact. Add their public certificate with {contact_add}."
         );
     }
-    let cfg_path = dir.join("agentnet.toml");
+    let cfg_path = dir.join("elipsis.toml");
     let mut out = msg
         .replace(
             "import it with add_contact",
             &format!("import it with {contact_add}"),
         )
-        .replace("`agentnet serve`", &format!("`{}`", cmd(dir, "serve")))
-        .replace("`agentnet init`", &format!("`{}`", cmd(dir, "init")))
+        .replace("`elipsis serve`", &format!("`{}`", cmd(dir, "serve")))
+        .replace("`elipsis init`", &format!("`{}`", cmd(dir, "init")))
         .replace(
-            "`agentnet contact trust ",
+            "`elipsis contact trust ",
             &format!("`{} ", cmd(dir, "contact trust")),
         )
         .replace("pass `sender`", "pass `--sender`");
@@ -381,12 +381,12 @@ mod hint_tests {
     #[test]
     fn unknown_recipient_becomes_the_cli_command_with_the_real_directory() {
         let m = present_error(
-            Path::new("/home/a b/.agentnet"),
+            Path::new("/home/a b/.elipsis"),
             "recipient is not a known contact; add_contact first",
         );
         assert_eq!(
             m,
-            "Recipient is not a known contact. Add their public certificate with `agentnet --data-dir '/home/a b/.agentnet' contact add @<file> --expect <address>`."
+            "Recipient is not a known contact. Add their public certificate with `elipsis --data-dir '/home/a b/.elipsis' contact add @<file> --expect <address>`."
         );
     }
 
@@ -398,7 +398,7 @@ mod hint_tests {
         );
         assert!(
             m.ends_with(
-                "import it with `agentnet --data-dir /d contact add @<file> --expect <address>`"
+                "import it with `elipsis --data-dir /d contact add @<file> --expect <address>`"
             ),
             "{m}"
         );
@@ -409,9 +409,9 @@ mod hint_tests {
         assert_eq!(
             present_error(
                 Path::new("/d"),
-                "daemon down; start it with `agentnet serve`"
+                "daemon down; start it with `elipsis serve`"
             ),
-            "daemon down; start it with `agentnet --data-dir /d serve`"
+            "daemon down; start it with `elipsis --data-dir /d serve`"
         );
         assert_eq!(
             present_error(Path::new("/d"), "something else"),
@@ -423,11 +423,11 @@ mod hint_tests {
     fn shell_quoting_handles_spaces_and_single_quotes() {
         assert_eq!(
             cmd(Path::new("/x/y"), "serve"),
-            "agentnet --data-dir /x/y serve"
+            "elipsis --data-dir /x/y serve"
         );
         assert_eq!(
             cmd(Path::new("/x/it's"), "serve"),
-            "agentnet --data-dir '/x/it'\\''s' serve"
+            "elipsis --data-dir '/x/it'\\''s' serve"
         );
     }
 
@@ -435,7 +435,7 @@ mod hint_tests {
     fn present_error_rewrites_trigger_and_flag_hints() {
         let m = present_error(Path::new("/d"), "triggers are disabled by host policy");
         assert!(
-            m.contains("policy.auto_trigger = true") && m.contains("/d/agentnet.toml"),
+            m.contains("policy.auto_trigger = true") && m.contains("/d/elipsis.toml"),
             "{m}"
         );
         let m = present_error(Path::new("/d"), "pass `sender` to choose one");

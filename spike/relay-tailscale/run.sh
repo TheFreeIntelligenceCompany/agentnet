@@ -7,7 +7,7 @@
 #   N_MSGS=20 ./run.sh
 #
 # WHAT THIS PROVES: the relay can be configured with a real tailnet address (--nat=extip:<ts ip>), reachable on that address and NOT
-# on 127.0.0.1 / the LAN address, clients dial it, AgentNet works on it. WHAT IT DOES NOT PROVE: cross-machine transport, ACLs, DERP,
+# on 127.0.0.1 / the LAN address, clients dial it, Elipsis works on it. WHAT IT DOES NOT PROVE: cross-machine transport, ACLs, DERP,
 # NAT traversal, key expiry. On one host, client->relay packets do not cross a WireGuard tunnel. Those rows stay UNTESTED.
 #
 # Read-only Tailscale commands only (status, ip, netcheck is not used). It never changes Tailscale settings.
@@ -20,13 +20,13 @@ ROOT="$(cd "$SIMDIR/../.." && pwd)"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 RES="${RESULTS_DIR:-$ROOT/results/tailscale/$TS}"
 CAP_PREFIX=an-ts-cap
-SIM_TITLE="AgentNet single-host Tailscale-address run"
+SIM_TITLE="Elipsis single-host Tailscale-address run"
 SCOPE_BANNER='> **Scope: ONE HOST, real tailnet address.** This run proves configuration with a real tailnet address and that the relay port is bound to the tailnet interface only. It does **NOT** prove cross-machine transport, Tailscale ACLs, DERP relays or NAT traversal (all **UNTESTED**), and client-to-relay packets on one host do **not** cross a WireGuard tunnel (same-host delivery). Amd64 Logos Delivery nodes under qemu in a colima VM on an arm64 Mac. Tailnet IPv4 is shown as `<TS_IP>`, device names as `<host-a>`, `<host-b>`, ...'
 N_MSGS="${N_MSGS:-20}"
 RELAY_FWD_PORT="${RELAY_FWD_PORT:-61000}"
 TSCLI=/Applications/Tailscale.app/Contents/MacOS/Tailscale
 export DNS_NS=127.0.0.1
-unset AGENTNET_HOME RUST_LOG || true
+unset ELIPSIS_HOME RUST_LOG || true
 . "$SIMDIR/../netsim-lib.sh"
 
 R=http://127.0.0.1:18671; NA=http://127.0.0.1:18672; NB=http://127.0.0.1:18673
@@ -98,7 +98,7 @@ cleanup() {
   fi
   [ "${KEEP_RUN:-0}" = 1 ] || { [ -d "$SIMDIR/.run" ] && rm -f "$SIMDIR"/.run/*; }
   ENV_JSON="$(jq -nc --arg host "$(uname -srm)" --arg bin "$("$BIN" --version 2>&1)" \
-    '{host:$host, agentnet:$bin, node_image:"wakuorg/nwaku@sha256:cb4d14a2... v0.39.2 linux/amd64 under qemu in colima (linux/arm64 VM)", topology:"R + A + B nodes in colima; R announces and is dialled on the host tailnet IPv4 <TS_IP>:60000 (host forwarder bound to that address only); agents on the host via 127.0.0.1 REST ports 18671-18673", caveat:"other docker work (an-wg*, rust build) was running concurrently on the same VM: latencies are not clean"}')"
+    '{host:$host, elipsis:$bin, node_image:"wakuorg/nwaku@sha256:cb4d14a2... v0.39.2 linux/amd64 under qemu in colima (linux/arm64 VM)", topology:"R + A + B nodes in colima; R announces and is dialled on the host tailnet IPv4 <TS_IP>:60000 (host forwarder bound to that address only); agents on the host via 127.0.0.1 REST ports 18671-18673", caveat:"other docker work (an-wg*, rust build) was running concurrently on the same VM: latencies are not clean"}')"
   write_summary
   scrub_tree "$RES"
   if scrub_verify "$RES"; then log "scrub verification: clean"; else log "scrub verification: FAILED"; echo SCRUB_FAILED > "$RES/SCRUB_FAILED"; fi
@@ -170,10 +170,10 @@ step2() {
   new_agent a "$NA" "$peer"; new_agent b "$NB" "$peer"
   start_daemon a nowait; start_daemon b nowait
   local ok=1; ready_wait a || ok=0; ready_wait b || ok=0
-  if [ $ok = 1 ]; then pass "2.serve" "two release-mode 'agentnet serve' (A -> $NA, B -> $NB), private mode, peer allowlist = R only ($peer), cluster 66; A=$(addr_of a) B=$(addr_of b); ready after A $(tail -n 2 "$RES/evidence/startup-times.tsv" | head -n 1 | cut -f3) ms / B $(tail -n 1 "$RES/evidence/startup-times.tsv" | cut -f3) ms (qemu nodes, concurrent docker load)" \
-    "agentnet --data-dir \$A init --node-url $NA --peer $peer; agentnet --data-dir \$B init --node-url $NB --peer $peer; agentnet serve (x2)"
+  if [ $ok = 1 ]; then pass "2.serve" "two release-mode 'elipsis serve' (A -> $NA, B -> $NB), private mode, peer allowlist = R only ($peer), cluster 66; A=$(addr_of a) B=$(addr_of b); ready after A $(tail -n 2 "$RES/evidence/startup-times.tsv" | head -n 1 | cut -f3) ms / B $(tail -n 1 "$RES/evidence/startup-times.tsv" | cut -f3) ms (qemu nodes, concurrent docker load)" \
+    "elipsis --data-dir \$A init --node-url $NA --peer $peer; elipsis --data-dir \$B init --node-url $NB --peer $peer; elipsis serve (x2)"
   else fail "2.serve" "a daemon did not become ready"; return 1; fi
-  contact_exchange a b && contact_exchange b a && pass "2.contacts" "contact records exchanged with 'contact add @record --expect <address>' both ways" "agentnet contact add @b.record --expect <B>; agentnet contact add @a.record --expect <A>" \
+  contact_exchange a b && contact_exchange b a && pass "2.contacts" "contact records exchanged with 'contact add @record --expect <address>' both ways" "elipsis contact add @b.record --expect <B>; elipsis contact add @a.record --expect <A>" \
     || fail "2.contacts" "contact add failed: $ERR"
   local d
   for d in a b; do
@@ -181,25 +181,25 @@ step2() {
     cp "$RES/logs/step2-doctor.log" "$RES/evidence/doctor-$d.txt"
     q step2-netstatus "$BIN" --json --data-dir "$WORK/$d" network status --verbose; printf '%s\n' "$OUT" > "$RES/evidence/network-status-$d.json"
     if printf '%s' "$OUT" | jq -e --arg id "$RID" '.network.ready==true and .network.mode=="private" and (.network.isolation_violation==null) and ((.network.peers//[])|length==1) and ((.network.peers//[])[0]|contains($id))' >/dev/null && [ "$drc" = 0 ]; then
-      pass "2.netstatus.$d" "agentnet doctor exit 0 (clean); network status: private, ready, no isolation violation, exactly one peer = R ($RID)" "agentnet doctor; agentnet --json network status --verbose"
-    else fail "2.netstatus.$d" "doctor exit $drc; network: $(printf '%s' "$OUT" | jq -c .network 2>/dev/null)" "agentnet doctor; network status --verbose"; fi
+      pass "2.netstatus.$d" "elipsis doctor exit 0 (clean); network status: private, ready, no isolation violation, exactly one peer = R ($RID)" "elipsis doctor; elipsis --json network status --verbose"
+    else fail "2.netstatus.$d" "doctor exit $drc; network: $(printf '%s' "$OUT" | jq -c .network 2>/dev/null)" "elipsis doctor; network status --verbose"; fi
   done
   local t0 id1; t0=$(now_ms); id1="$(send a b "t-first-cli" --conversation t-first)"
   if wait_for 300 "first message delivered" state_is a "$id1" delivered; then
-    pass "2.cli_send" "A -> B via 'agentnet send': delivered (authenticated receipt) after $WAITED_MS ms (FIRST message on a fresh topology: includes relay-mesh warm-up, not a typical latency)" "agentnet --json send <B> t-first-cli; agentnet --json status <id>"
-  else fail "2.cli_send" "not delivered within 300 s; state $(mstate a "$id1")" "agentnet send"; fi
+    pass "2.cli_send" "A -> B via 'elipsis send': delivered (authenticated receipt) after $WAITED_MS ms (FIRST message on a fresh topology: includes relay-mesh warm-up, not a typical latency)" "elipsis --json send <B> t-first-cli; elipsis --json status <id>"
+  else fail "2.cli_send" "not delivered within 300 s; state $(mstate a "$id1")" "elipsis send"; fi
   local rb; rb="$(anj b inbox --conversation t-first --limit 10)"; echo "$rb" > "$RES/evidence/b-inbox-first.json"
   if [ "$(echo "$rb" | jq '.records|length')" = 1 ] && [ "$(echo "$rb" | jq -r '.records[0].sender')" = "$(addr_of a)" ] && [ "$(echo "$rb" | jq -r '.records[0].body')" = "t-first-cli" ]; then
-    pass "2.inbox_auth" "B's inbox holds the message, sender authenticated as A ($(addr_of a)), body intact" "agentnet --json inbox --conversation t-first"
-  else fail "2.inbox_auth" "B inbox: $(echo "$rb" | jq -c '.records')" "agentnet inbox"; fi
+    pass "2.inbox_auth" "B's inbox holds the message, sender authenticated as A ($(addr_of a)), body intact" "elipsis --json inbox --conversation t-first"
+  else fail "2.inbox_auth" "B inbox: $(echo "$rb" | jq -c '.records')" "elipsis inbox"; fi
   local idr; idr="$(send b a "t-reply-cli" --conversation t-first)"
   if wait_for 120 "reply delivered" state_is b "$idr" delivered && [ "$(anj a inbox --conversation t-first --limit 10 | jq -r '[.records[]|select(.body=="t-reply-cli")]|length')" = 1 ]; then
-    pass "2.reply" "B -> A reply delivered (receipt after $WAITED_MS ms) and present in A's inbox" "agentnet send <A> t-reply-cli (from B)"
-  else fail "2.reply" "reply state $(mstate b "$idr")" "agentnet send (B->A)"; fi
+    pass "2.reply" "B -> A reply delivered (receipt after $WAITED_MS ms) and present in A's inbox" "elipsis send <A> t-reply-cli (from B)"
+  else fail "2.reply" "reply state $(mstate b "$idr")" "elipsis send (B->A)"; fi
   q step2-mcp "$DRV" step2 --bin "$BIN" --a "$WORK/a" --b "$WORK/b" --b-addr "$(addr_of b)" --out "$RES/evidence/step2-mcp.json"
   if [ "$RC" = 0 ] && [ "$(jq -r '.A_status_timeline[-1].state' "$RES/evidence/step2-mcp.json")" = delivered ]; then
-    pass "2.mcp" "A -> B via MCP send_message (rmcp over stdio, negotiated $(jq -r '.protocol_client_A.negotiated_protocol_version' "$RES/evidence/step2-mcp.json")): B's subscriptions/listen notified after $(jq -r .latency_ms.B_resource_notification "$RES/evidence/step2-mcp.json") ms, B read_inbox at +$(jq -r .latency_ms.B_read_inbox_returned "$RES/evidence/step2-mcp.json") ms, A status delivered at +$(jq -r .latency_ms.A_status_delivered "$RES/evidence/step2-mcp.json") ms" "agentnet-acceptance step2 --bin agentnet --a \$A --b \$B --b-addr <B>"
-  else fail "2.mcp" "step2 driver failed (exit $RC): $(printf '%s' "$OUT" | jq -r .error 2>/dev/null)" "agentnet-acceptance step2"; fi
+    pass "2.mcp" "A -> B via MCP send_message (rmcp over stdio, negotiated $(jq -r '.protocol_client_A.negotiated_protocol_version' "$RES/evidence/step2-mcp.json")): B's subscriptions/listen notified after $(jq -r .latency_ms.B_resource_notification "$RES/evidence/step2-mcp.json") ms, B read_inbox at +$(jq -r .latency_ms.B_read_inbox_returned "$RES/evidence/step2-mcp.json") ms, A status delivered at +$(jq -r .latency_ms.A_status_delivered "$RES/evidence/step2-mcp.json") ms" "elipsis-acceptance step2 --bin elipsis --a \$A --b \$B --b-addr <B>"
+  else fail "2.mcp" "step2 driver failed (exit $RC): $(printf '%s' "$OUT" | jq -r .error 2>/dev/null)" "elipsis-acceptance step2"; fi
   q step2-bench "$DRV" bench --a "$WORK/a" --b "$WORK/b" --a-addr "$(addr_of a)" --b-addr "$(addr_of b)" --n "$N_MSGS" --timeout 600 --pace-ms 400 --tag t --out "$RES/evidence/bench.json"
   sleep 5
   inbox_dump b > "$RES/evidence/b-dump.json" 2>/dev/null; inbox_dump a > "$RES/evidence/a-dump.json" 2>/dev/null
@@ -210,12 +210,12 @@ step2() {
   for dir in a_to_b b_to_a; do
     lbl="${dir//_to_/ -> }"; dl="$(jq ".$dir.delivered" "$RES/evidence/bench.json")"
     if [ "$dl" = "$N_MSGS" ]; then
-      pass "2.bench.$dir" "$lbl: delivered $dl/$N_MSGS (authenticated receipts), send->receipt latency p50/p95/p99 = $(jq -r ".$dir.latency_ms_send_to_delivered|\"\(.p50)/\(.p95)/\(.p99)\"" "$RES/evidence/bench.json") ms (min $(jq ".$dir.latency_ms_send_to_delivered.min" "$RES/evidence/bench.json"), max $(jq ".$dir.latency_ms_send_to_delivered.max" "$RES/evidence/bench.json")), paced 400 ms, both directions concurrently; qemu nodes, other docker work running concurrently" "agentnet-acceptance bench --n $N_MSGS --pace-ms 400 --tag t"
-    else fail "2.bench.$dir" "$lbl delivered $dl/$N_MSGS (see evidence/bench.json)" "agentnet-acceptance bench"; fi
+      pass "2.bench.$dir" "$lbl: delivered $dl/$N_MSGS (authenticated receipts), send->receipt latency p50/p95/p99 = $(jq -r ".$dir.latency_ms_send_to_delivered|\"\(.p50)/\(.p95)/\(.p99)\"" "$RES/evidence/bench.json") ms (min $(jq ".$dir.latency_ms_send_to_delivered.min" "$RES/evidence/bench.json"), max $(jq ".$dir.latency_ms_send_to_delivered.max" "$RES/evidence/bench.json")), paced 400 ms, both directions concurrently; qemu nodes, other docker work running concurrently" "elipsis-acceptance bench --n $N_MSGS --pace-ms 400 --tag t"
+    else fail "2.bench.$dir" "$lbl delivered $dl/$N_MSGS (see evidence/bench.json)" "elipsis-acceptance bench"; fi
   done
   if [ "$ab_rows" = "$N_MSGS" ] && [ "$ab_u" = "$N_MSGS" ] && [ "$ba_rows" = "$N_MSGS" ] && [ "$ba_u" = "$N_MSGS" ] && [ "$dupev" = 0 ]; then
-    pass "2.duplicates" "receiver inbox rows A->B $ab_rows (unique $ab_u), B->A $ba_rows (unique $ba_u); duplicate message.received events: $dupev" "agentnet-acceptance dump --data-dir \$B / \$A"
-  else fail "2.duplicates" "rows A->B $ab_rows/$ab_u, B->A $ba_rows/$ba_u, duplicate events $dupev" "agentnet-acceptance dump"; fi
+    pass "2.duplicates" "receiver inbox rows A->B $ab_rows (unique $ab_u), B->A $ba_rows (unique $ba_u); duplicate message.received events: $dupev" "elipsis-acceptance dump --data-dir \$B / \$A"
+  else fail "2.duplicates" "rows A->B $ab_rows/$ab_u, B->A $ba_rows/$ba_u, duplicate events $dupev" "elipsis-acceptance dump"; fi
 }
 
 # ================================================================== STEP 3

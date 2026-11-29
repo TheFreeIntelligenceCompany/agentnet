@@ -14,7 +14,6 @@
 
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
-use agentnet_core::api::AgentApi;
 use axum::{
     extract::{Request, State},
     http::{header, HeaderValue, StatusCode},
@@ -22,6 +21,7 @@ use axum::{
     response::{IntoResponse, Response},
     Router,
 };
+use elipsis_core::api::AgentApi;
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
@@ -29,7 +29,7 @@ use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use crate::{limits::MAX_HTTP_BODY_BYTES, AgentNetMcp, ServeError};
+use crate::{limits::MAX_HTTP_BODY_BYTES, ElipsisMcp, ServeError};
 
 /// Path of the MCP endpoint.
 pub const MCP_PATH: &str = "/mcp";
@@ -129,7 +129,7 @@ pub fn http_router_with_shutdown(
     options: HttpOptions,
     shutdown: CancellationToken,
 ) -> Router {
-    let handler = AgentNetMcp::with_shutdown(api, shutdown.clone());
+    let handler = ElipsisMcp::with_shutdown(api, shutdown.clone());
     let token_ok = HttpOptions::token_usable(&options.bearer_token);
     if !token_ok {
         tracing::error!(
@@ -149,7 +149,7 @@ pub fn http_router_with_shutdown(
         .with_max_request_body_bytes(MAX_HTTP_BODY_BYTES)
         .with_sse_keep_alive(Some(Duration::from_secs(15)))
         .with_cancellation_token(shutdown.child_token());
-    let service: StreamableHttpService<AgentNetMcp, LocalSessionManager> =
+    let service: StreamableHttpService<ElipsisMcp, LocalSessionManager> =
         StreamableHttpService::new(move || Ok(handler.session()), Default::default(), config);
     let auth = AuthState {
         token: token_ok.then(|| Arc::from(options.bearer_token.into_bytes())),

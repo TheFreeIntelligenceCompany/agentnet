@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use agentnet_core::api::{ApiError, ErrorCode};
+use elipsis_core::api::{ApiError, ErrorCode};
 
 /// Everything that can stop the daemon from starting or running.
 #[derive(Debug, thiserror::Error)]
@@ -15,7 +15,7 @@ pub enum DaemonError {
     DataDir(String),
     /// Another daemon (or a CLI maintenance command) holds the data-dir lock.
     #[error(
-        "another AgentNet process is using this data directory (lock held on {}); \
+        "another Elipsis process is using this data directory (lock held on {}); \
          stop it first (one data directory = one agent identity = one process)",
         .0.display()
     )]
@@ -34,7 +34,7 @@ pub enum DaemonError {
     Identity(String),
     /// The engine refused to open.
     #[error("{0}")]
-    Node(#[from] agentnet_core::NodeError),
+    Node(#[from] elipsis_core::NodeError),
     /// The transport refused its configuration.
     #[error("transport: {0}")]
     Transport(String),

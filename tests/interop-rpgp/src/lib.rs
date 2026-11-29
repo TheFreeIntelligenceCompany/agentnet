@@ -1,7 +1,7 @@
 //! rPGP side of the interoperability check (ADR 0004). Test-only helper code.
 //!
 //! This crate deliberately uses NO Sequoia API: everything OpenPGP here is rPGP (`pgp` 0.21.1)
-//! plus the `rpgpie` semantics layer. AgentNet is reached only through `agentnet_core`'s public
+//! plus the `rpgpie` semantics layer. Elipsis is reached only through `elipsis_core`'s public
 //! crypto interface (and its `test-support` module for exporting a disposable test key).
 //!
 //! rPGP/rpgpie do not evaluate the Intended Recipient Fingerprint subpacket on receipt, so
@@ -32,7 +32,7 @@ pub fn hexfp(fp: &Fingerprint) -> String {
     hex::encode(fp.as_bytes())
 }
 
-/// Load a transferable secret key from an AgentNet document (base64url of the binary key).
+/// Load a transferable secret key from an Elipsis document (base64url of the binary key).
 pub fn tsk_from_doc(doc: &str) -> Result<Tsk> {
     let bytes = B64.decode(doc.trim())?;
     let mut v = Tsk::load(&mut Cursor::new(bytes)).map_err(|e| anyhow!("load tsk: {e:?}"))?;
@@ -42,7 +42,7 @@ pub fn tsk_from_doc(doc: &str) -> Result<Tsk> {
     Ok(v.remove(0))
 }
 
-/// Load a public certificate from an AgentNet contact document (base64url of the binary cert).
+/// Load a public certificate from an Elipsis contact document (base64url of the binary cert).
 pub fn cert_from_doc(doc: &str) -> Result<Certificate> {
     let bytes = B64.decode(doc.trim())?;
     let mut v =
@@ -57,7 +57,7 @@ pub fn tsk_fp(t: &Tsk) -> String {
     hexfp(&Certificate::from(t.clone()).fingerprint())
 }
 
-/// A fresh rPGP key (disposable). `v4` selects a version 4 key, which AgentNet must refuse.
+/// A fresh rPGP key (disposable). `v4` selects a version 4 key, which Elipsis must refuse.
 pub fn generate(v4: bool) -> Result<Tsk> {
     let (ver, kt, enc) = if v4 {
         (
@@ -89,7 +89,7 @@ pub struct SealOpts {
     pub intended: bool,
     /// Anonymous (wildcard key id/fingerprint) PKESK v6.
     pub anonymous: bool,
-    /// AEAD mode of the SEIPD v2 packet (AgentNet accepts only OCB).
+    /// AEAD mode of the SEIPD v2 packet (Elipsis accepts only OCB).
     pub aead: AeadAlgorithm,
     /// Sign with `SignatureType::Text` (0x01, canonical text) instead of Binary (0x00).
     pub text_signature: bool,
@@ -243,7 +243,7 @@ pub fn seal(from: &Tsk, to: &Certificate, payload: &[u8], o: SealOpts) -> Result
 }
 
 /// A signed, NOT encrypted message (one-pass signature, literal data, signature) over `content`,
-/// as AgentNet's adverts are. `o.intended` is ignored (no Intended Recipient).
+/// as Elipsis's adverts are. `o.intended` is ignored (no Intended Recipient).
 pub fn sign_only(from: &Tsk, content: &[u8], mut o: SealOpts) -> Result<Vec<u8>> {
     let mut rng = thread_rng();
     o.intended = false;

@@ -85,7 +85,7 @@ Not provided, and stated as limitations:
     persisting accepts the replay again; two live copies of one state diverge
     permanently with no fencing. The application must persist before releasing
     ciphertext, commit receives atomically and enforce a single writer.
-  * AgentNet has no directory to publish one-time keys to. With contact records
+  * Elipsis has no directory to publish one-time keys to. With contact records
     exchanged out of band, first messages would ride a reusable fallback key,
     which loses forward secrecy for the first flight; two senders using the
     same static bundle collide on a one-time key.

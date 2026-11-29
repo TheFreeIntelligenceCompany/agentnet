@@ -1,16 +1,16 @@
 //! Driver for `scripts/acceptance.sh`. Everything here talks to already
-//! running `agentnet serve` daemons: through `agentnet mcp` stdio child
+//! running `elipsis serve` daemons: through `elipsis mcp` stdio child
 //! processes (rmcp client, protocol 2026-07-28 discovery) or through the
 //! daemon crate's socket client (`RemoteAgent`, `EventStream`).
 //!
 //! Sub-commands print one JSON document on stdout; progress goes to stderr.
 //!
 //! ```text
-//! agentnet-acceptance mcp-call     --bin B --data-dir D --tool T [--args JSON]
-//! agentnet-acceptance step2        --bin B --a D --b D --b-addr X --out F
-//! agentnet-acceptance dump         --data-dir D [--idle-ms N]
-//! agentnet-acceptance bench        --a D --b D --a-addr X --b-addr X --n N --out F
-//! agentnet-acceptance config-check --config FILE --server NAME --expect-address X
+//! elipsis-acceptance mcp-call     --bin B --data-dir D --tool T [--args JSON]
+//! elipsis-acceptance step2        --bin B --a D --b D --b-addr X --out F
+//! elipsis-acceptance dump         --data-dir D [--idle-ms N]
+//! elipsis-acceptance bench        --a D --b D --a-addr X --b-addr X --n N --out F
+//! elipsis-acceptance config-check --config FILE --server NAME --expect-address X
 //! ```
 //!
 //! LOCALHOST / docker-bridge acceptance tooling. Not a cross-machine test.
@@ -20,11 +20,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use agentnet_core::api::{
+use anyhow::{anyhow, bail, Context, Result};
+use elipsis_core::api::{
     AgentApi, DeliveryState, EventType, PageRequest, ReadInboxRequest, SendMessageRequest,
 };
-use agentnet_daemon::{EventStream, RemoteAgent};
-use anyhow::{anyhow, bail, Context, Result};
+use elipsis_daemon::{EventStream, RemoteAgent};
 use rmcp::{
     model::*,
     service::RunningService,
@@ -38,7 +38,7 @@ struct Collector;
 impl ClientHandler for Collector {
     fn get_info(&self) -> ClientConfig {
         let mut c = ClientConfig::default();
-        c.client_info = Implementation::new("agentnet-acceptance", "0.1.0");
+        c.client_info = Implementation::new("elipsis-acceptance", "0.1.0");
         c
     }
 }
@@ -179,10 +179,10 @@ async fn cmd_step2(a: &Args) -> Result<Value> {
         bail!("B identity mismatch");
     }
     let mut sub = cb
-        .listen(filter(&["agentnet://inbox"]))
+        .listen(filter(&["elipsis://inbox"]))
         .await
         .context("subscriptions/listen on B")?;
-    eprintln!("B listening on agentnet://inbox");
+    eprintln!("B listening on elipsis://inbox");
     let marker = format!("ACCEPTANCE-STEP2-PLAINTEXT-MARKER-{}", now_ms());
     let t0 = Instant::now();
     let t0_wall = now_ms();
@@ -551,7 +551,7 @@ async fn cmd_config_check(a: &Args) -> Result<Value> {
 async fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let Some(cmd) = argv.first().cloned() else {
-        eprintln!("usage: agentnet-acceptance <mcp-call|step2|dump|bench|config-check> ...");
+        eprintln!("usage: elipsis-acceptance <mcp-call|step2|dump|bench|config-check> ...");
         std::process::exit(2);
     };
     let a = Args(argv[1..].to_vec());

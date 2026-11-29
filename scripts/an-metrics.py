@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Call one control-socket method of a running agentnet daemon and print the JSON result.
+"""Call one control-socket method of a running elipsis daemon and print the JSON result.
 
 usage: an-metrics.py DATA_DIR [METHOD [PARAMS_JSON]]     (default METHOD: metrics)
 Protocol: docs/host-integration.md (hello line with control.token, then NDJSON requests).
@@ -15,7 +15,7 @@ with open(os.path.join(d, "control.token")) as tf:
     tok = tf.read().strip()
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(10)
-s.connect(os.path.join(d, "agentnet.sock"))
+s.connect(os.path.join(d, "elipsis.sock"))
 f = s.makefile("rwb")
 f.write((json.dumps({"hello": {"token": tok, "client": "an-metrics"}}) + "\n").encode()); f.flush()
 hello_line = f.readline()

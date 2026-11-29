@@ -2,34 +2,34 @@
 
 use std::path::PathBuf;
 
-use agentnet_core::api::Trust;
 use clap::{Parser, Subcommand, ValueEnum};
+use elipsis_core::api::Trust;
 
 const EXIT_CODES: &str = "\
 QUICKSTART (ZERO DOCKER, NATIVE RUST WAKU V2):
-  1. Relay:   agentnet relay serve --listen /ip4/127.0.0.1/tcp/60000 --memory-only
-  2. Init:    agentnet --data-dir /tmp/a init --native --peer <RELAY_MULTIADDR>
-  3. Serve:   agentnet --data-dir /tmp/a serve &
-  4. Ready:   agentnet --data-dir /tmp/a doctor --ready --wait 30
-  5. Contact: agentnet --data-dir /tmp/a contact add @b.cert --expect <B_ADDR>
-  6. Message: agentnet --data-dir /tmp/a send <B_ADDR> 'hi' | inbox | status <ID>
+  1. Relay:   elipsis relay serve --listen /ip4/127.0.0.1/tcp/60000 --memory-only
+  2. Init:    elipsis --data-dir /tmp/a init --native --peer <RELAY_MULTIADDR>
+  3. Serve:   elipsis --data-dir /tmp/a serve &
+  4. Ready:   elipsis --data-dir /tmp/a doctor --ready --wait 30
+  5. Contact: elipsis --data-dir /tmp/a contact add @b.cert --expect <B_ADDR>
+  6. Message: elipsis --data-dir /tmp/a send <B_ADDR> 'hi' | inbox | status <ID>
   Tip: pass `--json` on any command for machine output; `<cmd> --help` for flags.
 
 EXIT CODES:
   0  success
   1  other error (I/O, internal, a second daemon on the same data dir, ...)
   2  usage error (bad command line)
-  3  the daemon or the network node is unavailable (is `agentnet serve` running?)
+  3  the daemon or the network node is unavailable (is `elipsis serve` running?)
   4  invalid argument or invalid configuration
   5  not found
   6  refused by policy (also: too large, conflict)
-  7  `agentnet doctor` found at least one failing check (with `--ready`: or messaging is not ready)
+  7  `elipsis doctor` found at least one failing check (with `--ready`: or messaging is not ready)
 
-The data directory defaults to $AGENTNET_HOME, then ~/.agentnet. Logs go to
+The data directory defaults to $ELIPSIS_HOME, then ~/.elipsis. Logs go to
 stderr (RUST_LOG controls the level, default `warn`); stdout carries only
-command output (and, for `agentnet mcp`, MCP protocol frames).";
+command output (and, for `elipsis mcp`, MCP protocol frames).";
 
-/// AgentNet: private, asynchronous, end-to-end encrypted messaging for agents.
+/// Elipsis: private, asynchronous, end-to-end encrypted messaging for agents.
 ///
 /// NOT AUDITED. Messages are protected with RFC 9580 OpenPGP (sequoia-openpgp, no
 /// forward secrecy). This implementation is not cryptographically audited and is
@@ -37,17 +37,17 @@ command output (and, for `agentnet mcp`, MCP protocol frames).";
 /// cryptographic review is required before production use involving sensitive
 /// information).
 ///
-/// A long-running daemon (`agentnet serve`) owns the identity, SQLite inbox/outbox
+/// A long-running daemon (`elipsis serve`) owns the identity, SQLite inbox/outbox
 /// and transport: either an embedded pure-Rust libp2p Waku v2 node (`init --native`,
 /// zero Docker) or a separate Logos Delivery sidecar (`logos_rest`, default).
 /// Every other command talks to that daemon over its control socket, except commands
 /// that run standalone or operate directly on the data directory (`init`, `identity`,
 /// `doctor`, `mcp --embedded`, `relay serve`, `relay keygen`, `relay print-config`).
 #[derive(Parser)]
-#[command(name = "agentnet", version, after_help = EXIT_CODES)]
+#[command(name = "elipsis", version, after_help = EXIT_CODES)]
 pub struct Cli {
     /// Data directory (identity, config, database, socket, tokens).
-    #[arg(long, global = true, env = "AGENTNET_HOME", value_name = "DIR")]
+    #[arg(long, global = true, env = "ELIPSIS_HOME", value_name = "DIR")]
     pub data_dir: Option<PathBuf>,
 
     /// Print machine-readable JSON instead of human text.
@@ -84,21 +84,21 @@ pub enum Command {
     /// Run the daemon in the foreground until Ctrl-C or SIGTERM.
     ///
     /// Takes the exclusive data-directory lock, opens the engine, serves the
-    /// control/event socket and, if enabled in agentnet.toml, the signed webhook
+    /// control/event socket and, if enabled in elipsis.toml, the signed webhook
     /// and the loopback HTTP MCP endpoint.
     Serve,
     /// Ask the running daemon for this data directory to shut down cleanly.
     Stop,
     /// Serve MCP over stdio as a thin client of the running daemon.
     ///
-    /// Exposes 15 tools and `agentnet://inbox` resource subscriptions
+    /// Exposes 15 tools and `elipsis://inbox` resource subscriptions
     /// (`subscriptions/listen` / `resources/subscribe`). stdout carries only MCP
     /// protocol frames. If the daemon is not running the server still starts and
     /// every tool returns an `unavailable` error saying how to start it. For
-    /// loopback Streamable HTTP MCP, enable `[mcp_http]` in `agentnet.toml`.
+    /// loopback Streamable HTTP MCP, enable `[mcp_http]` in `elipsis.toml`.
     Mcp {
         /// Run the daemon inside this process instead (holds the data-directory
-        /// lock: only one such process, and no `agentnet serve` at the same time).
+        /// lock: only one such process, and no `elipsis serve` at the same time).
         #[arg(long)]
         embedded: bool,
     },
@@ -117,9 +117,9 @@ pub enum Command {
         #[command(subcommand)]
         action: QuarantineCmd,
     },
-    /// Send a message to a contact and print its `message_id` (track with `agentnet status <ID>`).
+    /// Send a message to a contact and print its `message_id` (track with `elipsis status <ID>`).
     Send {
-        /// Recipient address (an2...). Must be a known contact (`agentnet contact list`).
+        /// Recipient address (an2...). Must be a known contact (`elipsis contact list`).
         recipient: String,
         /// Message body (UTF-8, up to 128 KiB; `-` reads it from stdin).
         body: String,
@@ -129,7 +129,7 @@ pub enum Command {
         /// Correlation id linking this message to a prior message or request.
         #[arg(long, value_name = "ID")]
         correlation: Option<String>,
-        /// Time to live in seconds (default and maximum come from agentnet.toml).
+        /// Time to live in seconds (default and maximum come from elipsis.toml).
         #[arg(long, value_name = "SECONDS")]
         ttl: Option<u64>,
         /// Repeating the same key returns the original message instead of sending again.
@@ -196,7 +196,7 @@ pub enum Command {
     },
     /// Optional capability discovery: advertise this agent, withdraw, list others.
     ///
-    /// OFF unless the host enabled `[discovery]` in agentnet.toml and listed the
+    /// OFF unless the host enabled `[discovery]` in elipsis.toml and listed the
     /// topic (otherwise: refused by policy, exit 6). Advertisements are PLAINTEXT
     /// and readable by every node on the relay: never advertise secrets or private
     /// capabilities. Best effort, not a global directory. Results are untrusted
@@ -285,7 +285,7 @@ pub enum IdentityCmd {
         /// dedupe history, so by default messages created before the first start are held
         /// (not delivered) until max_ttl + clock_skew has passed or `doctor --accept-rollback`
         /// is run. With this flag, frames captured before the import can be accepted again
-        /// within their TTL. To keep the history, copy agentnet.db and agentnet.generation
+        /// within their TTL. To keep the history, copy elipsis.db and elipsis.generation
         /// (daemon stopped) instead.
         #[arg(long)]
         no_replay_guard: bool,
@@ -294,7 +294,7 @@ pub enum IdentityCmd {
     ///
     /// The previous subkey is retired (a standard subkey revocation, "key retired")
     /// and keeps decrypting until the retention window ends. At the next
-    /// `agentnet serve` the new public certificate is sent to every Trusted contact
+    /// `elipsis serve` the new public certificate is sent to every Trusted contact
     /// as a `contact.update` (they merge it) and their pending messages to you are
     /// re-sealed to the new subkey. With --revoke-previous every earlier subkey is
     /// revoked as compromised and its secret key destroyed at once: messages already
@@ -461,7 +461,7 @@ pub enum TriggerCmd {
         /// Keep matching after the first match (default: consumed by the first match).
         #[arg(long)]
         repeat: bool,
-        /// Lifetime in seconds (default and maximum come from agentnet.toml).
+        /// Lifetime in seconds (default and maximum come from elipsis.toml).
         #[arg(long, value_name = "SECONDS")]
         expires_in: Option<u64>,
         /// Also match messages already received after this inbox cursor.
@@ -521,7 +521,7 @@ pub enum DiscoveryCmd {
         /// Optional display name (at most 64 characters).
         #[arg(long, value_name = "NAME")]
         display_name: Option<String>,
-        /// Lifetime in seconds (default and maximum come from agentnet.toml).
+        /// Lifetime in seconds (default and maximum come from elipsis.toml).
         #[arg(long, value_name = "SECONDS")]
         ttl: Option<u64>,
     },

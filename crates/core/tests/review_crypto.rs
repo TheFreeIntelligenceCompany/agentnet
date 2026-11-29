@@ -4,12 +4,12 @@
 
 use std::time::Duration;
 
-use agentnet_core::crypto::{
+use elipsis_core::crypto::{
     Address, Envelope, Identity, MessageProtection, OpenLimits, OpenPgpProtection, SenderDirectory,
     VerifiedContact,
 };
-use agentnet_core::envelope::MESSAGE_TYPE_MESSAGE;
-use agentnet_core::error::{IdentityError, OpenError};
+use elipsis_core::envelope::MESSAGE_TYPE_MESSAGE;
+use elipsis_core::error::{IdentityError, OpenError};
 
 const NOW: i64 = 1_700_000_000_000;
 const MAX_FRAME: usize = 153_600;
@@ -116,7 +116,7 @@ fn m1_revoked_subkey_stays_revoked_after_many_rotations_and_a_stale_merge() {
         "after compromise"
     );
     // the publisher's own record was not trimmed either
-    assert!(b.contact_record().as_bytes().len() <= agentnet_core::crypto::pgp::MAX_CERT_LEN);
+    assert!(b.contact_record().as_bytes().len() <= elipsis_core::crypto::pgp::MAX_CERT_LEN);
     assert!(
         refused,
         "rotations must eventually fail with a clear error, not trim revocations"
@@ -136,7 +136,7 @@ fn m1_a_refused_rotation_leaves_the_identity_unchanged() {
         match b.rotate_kem_with(t, t, None, true) {
             Ok(()) => assert_ne!(before, b.contact_record()),
             Err(IdentityError::CertificateTooLarge { limit }) => {
-                assert_eq!(limit, agentnet_core::crypto::pgp::MAX_CERT_LEN);
+                assert_eq!(limit, elipsis_core::crypto::pgp::MAX_CERT_LEN);
                 assert_eq!(before, b.contact_record());
                 assert_eq!(before_count, b.previous_kem_count());
                 refused = true;
@@ -163,7 +163,7 @@ fn m1_expired_subkeys_are_trimmed_and_cannot_come_back() {
         // each new subkey lives 50 s: older ones are expired when the next is added
         b.rotate_kem_with(t, t, Some(t + 50_000), true).unwrap();
         seen_by_a = seen_by_a.merge(&contact_at(&b, t), t).unwrap();
-        assert!(b.contact_record().as_bytes().len() <= agentnet_core::crypto::pgp::MAX_CERT_LEN);
+        assert!(b.contact_record().as_bytes().len() <= elipsis_core::crypto::pgp::MAX_CERT_LEN);
     }
     let t2 = t + 10_000;
     let merged = seen_by_a.merge(&original, t2).unwrap();
@@ -222,8 +222,8 @@ fn l7_evicting_a_retained_subkey_strips_its_secret() {
 
 mod l2 {
     use super::*;
-    use agentnet_core::crypto::testing::{self as t, BuildOpts, Inner};
-    use agentnet_core::crypto::testing::{Aead as AEADAlgorithm, Cipher as SymmetricAlgorithm};
+    use elipsis_core::crypto::testing::{self as t, BuildOpts, Inner};
+    use elipsis_core::crypto::testing::{Aead as AEADAlgorithm, Cipher as SymmetricAlgorithm};
 
     fn contact(id: &Identity) -> VerifiedContact {
         contact_at(id, NOW)
@@ -395,11 +395,11 @@ mod l2 {
 
 mod l2_adverts {
     use super::*;
-    use agentnet_core::crypto::advert::testing as at;
-    use agentnet_core::crypto::testing as t;
-    use agentnet_core::crypto::{AdvertContent, AdvertLimits, Capability, VerifiedAdvert};
+    use elipsis_core::crypto::advert::testing as at;
+    use elipsis_core::crypto::testing as t;
+    use elipsis_core::crypto::{AdvertContent, AdvertLimits, Capability, VerifiedAdvert};
 
-    const TOPIC: &str = "agentnet-test";
+    const TOPIC: &str = "elipsis-test";
     const ALIMITS: AdvertLimits = AdvertLimits {
         max_ttl_ms: 86_400_000,
         clock_skew_ms: 120_000,
@@ -475,7 +475,7 @@ fn l4_one_frame_length_per_class_for_every_body_length() {
 /// L4: the padded size is a power of two for EVERY inner length (no gaps).
 #[test]
 fn l4_every_inner_length_has_an_exactly_encodable_padding_target() {
-    use agentnet_core::crypto::pgp::padded_total;
+    use elipsis_core::crypto::pgp::padded_total;
     for n in 0..70_000u64 {
         let t = padded_total(n);
         assert!(
@@ -497,7 +497,7 @@ fn l4_every_inner_length_has_an_exactly_encodable_padding_target() {
 /// message of the same sender, whatever the size of the sender's certificate.
 #[test]
 fn m3_an_ack_has_the_size_of_the_smallest_ordinary_message() {
-    use agentnet_core::envelope::MESSAGE_TYPE_ACK_RECEIVED;
+    use elipsis_core::envelope::MESSAGE_TYPE_ACK_RECEIVED;
     let a = ident();
     let mut b = ident();
     let mut t = NOW;
@@ -572,7 +572,7 @@ fn l1_a_signature_time_ahead_of_the_clock_is_from_future_not_bad_signature() {
 /// cannot use up the size cap.
 #[test]
 fn l3_unhashed_junk_and_invalid_signatures_do_not_survive_sanitising() {
-    use agentnet_core::crypto::testing as t;
+    use elipsis_core::crypto::testing as t;
     let mut b = ident();
     b.rotate_kem_with(NOW + 10_000, NOW + 10_000, None, true)
         .unwrap();
@@ -604,7 +604,7 @@ fn l3_unhashed_junk_and_invalid_signatures_do_not_survive_sanitising() {
 /// worst JSON expansion (64 KiB of quotes).
 #[test]
 fn frame_sizes_with_a_fresh_and_a_maximal_sender_certificate_fit_the_transport_limit() {
-    use agentnet_core::envelope::MESSAGE_TYPE_ACK_RECEIVED;
+    use elipsis_core::envelope::MESSAGE_TYPE_ACK_RECEIVED;
     let a = ident();
     let fresh = ident();
     let mut maximal = ident();
@@ -680,7 +680,7 @@ fn review_negative_created_at_cannot_overflow_or_bypass_max_ttl() {
 
 #[test]
 fn review_primary_revocation_succeeds_and_merges_at_rotation_cap() {
-    use agentnet_core::crypto::VerifiedRevocation;
+    use elipsis_core::crypto::VerifiedRevocation;
     let mut id = ident();
     let mut t = NOW;
     loop {
@@ -704,28 +704,28 @@ fn review_primary_revocation_succeeds_and_merges_at_rotation_cap() {
 #[test]
 fn review_accept_rollback_on_healthy_store_does_not_disarm_future_guard() {
     let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("agentnet.db");
-    let sp = agentnet_core::guard::sidecar_path(&db);
-    let store = agentnet_core::store::Store::open(&db).unwrap();
+    let db = dir.path().join("elipsis.db");
+    let sp = elipsis_core::guard::sidecar_path(&db);
+    let store = elipsis_core::store::Store::open(&db).unwrap();
     store
         .tx(|tx| {
-            agentnet_core::store::kv_set(tx, "own_address", "an2test")?;
-            agentnet_core::store::kv_set(tx, "store_generation", "5")
+            elipsis_core::store::kv_set(tx, "own_address", "an2test")?;
+            elipsis_core::store::kv_set(tx, "store_generation", "5")
         })
         .unwrap();
     store.close();
-    agentnet_core::guard::write_sidecar(
+    elipsis_core::guard::write_sidecar(
         &sp,
-        &agentnet_core::guard::Sidecar {
+        &elipsis_core::guard::Sidecar {
             generation: 5,
             guard: None,
         },
     )
     .unwrap();
-    assert!(!agentnet_core::guard::accept_rollback(&db).unwrap());
-    let store = agentnet_core::store::Store::open(&db).unwrap();
+    assert!(!elipsis_core::guard::accept_rollback(&db).unwrap());
+    let store = elipsis_core::store::Store::open(&db).unwrap();
     let clear = store
-        .read(|c| agentnet_core::store::kv_get(c, "replay_guard_clear_request"))
+        .read(|c| elipsis_core::store::kv_get(c, "replay_guard_clear_request"))
         .unwrap();
     store.close();
     assert!(

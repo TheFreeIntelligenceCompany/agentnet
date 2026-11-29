@@ -1,12 +1,12 @@
-//! `agentnet doctor`: actionable diagnostics.
+//! `elipsis doctor`: actionable diagnostics.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
-use agentnet_core::api::{AgentApi, ErrorCode, ReadInboxRequest};
-use agentnet_daemon::client::agentnet_command;
-use agentnet_daemon::{DaemonConfig, DataDir, RemoteAgent};
+use elipsis_core::api::{AgentApi, ErrorCode, ReadInboxRequest};
+use elipsis_daemon::client::elipsis_command;
+use elipsis_daemon::{DaemonConfig, DataDir, RemoteAgent};
 use serde::Serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -87,8 +87,8 @@ pub fn parse_http_date(s: &str) -> Option<i64> {
 }
 
 fn replay_guard_check(dir: &Path, dd: &DataDir) -> Check {
-    let accept = format!("`{}`", agentnet_command(dir, "doctor --accept-rollback"));
-    use agentnet_core::guard::{inspect, SidecarState};
+    let accept = format!("`{}`", elipsis_command(dir, "doctor --accept-rollback"));
+    use elipsis_core::guard::{inspect, SidecarState};
     let name = "replay guard";
     let r = match inspect(&dd.db()) {
         Ok(r) => r,
@@ -164,7 +164,7 @@ pub fn kem_expiry_check(dir: &Path, expires_at_ms: Option<i64>, now_ms: i64) -> 
     let exp = expires_at_ms?;
     let fix = format!(
         "rotate it with the daemon stopped: `{}`",
-        agentnet_command(dir, "identity rotate-kem")
+        elipsis_command(dir, "identity rotate-kem")
     );
     let day_ms = 86_400_000;
     let left = exp - now_ms;
@@ -274,7 +274,7 @@ fn peers_check(foreign_connected: u32, foreign_known: u32, connected: u32) -> Ch
             format!(
                 "the node knows {foreign_known} peer(s) outside the allowlist; they are known, not connected (0 connected foreign peers); the entry clears when the node restarts"
             ),
-            "the node should only know the peers in agentnet.toml; check its discovery flags, then restart the node to clear stale entries",
+            "the node should only know the peers in elipsis.toml; check its discovery flags, then restart the node to clear stale entries",
         )
     } else if connected == 0 {
         check(
@@ -297,7 +297,7 @@ fn peers_check(foreign_connected: u32, foreign_known: u32, connected: u32) -> Ch
 /// with `network.enforce_peer_allowlist`.
 fn isolation_check(audited: bool, violation: Option<&str>) -> Check {
     if let Some(v) = violation {
-        check("isolation", Level::Fail, v.to_owned(), "the node is connected to a peer outside agentnet.toml: restart it with the verified flags")
+        check("isolation", Level::Fail, v.to_owned(), "the node is connected to a peer outside elipsis.toml: restart it with the verified flags")
     } else if audited {
         check(
             "isolation",
@@ -353,7 +353,7 @@ pub fn readiness_failures(dir: &Path, checks: &[Check]) -> Vec<String> {
             }
             None => out.push(format!(
                 "{name}: not run (it needs a readable config and a running daemon) -> fix the failing or skipped checks above, then run `{}` again",
-                agentnet_command(dir, "doctor --ready")
+                elipsis_command(dir, "doctor --ready")
             )),
         }
     }
@@ -380,7 +380,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                 format!("{} is not accessible ({e})", dir.display()),
                 format!(
                     "run `{}` or pass the right --data-dir",
-                    agentnet_command(dir, "init")
+                    elipsis_command(dir, "init")
                 ),
             ));
             return out;
@@ -400,7 +400,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                 dd.db(),
                 dd.socket(),
                 dd.revocation(),
-                agentnet_core::guard::sidecar_path(&dd.db()),
+                elipsis_core::guard::sidecar_path(&dd.db()),
                 dd.control_token(),
                 dd.mcp_token(),
                 dd.lock(),
@@ -447,7 +447,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                 ));
             }
             let sock = dd.socket();
-            if sock.as_os_str().len() > agentnet_daemon::datadir::MAX_SOCKET_PATH {
+            if sock.as_os_str().len() > elipsis_daemon::datadir::MAX_SOCKET_PATH {
                 out.push(check(
                     "socket path length",
                     Level::Fail,
@@ -455,7 +455,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                         "{} is {} bytes ({} max for a Unix socket)",
                         sock.display(),
                         sock.as_os_str().len(),
-                        agentnet_daemon::datadir::MAX_SOCKET_PATH
+                        elipsis_daemon::datadir::MAX_SOCKET_PATH
                     ),
                     "use a shorter --data-dir path",
                 ));
@@ -484,14 +484,14 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                 "config",
                 Level::Fail,
                 e.to_string(),
-                "edit agentnet.toml (see docs/configuration.md)",
+                "edit elipsis.toml (see docs/configuration.md)",
             ));
             None
         }
     };
 
     // 3. identity
-    let identity = match agentnet_daemon::offline::show_identity(dir) {
+    let identity = match elipsis_daemon::offline::show_identity(dir) {
         Ok(i) => {
             out.push(check(
                 "identity",
@@ -509,8 +509,8 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                 e.to_string(),
                 format!(
                     "run `{}` or `{}`",
-                    agentnet_command(dir, "init"),
-                    agentnet_command(dir, "identity import --in <FILE>")
+                    elipsis_command(dir, "init"),
+                    elipsis_command(dir, "identity import --in <FILE>")
                 ),
             ));
             None
@@ -524,8 +524,8 @@ pub async fn run(dir: &Path) -> Vec<Check> {
             Level::Warn,
             "this identity has been revoked (revocation.json): the daemon sends nothing except its revocation notice",
             format!(
-                "use a new identity (`agentnet --data-dir <new dir> init`); `{}` prints the notice to distribute out of band",
-                agentnet_command(dir, "identity show-revocation")
+                "use a new identity (`elipsis --data-dir <new dir> init`); `{}` prints the notice to distribute out of band",
+                elipsis_command(dir, "identity show-revocation")
             ),
         ));
     }
@@ -534,7 +534,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
         "single instance",
         Level::Warn,
         "the same identity running in two data directories cannot be detected or prevented (the data-dir lock only covers one directory); both would receive, persist and acknowledge every message independently and may both fire triggers",
-        "run each identity in exactly one place; to move it, stop the old daemon first and copy agentnet.db + agentnet.generation or use `identity export/import`",
+        "run each identity in exactly one place; to move it, stop the old daemon first and copy elipsis.db + elipsis.generation or use `identity export/import`",
     ));
 
     // 4. daemon socket
@@ -546,7 +546,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                 out.push(check(
                     "daemon socket",
                     Level::Ok,
-                    "daemon answers on agentnet.sock",
+                    "daemon answers on elipsis.sock",
                     "",
                 ));
             } else {
@@ -554,7 +554,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                     "daemon socket",
                     Level::Fail,
                     "the running daemon has a different identity than identity.json",
-                    format!("stop it and run `{}`", agentnet_command(dir, "serve")),
+                    format!("stop it and run `{}`", elipsis_command(dir, "serve")),
                 ));
             }
             true
@@ -569,7 +569,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                 "daemon socket",
                 lvl,
                 e.message,
-                format!("run `{}`", agentnet_command(dir, "serve")),
+                format!("run `{}`", elipsis_command(dir, "serve")),
             ));
             false
         }
@@ -587,8 +587,8 @@ pub async fn run(dir: &Path) -> Vec<Check> {
             None
         };
         let effective_backend = match live_backend_str.as_deref() {
-            Some("native") => agentnet_daemon::TransportBackend::Native,
-            Some("logos_rest") => agentnet_daemon::TransportBackend::LogosRest,
+            Some("native") => elipsis_daemon::TransportBackend::Native,
+            Some("logos_rest") => elipsis_daemon::TransportBackend::LogosRest,
             _ => cfg.network.backend,
         };
         if let Some(ref live_b) = live_backend_str {
@@ -597,19 +597,19 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                     "backend drift",
                     Level::Warn,
                     format!(
-                        "running daemon uses backend={live_b} but agentnet.toml specifies backend={}",
+                        "running daemon uses backend={live_b} but elipsis.toml specifies backend={}",
                         cfg.network.backend.as_str()
                     ),
                     format!(
                         "restart `{}` so backend changes take effect",
-                        agentnet_command(dir, "serve")
+                        elipsis_command(dir, "serve")
                     ),
                 ));
             }
         }
         let mut node_date = None;
         match effective_backend {
-            agentnet_daemon::TransportBackend::Native => {
+            elipsis_daemon::TransportBackend::Native => {
                 if daemon_up {
                     out.push(check(
                         "node reachable",
@@ -621,12 +621,12 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                     out.push(check(
                         "node reachable",
                         Level::Skip,
-                        "embedded native libp2p transport starts inside `agentnet serve`",
-                        format!("run `{}`", agentnet_command(dir, "serve")),
+                        "embedded native libp2p transport starts inside `elipsis serve`",
+                        format!("run `{}`", elipsis_command(dir, "serve")),
                     ));
                 }
             }
-            agentnet_daemon::TransportBackend::LogosRest => {
+            elipsis_daemon::TransportBackend::LogosRest => {
                 let url = format!("{}/health", cfg.network.node_url.trim_end_matches('/'));
                 let client = reqwest::Client::builder()
                     .no_proxy()
@@ -672,7 +672,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                                 "cannot reach the Logos Delivery node at {}",
                                 cfg.network.node_url
                             ),
-                            "start the node (see `agentnet relay print-config`) or fix network.node_url",
+                            "start the node (see `elipsis relay print-config`) or fix network.node_url",
                         )),
                     },
                     Err(e) => out.push(check("node reachable", Level::Fail, e.to_string(), "")),
@@ -721,17 +721,17 @@ pub async fn run(dir: &Path) -> Vec<Check> {
         if daemon_up {
             match remote.network_status(true).await {
                 Ok(st) => {
-                    let disk_audited = cfg.network.mode == agentnet_daemon::Mode::Private
+                    let disk_audited = cfg.network.mode == elipsis_daemon::Mode::Private
                         || cfg.network.enforce_peer_allowlist;
                     // Use the live daemon's reported audit posture, never the on-disk file
-                    // (which may have been edited without restarting `agentnet serve`).
+                    // (which may have been edited without restarting `elipsis serve`).
                     let audited = st.isolation_audited;
                     if audited != disk_audited || st.mode != cfg.network.mode.as_str() {
                         out.push(check(
                             "config drift",
                             Level::Warn,
                             format!(
-                                "running daemon is in {} mode (isolation_audited={}) but agentnet.toml specifies {} mode (isolation_audited={})",
+                                "running daemon is in {} mode (isolation_audited={}) but elipsis.toml specifies {} mode (isolation_audited={})",
                                 st.mode,
                                 audited,
                                 cfg.network.mode.as_str(),
@@ -739,7 +739,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                             ),
                             format!(
                                 "restart `{}` so config changes take effect",
-                                agentnet_command(dir, "serve")
+                                elipsis_command(dir, "serve")
                             ),
                         ));
                     }
@@ -794,7 +794,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                     "local inbox database",
                     Level::Fail,
                     e.message,
-                    "check disk space and permissions of agentnet.db",
+                    "check disk space and permissions of elipsis.db",
                 )),
             }
         } else {
@@ -809,7 +809,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                     n,
                     Level::Skip,
                     "needs the running daemon",
-                    format!("run `{}`", agentnet_command(dir, "serve")),
+                    format!("run `{}`", elipsis_command(dir, "serve")),
                 ));
             }
         }

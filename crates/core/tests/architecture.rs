@@ -1,5 +1,5 @@
 //! Architectural rules of owner condition 12: all cryptography sits behind
-//! `agentnet_core::crypto`. The engine, the transport, the MCP server and the
+//! `elipsis_core::crypto`. The engine, the transport, the MCP server and the
 //! daemon must not reference the cryptographic crates, so that replacing or
 //! extending the scheme touches `crates/core/src/crypto/` only.
 
@@ -155,9 +155,9 @@ fn transport_mcp_daemon_and_cli_do_not_depend_on_the_cryptographic_crates() {
             assert!(!used, "crates/{krate}/Cargo.toml depends on {p}");
         }
     }
-    // the transport crate does not even depend on agentnet-core
+    // the transport crate does not even depend on elipsis-core
     let t = std::fs::read_to_string(root.join("crates/transport/Cargo.toml")).unwrap();
-    assert!(!dependencies_section(&t).contains("agentnet-core"));
+    assert!(!dependencies_section(&t).contains("elipsis-core"));
 }
 
 #[test]

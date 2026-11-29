@@ -9,11 +9,11 @@ docker rm -f an-dns >/dev/null 2>&1
 docker-compose down >/dev/null 2>&1
 if [ "$DNS_NS" = 172.28.66.53 ]; then  # start the stub resolver on the internal net first
   docker-compose up --no-start r1 >/dev/null 2>&1   # creates the network
-  docker run -d --name an-dns --network agentnet-relay_relaynet --ip 172.28.66.53 -v "$PWD/scripts/dns-stub.py":/dns.py:ro nicolaka/netshoot python3 /dns.py >/dev/null
+  docker run -d --name an-dns --network elipsis-relay_relaynet --ip 172.28.66.53 -v "$PWD/scripts/dns-stub.py":/dns.py:ro nicolaka/netshoot python3 /dns.py >/dev/null
 fi
 docker-compose up -d >/dev/null 2>&1
-echo "network internal flag: $(docker network inspect agentnet-relay_relaynet --format '{{.Internal}}'), DNS_NS=$DNS_NS; host-published port reachable? $(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18641/health)"
-inet() { docker run --rm --network agentnet-relay_relaynet -v "$PWD/scripts":/w:ro -e R1_PEER_ID=$R1_PEER_ID -e R1=http://172.28.66.10:8645 -e NA=http://172.28.66.21:8645 -e NB=http://172.28.66.22:8645 nicolaka/netshoot "$@"; }
+echo "network internal flag: $(docker network inspect elipsis-relay_relaynet --format '{{.Internal}}'), DNS_NS=$DNS_NS; host-published port reachable? $(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:18641/health)"
+inet() { docker run --rm --network elipsis-relay_relaynet -v "$PWD/scripts":/w:ro -e R1_PEER_ID=$R1_PEER_ID -e R1=http://172.28.66.10:8645 -e NA=http://172.28.66.21:8645 -e NB=http://172.28.66.22:8645 nicolaka/netshoot "$@"; }
 echo "### egress sanity from inside the network (expect failure):"
 inet sh -c 'nc -zv -w 3 1.1.1.1 53; echo rc=$?; nc -zv -w 3 1.1.1.1 443; echo rc=$?'
 echo "### wait for NA/NB to connect to R1"

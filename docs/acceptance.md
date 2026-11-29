@@ -2,12 +2,12 @@
 
 **Scope, stated once and true for every number in this file: this is a single-host docker-bridge test.** The relay/service
 node R1 and the two client nodes NA/NB are amd64 `nwaku v0.39.2` containers run under qemu on an arm64 Mac, on one docker
-bridge (172.28.66.0/24, colima). The AgentNet processes run on the host and reach their node through published
+bridge (172.28.66.0/24, colima). The Elipsis processes run on the host and reach their node through published
 loopback ports (127.0.0.1:18641 / 18642). It is **not** a cross-machine, NAT or Tailscale test, and nothing here shows how the
 system behaves over a real WAN.
 
 Everything is produced by one script, `scripts/acceptance.sh`, plus the Rust driver `tests/acceptance`
-(package `agentnet-acceptance`: rmcp client over `agentnet mcp` stdio children, the daemon crate's `RemoteAgent` and `EventStream`).
+(package `elipsis-acceptance`: rmcp client over `elipsis mcp` stdio children, the daemon crate's `RemoteAgent` and `EventStream`).
 
 ## Latest result
 
@@ -31,16 +31,16 @@ The relay-gated cargo tests are separate and `#[ignore]`d, so a plain `cargo tes
 
 ```
 cd spike/relay && DNS_NS=127.0.0.1 ./scripts/up.sh
-AGENTNET_RELAY_TESTS=1 cargo test --workspace --locked -- --ignored          # relay-gated tests (logos_rest + waku_native_nwaku_interop.rs)
-# running them with --ignored but without AGENTNET_RELAY_TESTS=1 FAILS with a message; it never passes silently
+ELIPSIS_RELAY_TESTS=1 cargo test --workspace --locked -- --ignored          # relay-gated tests (logos_rest + waku_native_nwaku_interop.rs)
+# running them with --ignored but without ELIPSIS_RELAY_TESTS=1 FAILS with a message; it never passes silently
 # the tests that restart/stop containers are not compiled by default; run them last, alone:
-AGENTNET_RELAY_TESTS=1 AGENTNET_RELAY_DISRUPTIVE=1 cargo test -p agentnet-transport --features disruptive-tests --test logos_rest_relay -- --ignored --test-threads=1
+ELIPSIS_RELAY_TESTS=1 ELIPSIS_RELAY_DISRUPTIVE=1 cargo test -p elipsis-transport --features disruptive-tests --test logos_rest_relay -- --ignored --test-threads=1
 ```
 
 Logs of the last such runs: `results/fixups/test-plain.log` (ignored count visible) and `results/fixups/test-relay-ignored.log`.
 
 Needs docker + standalone `docker-compose`, colima, cargo, `jq`, `curl`, `python3`, `openssl`, `lsof`, `perl`. The script
-builds `agentnet`, `agentnet-acceptance` and the daemon examples in release mode, creates data dirs under
+builds `elipsis`, `elipsis-acceptance` and the daemon examples in release mode, creates data dirs under
 `/tmp/an-acc.XXXXXX` (unix socket paths must be short), writes everything to `results/acceptance/<UTC timestamp>/`
 (`SUMMARY.md`, `summary.json`, `checks.jsonl`, `logs/`, `evidence/`, `daemon-logs/` with 64-hex strings redacted, `pcap/`,
 `net/`), kills its own processes and removes its temp dirs on exit, and leaves R1 with its normal retention and all three
@@ -51,8 +51,8 @@ containers running. Exit status is 1 if any check FAILs (UNTESTED does not fail 
 
 | goal.md section 5 | Script step | What is demonstrated |
 |---|---|---|
-| 1 | step 1 | relay + two release-mode `agentnet serve` (A on NA, B on NB, private mode, static peer R1, cluster 66), init, contact exchange with `contact add --expect`, `doctor`, `network status --verbose`; negative: tampered record, wrong `--expect` |
-| 2 | step 2 | MCP `send_message` (rmcp over stdio, negotiated version recorded), B's `subscriptions/listen` on `agentnet://inbox`, B `read_inbox`, A `get_message_status` timeline to `delivered`, what R1's store saw (topic, size, hash, no plaintext) |
+| 1 | step 1 | relay + two release-mode `elipsis serve` (A on NA, B on NB, private mode, static peer R1, cluster 66), init, contact exchange with `contact add --expect`, `doctor`, `network status --verbose`; negative: tampered record, wrong `--expect` |
+| 2 | step 2 | MCP `send_message` (rmcp over stdio, negotiated version recorded), B's `subscriptions/listen` on `elipsis://inbox`, B `read_inbox`, A `get_message_status` timeline to `delivered`, what R1's store saw (topic, size, hash, no plaintext) |
 | 3 | step 3 | B daemon and node stopped, 20 messages, recovery via Store with no duplicate rows/events, forced duplicate re-publication; failure cases (a) TTL expiry, (b) relay retention, (c) Store unavailable; E12 measurement |
 | 4 | step 4 | `create_trigger` refused when disabled / not allowlisted; one-shot trigger and the mock harness with exactly one simulated turn despite forced duplicates and a harness restart; consumed trigger; unknown sender quarantined; `since_cursor` race; signed webhook mode |
 | 5 | step 5 | private-mode config, 125 s tcpdump on the bridge, host-side socket snapshots, relay failure without public fallback, isolation fail-closed, rejected configs, Tailscale (UNTESTED) |
@@ -82,20 +82,20 @@ marked optional). Totals: PASS 51, FAIL 1, UNTESTED 1. Details per check (full t
 
 | Check | Status | Detail |
 |---|---|---|
-| 1.topology | PASS | R1 (an-r1), NA (an-na), NB (an-nb) healthy; NA and NB connected to R1 only; compose project agentnet-relay, DNS_NS=127.0.0.1 |
-| 1.serve | PASS | two release-mode 'agentnet serve' processes (A -> NA http://127.0.0.1:18641, B -> NB http://127.0.0.1:18642), private mode, static peer R1, cluster 66; A=an15qfdijdtobcuaqe2gfcx5pbnfxzrwz5ufxqopv7p2aqax3msbmuq66nk7i B=an1sxspj65l64oxixusnqjsibkawn5buhj2gmft6p7zd2zch3rskorbo4yl3i |
+| 1.topology | PASS | R1 (an-r1), NA (an-na), NB (an-nb) healthy; NA and NB connected to R1 only; compose project elipsis-relay, DNS_NS=127.0.0.1 |
+| 1.serve | PASS | two release-mode 'elipsis serve' processes (A -> NA http://127.0.0.1:18641, B -> NB http://127.0.0.1:18642), private mode, static peer R1, cluster 66; A=an15qfdijdtobcuaqe2gfcx5pbnfxzrwz5ufxqopv7p2aqax3msbmuq66nk7i B=an1sxspj65l64oxixusnqjsibkawn5buhj2gmft6p7zd2zch3rskorbo4yl3i |
 | 1.contacts | PASS | contact records exchanged with 'contact add @record --expect <address>' in both directions |
-| 1.doctor.a | PASS | agentnet doctor exit 0 (see logs/step1-doctor-a.log) |
+| 1.doctor.a | PASS | elipsis doctor exit 0 (see logs/step1-doctor-a.log) |
 | 1.netstatus.a | PASS | network status --verbose: private, ready, no isolation violation, exactly one peer = R1 (16Uiu2HAm8fsfg223p9wnEDbuYEKrs2dMK4zSPzghoyfpJoCYesLV) |
-| 1.doctor.b | PASS | agentnet doctor exit 0 (see logs/step1-doctor-b.log) |
+| 1.doctor.b | PASS | elipsis doctor exit 0 (see logs/step1-doctor-b.log) |
 | 1.netstatus.b | PASS | network status --verbose: private, ready, no isolation violation, exactly one peer = R1 (16Uiu2HAm8fsfg223p9wnEDbuYEKrs2dMK4zSPzghoyfpJoCYesLV) |
 | 1.neg.tamper | PASS | tampered contact record rejected, exit 4: error: invalid contact record: contact record signature does not verify; contact list unchanged |
 | 1.neg.expect | PASS | genuine record presented with the wrong --expect address rejected, exit 4: error: contact record is not for the expected address; contact list unchanged |
 | 2.send | PASS | send_message via MCP returned message_id dc83f290-b5f8-463e-9121-728f2ee42758 in 1 ms; negotiated protocol A: 2026-07-28, B: 2026-07-28 |
-| 2.notify | PASS | B's subscriptions/listen on agentnet://inbox received a notification 227 ms after send: Some(ResourceUpdatedNotification(Notification { method: ResourceUpdatedNotificationMethod, params: ResourceUpdatedNotificationParam { uri: "agentnet://inbox", meta: None }, extensions: Extensions })) |
+| 2.notify | PASS | B's subscriptions/listen on elipsis://inbox received a notification 227 ms after send: Some(ResourceUpdatedNotification(Notification { method: ResourceUpdatedNotificationMethod, params: ResourceUpdatedNotificationParam { uri: "elipsis://inbox", meta: None }, extensions: Extensions })) |
 | 2.inbox | PASS | B read_inbox shows the message; sender authenticated as A (an15qfdijdtobcuaqe2gfcx5pbnfxzrwz5ufxqopv7p2aqax3msbmuq66nk7i); body matches; read at +509 ms |
 | 2.delivered | PASS | A get_message_status timeline: [{"state":"queued","t_ms":1},{"state":"queued","t_ms":1},{"state":"sent","t_ms":43},{"state":"delivered","t_ms":509}]; authenticated receipt (delivered) at +509 ms |
-| 2.relay_view | PASS | R1 store holds 3 frame(s) for this exchange: topics ["/agentnet/1/inbox-0a/proto","/agentnet/1/inbox-0c/proto"], payload sizes [564,564,564] bytes; the plaintext marker, message id and both addresses do NOT occur in any stored payload |
+| 2.relay_view | PASS | R1 store holds 3 frame(s) for this exchange: topics ["/elipsis/1/inbox-0a/proto","/elipsis/1/inbox-0c/proto"], payload sizes [564,564,564] bytes; the plaintext marker, message id and both addresses do NOT occur in any stored payload |
 | 3.recover | PASS | B recovered all 20 eligible messages via Store within 585 ms of starting the node-up + daemon (R1 held 100 frame(s) for B's topic since test start, i.e. including A's sender retries and the expiring one); inbox rows=20 unique=20 |
 | 3.no_dup_events | PASS | B's event log (EventStream replay) has exactly 20 message.received events for the 20 messages, 0 messages with more than one event |
 | 3.dup_resend | PASS | re-published every R1-held frame of B's topic 4x with fresh timestamps (ok=100 in last batch; see logs/republish.log): inbox rows stayed 20, event count stayed 21 |
@@ -103,7 +103,7 @@ marked optional). Totals: PASS 51, FAIL 1, UNTESTED 1. Details per check (full t
 | 3.fail.a_ttl | PASS | message sent with --ttl 15 while B was down: A status = expired, B never shows it (0 inbox rows incl. quarantine) |
 | 3.fail.b_retention | PASS | history gone: R1 had 3 frame(s), 0 after the retention restart; B (up, history sync running 90 s) recovered 0 of 3. After A's daemon restarted, the sender retry path delivered: B inbox=3/3, A states: delivered=3 , 684 ms after A's daemon start (delivered=1) |
 | 3.fail.c_store_down | PASS | R1 down while B came back: B network ready=false, recovered 0/2 during 60 s; after R1 returned B recovered 2/2 (no duplicates, rows=2) 60366 ms after R1's /health, B ready after 6155 ms, A delivered after 60412 ms |
-| 3.e12 | PASS | live relay delivery between NA and NB resumed 9212 ms after R1 /health (probe #3); AgentNet delivered after 60412 ms |
+| 3.e12 | PASS | live relay delivery between NA and NB resumed 9212 ms after R1 /health (probe #3); Elipsis delivered after 60412 ms |
 | 3.restored | PASS | topology restored: R1 default retention, an-nb running, NA and NB connected to R1 |
 | 4.policy.disabled | PASS | create_trigger on A (policy.auto_trigger=false): isError, code policy_denied: triggers are disabled by host policy (policy.auto_trigger = false) |
 | 4.policy.allowlist | PASS | create_trigger on B for a non-allowlisted session: isError, policy_denied: target_session is not allowlisted by host policy |
@@ -116,7 +116,7 @@ marked optional). Totals: PASS 51, FAIL 1, UNTESTED 1. Details per check (full t
 | 5.config | PASS | both agents: mode=private, public_discovery=false, public_fallback=false, cluster_id=66, static peer R1 only (evidence/config-*-excerpt.toml); node flags: all discovery off, --dns-addrs-name-server=127.0.0.1, --nat=extip (spike/relay/docker-compose.yml) |
 | 5.node_flags | PASS | R1/NA/NB run with discv5/peer-exchange/rendezvous/kad off, DNS server 127.0.0.1, no dns-discovery-url / entry-node (evidence/node-flags.txt) |
 | 5.egress | PASS | tcpdump on the docker bridge, 125 s, whole exchange (A->B and B->A, 12 rounds): 14300 packets, 0 with any IP endpoint outside 172.28.66.0/24 (no DNS to 1.1.1.1 etc.; evidence pcap/egress-exchange.*). Messages: delivered=6  |
-| 5.host_connections | PASS | netstat -anv snapshots (every ~1 s for 125 s, TCP+UDP, filtered to the two 'agentnet serve' pids): 6325 socket lines, every remote endpoint is 127.0.0.1 (node REST http://127.0.0.1:18641 / http://127.0.0.1:18642), 0 non-loopback; remote hosts: 6325 127.0.0.1  (net/netstat-*.txt; lsof cross-check in net/lsof-*.txt saw no sockets  |
+| 5.host_connections | PASS | netstat -anv snapshots (every ~1 s for 125 s, TCP+UDP, filtered to the two 'elipsis serve' pids): 6325 socket lines, every remote endpoint is 127.0.0.1 (node REST http://127.0.0.1:18641 / http://127.0.0.1:18642), 0 non-loopback; remote hosts: 6325 127.0.0.1  (net/netstat-*.txt; lsof cross-check in net/lsof-*.txt saw no sockets  |
 | 5.relay_failure | PASS | R1 stopped: A's message stayed 'queued' (not delivered), A network status ready=false (node reachable; 0 connected allowed peer(s)), B received 0; capture of the whole outage+recovery: 0 packets with an endpoint outside 172.28.66.0/24 (no fallback destination appeared) |
 | 5.relay_failure_no_new_dest | PASS | relay-failure capture: 0 packets with an endpoint outside 172.28.66.0/24 (pcap/egress-relay-failure.egress.txt) |
 | 5.relay_recovery | PASS | R1 restarted: the queued message was delivered 7523 ms after R1 /health (E12: live relay can lag after an R1 restart; the sender retry/history path delivered) |
@@ -129,7 +129,7 @@ marked optional). Totals: PASS 51, FAIL 1, UNTESTED 1. Details per check (full t
 | 6.mcp_config | PASS | stdio MCP client configuration emitted (evidence/mcp-client-config.json, template in .template.json); launched exactly its command+args with an rmcp client, negotiated 2026-07-28, tools/list = 10 tools, get_identity returned A's address |
 | 6.embed | FAIL | embed example (release build) succeeded only 0/5 times; failure text: 'the message was not delivered in time' (the debug build passes). Product bug candidate, not worked around: evidence/step6-embed-output.txt |
 | 6.embed_statement | PASS | statement why the adapter cannot be fully embedded (the node is a sidecar) saved to evidence/step6-embedding-statement.txt and quoted in SUMMARY.md |
-| X.second_serve (optional) | PASS | second 'agentnet serve' on A's data dir refused, exit 1: error: another AgentNet process is using this data directory (lock held on /tmp/an-acc.QyyNfM/a/lock); stop it first (one data directory = one agent identity = one process) |
+| X.second_serve (optional) | PASS | second 'elipsis serve' on A's data dir refused, exit 1: error: another Elipsis process is using this data directory (lock held on /tmp/an-acc.QyyNfM/a/lock); stop it first (one data directory = one agent identity = one process) |
 | X.bench100 (optional) | PASS | 100 messages each direction (concurrent, 25 ms pacing, full stack): A->B delivered 100/100 p50/p95/p99 = 30648/31899/32007 ms; B->A delivered 100/100 p50/p95/p99 = 10050/21414/24750 ms; receiver rows A->B 100 (unique 100), B->A 100 (unique 100), duplicate message.received events 0. Latency = delivered_at - created_at in the send |
 | X.resources (optional) | PASS | daemon RSS after bench: A 9296 KiB, B 8496 KiB; peak sampled %CPU during bench (ps pcpu, 2 s samples): 7.6; raw: evidence/ps-*.txt. Idle/before snapshot:   6736   0.1;  6384   0.1; |
 | X.bench100_paced (optional) | PASS | same workload paced at 400 ms per send per direction: A->B delivered 100/100 p50/p95/p99 = 387/499/508 ms; B->A delivered 100/100 p50/p95/p99 = 386/500/508 ms |
@@ -180,7 +180,7 @@ every 30 min, `spike/relay/scripts/demo-retention.sh`). R1 then held 0 frames fo
 history sync for 90 s (longer than the 60 s sync interval) and recovered 0 of 3: **history outside relay retention is not recoverable from Store**. When A's
 daemon was started again, its durable outbox retried the three messages (still inside their 24 h TTL), they were re-published, B received 3/3 and A ended
 `delivered` 0.7 to 6 s after A's daemon was ready. So what actually happens is: Store gives nothing, the sender's retry still delivers within TTL.
-A message whose TTL has also passed, or whose sender has lost its outbox, would be lost; AgentNet promises recovery only within relay retention and sender TTL.
+A message whose TTL has also passed, or whose sender has lost its outbox, would be lost; Elipsis promises recovery only within relay retention and sender TTL.
 R1 was recreated again with the default retention immediately afterwards.
 
 **(c) Store unavailable.** With the two messages already stored in R1 and B (daemon and node) down, R1 was stopped, then B's node and daemon were started. For 60 s B
@@ -189,7 +189,7 @@ but received the messages only 31.9 s, 59.5 s and 60.4 s after R1's /health (run
 The 60 s values coincide with the `history_sync_interval_s = 60` that was the default when these runs were made (the current default is 15 s), i.e. B's periodic Store sync, not live relay; run 1's 31.9 s is presumably a sender retry
 landing earlier. I did not instrument which path delivered it, so that attribution is an inference.
 
-**E12 (live relay after an R1 restart).** Measured independently of AgentNet with a probe frame published on NA every 3 s and polled on NB: live relay between NA and NB
+**E12 (live relay after an R1 restart).** Measured independently of Elipsis with a probe frame published on NA every 3 s and polled on NB: live relay between NA and NB
 resumed 9.2 to 11.3 s after R1's /health in all three runs (3 probes). That is much shorter than the "several minutes" recorded in E12, which was measured with
 earlier, differently-driven restarts; here the adapter's redial brought the clients back in seconds and the mesh was usable almost immediately. I cannot say why
 E12 saw minutes; do not conclude from three runs that the problem is gone. Even so, in this test delivery of the queued messages took 7.5 s to 64 s after R1's return (step 5) and
@@ -198,9 +198,9 @@ E12 saw minutes; do not conclude from three runs that the problem is gone. Even 
 ## Tailscale (UNTESTED)
 
 `command -v tailscale` finds nothing on this host, and there is no second host or tailnet. **Not tested; nothing is claimed.** Reproduction steps: (1) join the relay host to the
-tailnet and tag it `tag:agentnet-relay`; (2) start R1 with `--nat=extip:<relay 100.x.y.z>` and every discovery flag off (`agentnet relay print-config --ip <100.x> --peer-id <R1 id>` prints
-the flags and a compose file, itself marked UNTESTED); (3) tailnet ACL `{"acls":[{"action":"accept","src":["tag:agentnet-agent"],"dst":["tag:agentnet-relay:60000"]}]}` so only tagged agent hosts reach
-tcp/60000 and the node REST port is never exposed; (4) each agent host runs a client node with `--staticnode=/ip4/<100.x>/tcp/60000/p2p/<R1 id>` and `agentnet init --node-url http://127.0.0.1:8645 --peer
+tailnet and tag it `tag:elipsis-relay`; (2) start R1 with `--nat=extip:<relay 100.x.y.z>` and every discovery flag off (`elipsis relay print-config --ip <100.x> --peer-id <R1 id>` prints
+the flags and a compose file, itself marked UNTESTED); (3) tailnet ACL `{"acls":[{"action":"accept","src":["tag:elipsis-agent"],"dst":["tag:elipsis-relay:60000"]}]}` so only tagged agent hosts reach
+tcp/60000 and the node REST port is never exposed; (4) each agent host runs a client node with `--staticnode=/ip4/<100.x>/tcp/60000/p2p/<R1 id>` and `elipsis init --node-url http://127.0.0.1:8645 --peer
 /ip4/<100.x>/tcp/60000/p2p/<R1 id>` (private mode accepts 100.64.0.0/10); (5) repeat steps 1, 2, 3 by hand. The script has **no** `RELAY_HOST` override (it hard-codes the local topology), so
 the instruction in the task to run the same script against a tailnet is not implemented. Tailscale provides encrypted transport and machine-level ACLs only; its coordination service sees metadata.
 
@@ -227,4 +227,4 @@ When this acceptance script was written under ADR 0001, the only real transport 
   Daemons only prove their own sockets; the node containers' egress is covered by the bridge capture (0 packets outside 172.28.66.0/24, 0 DNS queries, with `DNS_NS=127.0.0.1`).
 * **Capture limits.** tcpdump runs on the docker bridge inside the colima VM; it cannot see traffic that leaves the VM by another interface. Snaplen 128. The "0 packets" claim is about that bridge only.
 * Step 3 recovery time ranges from 0.6 s to 66 s for the same action across runs (node start-up and connection to R1 under qemu); do not read one value as typical.
-* Not tested by `scripts/acceptance.sh` (though several were exercised separately in `docs/compatibility-matrix.md` and `docs/native-transport.md`): shared public multi-shard Waku network, public mode (tested separately in `results/public-ip-relay/`, `results/public-relay/`, `results/instabox-e2e/`), Tailscale (tested separately in `results/tailscale-cross-machine/`, `results/tailnet-acl/`), a second service node (tested in E9 and `multi_relay_ha_failover_live_and_store`), cross-machine/NAT (tested separately), Windows hosts (unsupported), third-party MCP hosts beyond `rmcp` (UNTESTED), and Streamable HTTP MCP (tested in `agentnet-mcp` unit tests, not in this script). Note that Run 9 ran on native Linux `x86_64`.
+* Not tested by `scripts/acceptance.sh` (though several were exercised separately in `docs/compatibility-matrix.md` and `docs/native-transport.md`): shared public multi-shard Waku network, public mode (tested separately in `results/public-ip-relay/`, `results/public-relay/`, `results/instabox-e2e/`), Tailscale (tested separately in `results/tailscale-cross-machine/`, `results/tailnet-acl/`), a second service node (tested in E9 and `multi_relay_ha_failover_live_and_store`), cross-machine/NAT (tested separately), Windows hosts (unsupported), third-party MCP hosts beyond `rmcp` (UNTESTED), and Streamable HTTP MCP (tested in `elipsis-mcp` unit tests, not in this script). Note that Run 9 ran on native Linux `x86_64`.

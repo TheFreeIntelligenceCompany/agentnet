@@ -1,4 +1,4 @@
-//! Store side of `agentnet identity migrate` (ADR 0004, lead decision 2).
+//! Store side of `elipsis identity migrate` (ADR 0004, lead decision 2).
 //!
 //! The retired HPKE + Ed25519 format (`an1` addresses, ADR 0002) is not converted
 //! silently. Migration is explicit and changes the database in one transaction:
@@ -28,7 +28,7 @@ use crate::store::{kv_get, kv_set, Store, StoreError};
 
 /// The reason stored in `outbox.last_error` of a pending message that was not converted.
 pub const MIGRATION_FAILED_REASON: &str =
-    "legacy HPKE format: not converted by `agentnet identity migrate`; re-send after adding the recipient's new certificate";
+    "legacy HPKE format: not converted by `elipsis identity migrate`; re-send after adding the recipient's new certificate";
 
 /// A pending outbound message that was failed by the migration (re-send it).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

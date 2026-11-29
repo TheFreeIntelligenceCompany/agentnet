@@ -1,4 +1,4 @@
-//! AgentNet transport seam.
+//! Elipsis transport seam.
 //!
 //! A [`Transport`] moves opaque, already-encrypted frames between agents by
 //! content topic. It knows nothing about identities, envelopes or policy.
@@ -279,10 +279,10 @@ mod tests {
 
     #[test]
     fn content_topic_validation() {
-        assert!(ContentTopic::new("/agentnet/1/inbox-0a/proto").is_ok());
+        assert!(ContentTopic::new("/elipsis/1/inbox-0a/proto").is_ok());
         for bad in [
             "",
-            "agentnet/1/x/proto",
+            "elipsis/1/x/proto",
             "/a/1/b",
             "/a/1/b/c/d",
             "/a//b/c",

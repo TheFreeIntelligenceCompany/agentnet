@@ -264,13 +264,13 @@ struct Bundle {
 }
 
 fn id_msg(ed: &Ed25519PublicKey, cv: &Curve25519PublicKey) -> Vec<u8> {
-    let mut m = b"agentnet-olm-eval/v1/identity\0".to_vec();
+    let mut m = b"elipsis-olm-eval/v1/identity\0".to_vec();
     m.extend_from_slice(ed.as_bytes());
     m.extend_from_slice(cv.as_bytes());
     m
 }
 fn key_msg(label: &[u8], ident: &Curve25519PublicKey, key: &Curve25519PublicKey) -> Vec<u8> {
-    let mut m = b"agentnet-olm-eval/v1/".to_vec();
+    let mut m = b"elipsis-olm-eval/v1/".to_vec();
     m.extend_from_slice(label);
     m.push(0);
     m.extend_from_slice(ident.as_bytes());
@@ -435,7 +435,7 @@ fn t1() -> Test {
             with_pin.err()
         ),
     );
-    t.note("What vodozemac provides: Account::sign / Ed25519PublicKey::verify and key generation. What it does NOT provide: a bundle format, binding of the Ed25519 key to an AgentNet address, contact verification, key expiry/revocation, one-time-key directory. In AgentNet the address is the signing key, so the pin check is 'bundle.ed25519 == address key'; the identity self-signature (domain-separated, ours) is what ties the Curve25519 identity key to that address.");
+    t.note("What vodozemac provides: Account::sign / Ed25519PublicKey::verify and key generation. What it does NOT provide: a bundle format, binding of the Ed25519 key to an Elipsis address, contact verification, key expiry/revocation, one-time-key directory. In Elipsis the address is the signing key, so the pin check is 'bundle.ed25519 == address key'; the identity self-signature (domain-separated, ours) is what ties the Curve25519 identity key to that address.");
     t
 }
 

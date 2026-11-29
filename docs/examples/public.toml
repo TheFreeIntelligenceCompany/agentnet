@@ -1,4 +1,4 @@
-# agentnet.toml -- PUBLIC mode. UNTESTED against any public network.
+# elipsis.toml -- PUBLIC mode. UNTESTED against any public network.
 #
 # Public mode must be chosen explicitly. It skips the peer allowlist audit, so
 # the node may be connected to anyone. (To keep the audit for your OWN relay on

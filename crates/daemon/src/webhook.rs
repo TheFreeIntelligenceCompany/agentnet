@@ -4,8 +4,8 @@
 //! plaintext) to the ONE configured URL. A remote sender can never influence
 //! the URL: it is parsed once from the local configuration.
 //!
-//! * Headers: `X-AgentNet-Event-Id`, `X-AgentNet-Timestamp` (unix seconds),
-//!   `X-AgentNet-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + body)>`.
+//! * Headers: `X-Elipsis-Event-Id`, `X-Elipsis-Timestamp` (unix seconds),
+//!   `X-Elipsis-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + body)>`.
 //! * At-least-once, `event_id` is the idempotency key. The dispatcher keeps its
 //!   own cursor in `webhook.db` (never in the engine's schema), so a restart
 //!   resumes where it stopped.
@@ -21,9 +21,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agentnet_core::api::{AgentApi, EventRecord, EventType, PageRequest};
-use agentnet_core::{Clock, Node};
-use agentnet_transport::logos_rest::{is_private_ipv4, is_private_ipv6};
+use elipsis_core::api::{AgentApi, EventRecord, EventType, PageRequest};
+use elipsis_core::{Clock, Node};
+use elipsis_transport::logos_rest::{is_private_ipv4, is_private_ipv6};
 use hmac::{Hmac, Mac};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -39,11 +39,11 @@ use crate::error::DaemonError;
 type HmacSha256 = Hmac<Sha256>;
 
 /// Header carrying the event id (the idempotency key).
-pub const HEADER_EVENT_ID: &str = "X-AgentNet-Event-Id";
+pub const HEADER_EVENT_ID: &str = "X-Elipsis-Event-Id";
 /// Header carrying the unix-seconds timestamp that is part of the signature.
-pub const HEADER_TIMESTAMP: &str = "X-AgentNet-Timestamp";
+pub const HEADER_TIMESTAMP: &str = "X-Elipsis-Timestamp";
 /// Header carrying `v1=<hex hmac>`.
-pub const HEADER_SIGNATURE: &str = "X-AgentNet-Signature";
+pub const HEADER_SIGNATURE: &str = "X-Elipsis-Signature";
 /// Accepted clock difference between sender and receiver.
 pub const SIGNATURE_TOLERANCE_S: i64 = 300;
 /// Minimum secret length.
@@ -533,7 +533,7 @@ impl Webhook {
             .no_proxy()
             .timeout(timeout)
             .connect_timeout(timeout)
-            .user_agent("agentnet-webhook/1");
+            .user_agent("elipsis-webhook/1");
         if !pinned.is_empty() {
             if let Some(host) = self.target.url.host_str() {
                 b = b.resolve_to_addrs(host, &pinned);
@@ -706,7 +706,7 @@ impl Webhook {
                     _ = stop.cancelled() => return,
                     _ = tokio::time::sleep(EVENT_POLL) => break,
                     h = hints.recv() => match h {
-                        Ok(agentnet_core::api::ChangeHint::Events) => break,
+                        Ok(elipsis_core::api::ChangeHint::Events) => break,
                         Ok(_) => continue,
                         Err(RecvError::Lagged(_)) => break,
                         Err(RecvError::Closed) => return,

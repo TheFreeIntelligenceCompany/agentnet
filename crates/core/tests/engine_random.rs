@@ -5,8 +5,8 @@ mod common;
 
 use std::collections::HashSet;
 
-use agentnet_core::api::*;
 use common::*;
+use elipsis_core::api::*;
 
 fn splitmix(s: &mut u64) -> u64 {
     *s = s.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -16,7 +16,7 @@ fn splitmix(s: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-fn rcfg(seed: u64) -> agentnet_core::NodeConfig {
+fn rcfg(seed: u64) -> elipsis_core::NodeConfig {
     cfg_with(|c| {
         c.delivery.jitter_seed = Some(seed);
         c.delivery.max_attempts = 10_000; // see docs: acks are only re-sent in answer to retries

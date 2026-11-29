@@ -89,8 +89,8 @@ pub async fn ensure_mesh(ctx: &Ctx) -> f64 {
     // whatever stale messages the shared 50-slot caches hold before each test.
     let mut drained = 0;
     for n in [NA, NB] {
-        let mut topics = vec!["/agentnet/1/keeper/proto".to_string()];
-        topics.extend((0..16).map(|b| format!("/agentnet/1/inbox-{b:02x}/proto")));
+        let mut topics = vec!["/elipsis/1/keeper/proto".to_string()];
+        topics.extend((0..16).map(|b| format!("/elipsis/1/inbox-{b:02x}/proto")));
         for tp in topics {
             if let Err(e) = ctx.api.subscribe(n, &tp).await {
                 log!("  subscribe {n} {tp}: {e}");
@@ -111,13 +111,13 @@ pub async fn ensure_mesh(ctx: &Ctx) -> f64 {
             let payload = rand_bytes::<16>().to_vec();
             let sent_ok = ctx
                 .api
-                .publish(from, "/agentnet/1/keeper/proto", &payload)
+                .publish(from, "/elipsis/1/keeper/proto", &payload)
                 .await
                 .is_ok();
             let mut got = false;
             let t2 = Instant::now();
             while sent_ok && !got && t2.elapsed() < Duration::from_millis(1500) {
-                if let Ok(v) = ctx.api.poll(to, "/agentnet/1/keeper/proto").await {
+                if let Ok(v) = ctx.api.poll(to, "/elipsis/1/keeper/proto").await {
                     got = v.iter().any(|m| {
                         B64.decode(&m.payload)
                             .map(|p| p == payload)
@@ -128,7 +128,7 @@ pub async fn ensure_mesh(ctx: &Ctx) -> f64 {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
-            let _ = ctx.api.poll(from, "/agentnet/1/keeper/proto").await;
+            let _ = ctx.api.poll(from, "/elipsis/1/keeper/proto").await;
             if !got {
                 all_ok = false;
                 canary_fails += 1;
@@ -519,7 +519,7 @@ pub async fn forgery(ctx: &Ctx) -> TestResult {
     let msig = m.id.signing.clone();
     use ed25519_dalek::Signer;
     let s2 = msig
-        .sign(&[b"agentnet/v1/contact-record\0".as_slice(), &rb2].concat())
+        .sign(&[b"elipsis/v1/contact-record\0".as_slice(), &rb2].concat())
         .to_bytes();
     case(
         &mut ck,
@@ -529,7 +529,7 @@ pub async fn forgery(ctx: &Ctx) -> TestResult {
     );
     let s3 =
         a.id.signing
-            .sign(&[b"agentnet/v1/contact-record\0".as_slice(), &rb2].concat())
+            .sign(&[b"elipsis/v1/contact-record\0".as_slice(), &rb2].concat())
             .to_bytes();
     case(
         &mut ck,
@@ -1250,7 +1250,7 @@ pub async fn metadata(ctx: &Ctx) -> TestResult {
         "conv-secret",
         "zzzz",
         "message_id",
-        "agentnet/v1",
+        "elipsis/v1",
     ]
     .into_iter()
     .filter(|needle| {

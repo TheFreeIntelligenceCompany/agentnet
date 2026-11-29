@@ -1,6 +1,6 @@
 //! The only module that talks to `sequoia-openpgp`.
 //!
-//! AgentNet defines **no cryptographic construction** here: certificates,
+//! Elipsis defines **no cryptographic construction** here: certificates,
 //! subkey bindings, expiry, revocation, the anonymous v6 PKESK, SEIPD v2
 //! (AES-256/OCB), the v6 data signature with its Intended Recipient
 //! Fingerprint and the Padding packet are all RFC 9580 constructions
@@ -721,7 +721,7 @@ impl Helper<'_> {
         if s.reject.is_none() {
             s.reject = Some(e);
         }
-        anyhow::anyhow!("rejected by AgentNet policy")
+        anyhow::anyhow!("rejected by Elipsis policy")
     }
 }
 
@@ -781,7 +781,7 @@ impl VerificationHelper for Helper<'_> {
                 if aead_algo.is_none() {
                     return Err(self.reject(OpenError::NotAead));
                 }
-                // exactly what AgentNet sends (ADR 0004; rPGP produces the same set)
+                // exactly what Elipsis sends (ADR 0004; rPGP produces the same set)
                 if sym_algo != SymmetricAlgorithm::AES256 || aead_algo != Some(AEADAlgorithm::OCB) {
                     return Err(self.reject(OpenError::UnsupportedCipher));
                 }
@@ -808,7 +808,7 @@ impl VerificationHelper for Helper<'_> {
                 {
                     return Err(self.reject(OpenError::UnsupportedSignature));
                 }
-                // Only the primary key signs AgentNet messages, and that needs no check
+                // Only the primary key signs Elipsis messages, and that needs no check
                 // here: `get_certs` returns a certificate only when the signature's issuer
                 // fingerprint is the PRIMARY fingerprint of a pinned or embedded
                 // certificate (the lookup is by address), so a signature by a subkey

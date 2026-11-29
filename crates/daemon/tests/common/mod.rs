@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentnet_core::api::{AddContactRequest, AgentApi, ReadInboxRequest, SendMessageRequest};
-use agentnet_daemon::offline::init_data_dir;
-use agentnet_daemon::{Daemon, DaemonConfig, RemoteAgent, RunningDaemon};
-use agentnet_transport::mock::{MockClock, MockNetwork};
+use elipsis_core::api::{AddContactRequest, AgentApi, ReadInboxRequest, SendMessageRequest};
+use elipsis_daemon::offline::init_data_dir;
+use elipsis_daemon::{Daemon, DaemonConfig, RemoteAgent, RunningDaemon};
+use elipsis_transport::mock::{MockClock, MockNetwork};
 
 pub const PEER: &str =
     "/ip4/172.28.66.10/tcp/60000/p2p/16Uiu2HAm8fsfg223p9wnEDbuYEKrs2dMK4zSPzghoyfpJoCYesLV";
@@ -71,7 +71,7 @@ impl World {
         &self,
         path: &Path,
         config: DaemonConfig,
-        transport: agentnet_transport::mock::MockTransport,
+        transport: elipsis_transport::mock::MockTransport,
     ) -> RunningDaemon {
         Daemon::start_with_transport(
             path,

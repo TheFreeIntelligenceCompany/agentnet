@@ -755,7 +755,7 @@ mod tests {
     const START: i64 = DEFAULT_CLOCK_START_NS - 1;
 
     fn topic(n: &str) -> ContentTopic {
-        ContentTopic::new(format!("/agentnet/1/{n}/proto")).unwrap()
+        ContentTopic::new(format!("/elipsis/1/{n}/proto")).unwrap()
     }
 
     fn q(

@@ -2,10 +2,10 @@
 
 mod common;
 
-use agentnet_core::api::*;
-use agentnet_core::config::UnknownSenders;
-use agentnet_core::NodeConfig;
 use common::*;
+use elipsis_core::api::*;
+use elipsis_core::config::UnknownSenders;
+use elipsis_core::NodeConfig;
 
 async fn pair_with(w: &World, bcfg: NodeConfig) -> (Agent, Agent) {
     let a = w.agent("a", cfg());
@@ -673,7 +673,7 @@ async fn events_replay_ack_and_pruning() {
         "ack never goes backwards"
     );
     // acknowledging beyond the last event does not pre-ack future events
-    let far = agentnet_core::cursor::encode_seq(agentnet_core::cursor::CursorKind::Event, 10_000);
+    let far = elipsis_core::cursor::encode_seq(elipsis_core::cursor::CursorKind::Event, 10_000);
     b.node.ack_events(far).await.unwrap();
     assert_eq!(
         b.node

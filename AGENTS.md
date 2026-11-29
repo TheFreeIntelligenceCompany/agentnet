@@ -1,4 +1,4 @@
-# AGENTS.md — AgentNet
+# AGENTS.md — Elipsis
 
 ## Ownership
 
@@ -15,7 +15,7 @@ their explicit approval.
 
 ## What this project is
 
-AgentNet is a standalone, Rust-first communication service giving autonomous
+Elipsis is a standalone, Rust-first communication service giving autonomous
 agents persistent cryptographic addresses and private asynchronous messaging over
 Waku / Logos Delivery, exposed through MCP plus a separate inbound event
 interface. The full brief is `goal.md`; it is the source of truth for scope.
@@ -56,7 +56,7 @@ crates/core        crypto/ (the only place sequoia-openpgp (OpenSSL 3 backend) a
                    SQLite store, delivery engine (Node), triggers, events, AgentApi
 crates/mcp         rmcp server over Arc<dyn AgentApi>
 crates/daemon      config, data-dir lock, control/event socket, webhook, examples/
-crates/cli         the `agentnet` binary
+crates/cli         the `elipsis` binary
 tests/acceptance   driver for scripts/acceptance.sh
 spike/             Phase A spikes (standalone crates, not workspace members) and the local relay topology
 docs/              spike report, ADRs, protocol, threat model, setup and API docs
@@ -66,12 +66,12 @@ results/           raw evidence; every claim in docs points here
 ## Cryptography rules (owner's conditions, ADR 0002 restated by ADR 0004)
 
 - The owner replaced the hand-rolled HPKE + Ed25519 scheme by RFC 9580 OpenPGP
-  (`sequoia-openpgp` 2.5.0, OpenSSL 3 backend, ADR 0004); AgentNet defines no cryptographic
+  (`sequoia-openpgp` 2.5.0, OpenSSL 3 backend, ADR 0004); Elipsis defines no cryptographic
   construction. The 13 conditions are restated in `docs/crypto-requirements.md`. Keep that table true.
 - Never describe the implementation as audited, production-secure or
   forward-secret. It is none of these.
 - All message-protection cryptography (OpenPGP via `sequoia-openpgp`, the OpenSSL
-  backend, `age`) stays behind `agentnet_core::crypto` and the `MessageProtection`
+  backend, `age`) stays behind `elipsis_core::crypto` and the `MessageProtection`
   trait. Transport, MCP, CLI and daemon code must not import those crates (an
   architecture test enforces this). The daemon's webhook request signature is a
   standard HMAC-SHA256 (`hmac`/`sha2`/`subtle` crates, constant-time comparison)
@@ -106,7 +106,7 @@ results/           raw evidence; every claim in docs points here
 - After a silently dropped path a client node notices after about 48 s, but the
   relay can keep a half-open socket for 15+ minutes and refuse the client's
   redials meanwhile. Relays set `net.ipv4.tcp_retries2=6` (compose `sysctls`,
-  `agentnet relay print-config`); this does not help when the stale socket is idle
+  `elipsis relay print-config`); this does not help when the stale socket is idle
   (7 min 25 s outage measured on real hosts; 401 s and 496 s in the simulation): the node sets
   no SO_KEEPALIVE and never pings inbound peers. A relay-side watchdog
   (`spike/relay-wireguard/scripts/stale-watchdog.sh`, `ss -K` on sockets with no data received
@@ -117,8 +117,8 @@ results/           raw evidence; every claim in docs points here
 - The node REST API has no call to disconnect a peer: a node meshed with an
   unwanted peer must be restarted (or the peer must leave). Tests that mesh a
   shared node with a foreign peer must own a throwaway node (see the
-  `disruptive-tests` feature, `AGENTNET_RELAY_DISRUPTIVE=1`).
-- Relay-dependent tests are `#[ignore]`d: `AGENTNET_RELAY_TESTS=1 cargo test
+  `disruptive-tests` feature, `ELIPSIS_RELAY_DISRUPTIVE=1`).
+- Relay-dependent tests are `#[ignore]`d: `ELIPSIS_RELAY_TESTS=1 cargo test
   --workspace --locked -- --ignored` with the topology in `spike/relay` up.
 - The full acceptance run is `scripts/acceptance.sh` (about 50 minutes).
 

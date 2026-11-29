@@ -1,11 +1,11 @@
-# AgentNet MCP API
+# Elipsis MCP API
 
 ## Connecting a client
 
 Two ways to run stdio MCP:
 
-* **Thin client (recommended):** keep `agentnet --data-dir <DIR> serve` running in the background (so messages, receipts, and Store catch-up stay active even when the MCP host is closed), and point your MCP host at `agentnet --data-dir <DIR> mcp`.
-* **Embedded (`--embedded`):** pass `["--data-dir", "<DIR>", "mcp", "--embedded"]` to run the daemon inside the MCP process. Only one process can hold the data-directory lock, so do **not** run `agentnet serve` at the same time; when the MCP host exits, the daemon stops.
+* **Thin client (recommended):** keep `elipsis --data-dir <DIR> serve` running in the background (so messages, receipts, and Store catch-up stay active even when the MCP host is closed), and point your MCP host at `elipsis --data-dir <DIR> mcp`.
+* **Embedded (`--embedded`):** pass `["--data-dir", "<DIR>", "mcp", "--embedded"]` to run the daemon inside the MCP process. Only one process can hold the data-directory lock, so do **not** run `elipsis serve` at the same time; when the MCP host exits, the daemon stops.
 
 Third-party MCP hosts (Claude Desktop, Claude Code, Cursor, MCP Inspector) are **UNTESTED**; only the `rmcp` test client and raw JSON-RPC were used.
 
@@ -14,8 +14,8 @@ Third-party MCP hosts (Claude Desktop, Claude Code, Cursor, MCP Inspector) are *
 ```json
 {
   "mcpServers": {
-    "agentnet": {
-      "command": "/absolute/path/to/agentnet",
+    "elipsis": {
+      "command": "/absolute/path/to/elipsis",
       "args": ["--data-dir", "/path/to/data-dir", "mcp"]
     }
   }
@@ -24,7 +24,7 @@ Third-party MCP hosts (Claude Desktop, Claude Code, Cursor, MCP Inspector) are *
 
 stdout carries protocol frames only; logs go to stderr.
 
-**Loopback HTTP.** Set `[mcp_http] enabled = true` in `agentnet.toml` and restart the daemon. The endpoint is
+**Loopback HTTP.** Set `[mcp_http] enabled = true` in `elipsis.toml` and restart the daemon. The endpoint is
 `POST http://127.0.0.1:8650/mcp` (the `bind` key; loopback only) with `Authorization: Bearer <token>`, where the token is the content of
 `<data-dir>/mcp-http.token`. It is a static bearer token, not the MCP OAuth profile. A 2026-07-28 request also needs the headers
 `MCP-Protocol-Version`, `Mcp-Method` and (for `tools/call`) `Mcp-Name`:
@@ -37,7 +37,7 @@ curl -s -X POST http://127.0.0.1:8650/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_identity","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}'
 ```
 
-**A successful `get_identity` call.** The same request over stdio (`printf '%s\n' '<request>' | agentnet --data-dir <dir> mcp`)
+**A successful `get_identity` call.** The same request over stdio (`printf '%s\n' '<request>' | elipsis --data-dir <dir> mcp`)
 returns a JSON-RPC result whose `contact_record` is the agent's base64url-encoded RFC 9580 OpenPGP public certificate (shortened below; the HTTP reply carries the same JSON-RPC message in an SSE `data:` line):
 
 ```json
@@ -45,7 +45,7 @@ returns a JSON-RPC result whose `contact_record` is the agent's base64url-encode
  "content":[{"type":"text","text":"{\"agent_id\":\"an2swo22...\",...}"}],
  "structuredContent":{"agent_id":"an2swo22teox3i4gcmc4od6xftmnvhzhzcvb4mdqq6bzakfyxzmxurhaxw3ga",
                       "contact_record":"xlgG...",
-                      "created_at":1795706642062,"inbox_topic":"/agentnet/1/inbox-02/proto","kem_expires_at":1827242642062},
+                      "created_at":1795706642062,"inbox_topic":"/elipsis/1/inbox-02/proto","kem_expires_at":1827242642062},
  "isError":false}}
 ```
 
@@ -54,7 +54,7 @@ Sections 1 and 2 (Rust embedding entry points and version negotiation) are for e
 
 ## About this crate
 
-Crate `agentnet-mcp` (`crates/mcp`). rmcp `=3.11.0`, protocol 2026-07-28 with the SDK's legacy
+Crate `elipsis-mcp` (`crates/mcp`). rmcp `=3.11.0`, protocol 2026-07-28 with the SDK's legacy
 negotiation down to 2024-11-05. Evidence: `crates/mcp` unit/integration tests (**69** tests, verified on macOS arm64, Linux arm64, and Linux x86_64 CI; baseline Phase B log in `results/b-mcp/cargo-test.log`), spec text from `upstream/mcp-spec` (`2bbace5`).
 
 The server is a thin facade over `Arc<dyn AgentApi>` (`crates/core/src/api.rs`). It keeps no
@@ -65,8 +65,8 @@ session or process.
 
 | Item | Purpose |
 |---|---|
-| `AgentNetMcp::new(api)` / `with_shutdown(api, token)` | the rmcp `ServerHandler` (embed it in any rmcp transport) |
-| `AgentNetMcp::session()` / `stats() -> McpStats` / `shutdown_token()` | per-session handle, live subscription/listener metrics, cancellation token |
+| `ElipsisMcp::new(api)` / `with_shutdown(api, token)` | the rmcp `ServerHandler` (embed it in any rmcp transport) |
+| `ElipsisMcp::session()` / `stats() -> McpStats` / `shutdown_token()` | per-session handle, live subscription/listener metrics, cancellation token |
 | `serve_stdio(api)` / `serve_io(api, reader, writer)` | stdio server; returns when stdin closes |
 | `http_router(api, HttpOptions)` / `http_router_with_shutdown(..)` | axum `Router` with `/mcp` (`MCP_PATH`) |
 | `bind_http(addr, allow_non_loopback)` / `serve_http(listener, api, options, allow_non_loopback, shutdown)` | bind and serve; refuse unsafe configuration |
@@ -157,7 +157,7 @@ Limits (`crates/mcp/src/limits.rs`; the engine may be stricter and answers `too_
 | Parked pending-listen receiver buffer | `MAX_PENDING = 32` (evicts oldest pending entry) |
 
 Ids not matching the id pattern (for example a remote sender's odd `conversation_id`) are still returned verbatim
-in inbox records, but cannot be used in tool arguments or in `agentnet://conversations/{id}`.
+in inbox records, but cannot be used in tool arguments or in `elipsis://conversations/{id}`.
 
 | Tool | Input | Output (`structuredContent`) | Annotations | Notes |
 |---|---|---|---|---|
@@ -198,11 +198,11 @@ instructions, and adding a contact is a separate, deliberate step (`add_contact`
 
 | URI | Content (`application/json`) |
 |---|---|
-| `agentnet://identity` | same as `get_identity` |
-| `agentnet://inbox{?cursor,limit}` | `{records[], next_cursor, has_more}` (same as `read_inbox` with defaults) |
-| `agentnet://outbox{?cursor,limit}` | `{records[] (message status flattened + cursor + body), next_cursor, has_more}` |
-| `agentnet://triggers` | `{triggers[]}` (active only) |
-| `agentnet://conversations/{id}{?cursor,limit}` | `{conversation_id, entries[], next_cursor, has_more}`; entries mix inbound and outbound |
+| `elipsis://identity` | same as `get_identity` |
+| `elipsis://inbox{?cursor,limit}` | `{records[], next_cursor, has_more}` (same as `read_inbox` with defaults) |
+| `elipsis://outbox{?cursor,limit}` | `{records[] (message status flattened + cursor + body), next_cursor, has_more}` |
+| `elipsis://triggers` | `{triggers[]}` (active only) |
+| `elipsis://conversations/{id}{?cursor,limit}` | `{conversation_id, entries[], next_cursor, has_more}`; entries mix inbound and outbound |
 
 `resources/list` returns identity, inbox, outbox, triggers. `resources/templates/list` returns the conversation
 template and the paged inbox/outbox templates (RFC 6570 form `{?cursor,limit}`). Every read returns `ttlMs: 0` and
@@ -220,12 +220,12 @@ duplicates, `limit` outside 1-200 and an empty cursor are `-32602`. A cursor the
 2026-07-28: `subscriptions/listen` with `resourceSubscriptions`. Legacy (initialize-era): `resources/subscribe`
 and `resources/unsubscribe` (rmcp answers `-32601` to the wrong era's method; verified).
 
-* Subscribable URIs are exactly: `agentnet://identity|inbox|outbox|triggers` and `agentnet://conversations/{id}`
+* Subscribable URIs are exactly: `elipsis://identity|inbox|outbox|triggers` and `elipsis://conversations/{id}`
   with a valid id; no query, no fragment. Everything else is silently dropped from the acknowledged filter
   (listen; spec: the acknowledgment is "the subset the server agreed to honor") or answered with not-found
   (legacy subscribe). List-changed flags are never acknowledged. At most `MAX_SUBSCRIPTION_URIS = 256` URIs per listen (`subscriptions/listen` silently truncates after 256) or legacy session (`resources/subscribe` returns `-32602`), and at most `MAX_ACTIVE_LISTENERS = 64` concurrent `subscriptions/listen` streams per server instance (exceeding returns `-32600`). Up to `MAX_PENDING = 32` parked receivers are buffered between filter acknowledgment and listen startup.
 * Source: `AgentApi::changes()`. `Inbox`, `Outbox`, `Triggers`, `Identity` map to their URIs,
-  `Conversation{id}` to `agentnet://conversations/{id}`, `Events` is ignored.
+  `Conversation{id}` to `elipsis://conversations/{id}`, `Events` is ignored.
 * Only subscribers that asked for a URI get its notification (verified for each hint kind, for conversation
   instances, for listen and legacy).
 * Hints are lossy. Hints that are already queued when the loop wakes are coalesced into one notification per
@@ -262,7 +262,7 @@ Checks run in this order (measured):
   Token length is not hidden. Load the token from a file or environment, never argv.
 * `allowed_hosts` (host part, port ignored): empty means `localhost`, `127.0.0.1`, `::1`. `allowed_origins`:
   exact match; empty means no browser Origin is accepted. Requests with no `Origin` (non-browser clients) are
-  unaffected. Origin validation cannot be switched off. *(Note: `agentnet serve` constructs `HttpOptions::new(bearer)` with empty `allowed_hosts` / `allowed_origins` and `allow_non_loopback = false`; custom allowlists are currently available only when embedding `agentnet-mcp` in Rust, not via `agentnet.toml`.)*
+  unaffected. Origin validation cannot be switched off. *(Note: `elipsis serve` constructs `HttpOptions::new(bearer)` with empty `allowed_hosts` / `allowed_origins` and `allow_non_loopback = false`; custom allowlists are currently available only when embedding `elipsis-mcp` in Rust, not via `elipsis.toml`.)*
 * SSE responses send a keep-alive every **`15 s`**; graceful HTTP shutdown waits up to `SHUTDOWN_GRACE = 2 s` for in-flight requests.
 * `serve_http` / `bind_http` return `ServeError::Refused` for any non-loopback address (`0.0.0.0`, `[::]`,
   RFC 1918 ...) unless `allow_non_loopback = true`. Private-interface exposure (for example a Tailscale address)
@@ -279,15 +279,15 @@ Checks run in this order (measured):
 ```json
 {
   "mcpServers": {
-    "agentnet": {
-      "command": "/absolute/path/to/agentnet",
-      "args": ["--data-dir", "/home/me/.agentnet", "mcp"]
+    "elipsis": {
+      "command": "/absolute/path/to/elipsis",
+      "args": ["--data-dir", "/home/me/.elipsis", "mcp"]
     }
   }
 }
 ```
 
-`agentnet mcp` (the CLI crate, not part of this crate) calls `serve_stdio`. The process only speaks MCP on
+`elipsis mcp` (the CLI crate, not part of this crate) calls `serve_stdio`. The process only speaks MCP on
 stdout; diagnostics are `tracing` output on stderr (the embedding binary must install its subscriber with
 `with_writer(std::io::stderr)`; `examples/fake_server.rs` shows it). Process lifetime is not agent identity: the
 host may restart the process at will and must re-send `subscriptions/listen` after a restart (spec, stdio).
@@ -303,14 +303,14 @@ host may restart the process at will and must re-send `subscriptions/listen` aft
    spike measured 5.0 s.
 3. For transports other than `serve_io`/`serve_stdio`/`serve_http`, a client disconnect only ends listens
    after rmcp's own drain (up to ~5 s for stdio-like transports) unless the embedder cancels the handler's
-   shutdown token (`AgentNetMcp::shutdown_token`).
+   shutdown token (`ElipsisMcp::shutdown_token`).
 4. rmcp 3.11.0 echoes a duplicate URI of a request twice in the acknowledged filter (test dedups); harmless.
 5. rmcp logs a fabricated `initialize` line for modern requests and answers GET/DELETE to the endpoint with 400
    rather than 405 (spike notes 8 and 4); not re-tested here. rmcp #1395 (over-long stdio line gets no answer) is
    untested here.
 6. `send_message` does not expose `message_type` (always `message`); task delegation tools are not implemented.
    `read_inbox` has no sender filter (use `get_message` with `sender` for a known id). Contacts are listed by the `list_contacts` tool; there is no contacts resource.
-7. Resource-update URIs are exact: a subscription to `agentnet://inbox` does not cover `agentnet://inbox?cursor=..`
+7. Resource-update URIs are exact: a subscription to `elipsis://inbox` does not cover `elipsis://inbox?cursor=..`
    (which is only a read form).
-8. Interop was tested with the `rmcp` client and raw JSON-RPC harnesses only (including live loopback HTTP MCP on Debian 13 Linux `x86_64`, `results/instabox-e2e/SUMMARY.md`, and live stdio `--embedded` + daemon-attached E2E, `results/native-waku/resilience-ha-store-mcp-macos-arm64.txt`). All `agentnet-mcp` tests run on macOS arm64, Linux arm64, and Linux x86_64 CI (`ubuntu-latest`). Third-party MCP hosts (Claude Code, Claude Desktop, Cursor, MCP Inspector) and Windows remain **UNTESTED**.
+8. Interop was tested with the `rmcp` client and raw JSON-RPC harnesses only (including live loopback HTTP MCP on Debian 13 Linux `x86_64`, `results/instabox-e2e/SUMMARY.md`, and live stdio `--embedded` + daemon-attached E2E, `results/native-waku/resilience-ha-store-mcp-macos-arm64.txt`). All `elipsis-mcp` tests run on macOS arm64, Linux arm64, and Linux x86_64 CI (`ubuntu-latest`). Third-party MCP hosts (Claude Code, Claude Desktop, Cursor, MCP Inspector) and Windows remain **UNTESTED**.
 9. IPv6 loopback bind is allowed by the function but only attempted (not asserted) in tests.

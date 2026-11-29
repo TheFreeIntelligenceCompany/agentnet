@@ -1,6 +1,6 @@
 [package]
-name = "agentnet-cli"
-description = "The `agentnet` command line: init, serve, mcp, contacts, messages, triggers, diagnostics, relay instructions"
+name = "elipsis-cli"
+description = "The `elipsis` command line: init, serve, mcp, contacts, messages, triggers, diagnostics, relay instructions"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,19 +8,19 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "agentnet"
+name = "elipsis"
 path = "src/main.rs"
 
 [features]
 default = ["crypto-openssl"]
-crypto-openssl = ["agentnet-core/crypto-openssl", "agentnet-mcp/crypto-openssl", "agentnet-daemon/crypto-openssl"]
-crypto-rust = ["agentnet-core/crypto-rust", "agentnet-mcp/crypto-rust", "agentnet-daemon/crypto-rust"]
+crypto-openssl = ["elipsis-core/crypto-openssl", "elipsis-mcp/crypto-openssl", "elipsis-daemon/crypto-openssl"]
+crypto-rust = ["elipsis-core/crypto-rust", "elipsis-mcp/crypto-rust", "elipsis-daemon/crypto-rust"]
 
 [dependencies]
-agentnet-core.workspace = true
-agentnet-daemon.workspace = true
-agentnet-mcp.workspace = true
-agentnet-transport = { workspace = true, features = ["logos-rest", "waku-native"] }
+elipsis-core.workspace = true
+elipsis-daemon.workspace = true
+elipsis-mcp.workspace = true
+elipsis-transport = { workspace = true, features = ["logos-rest", "waku-native"] }
 clap = { version = "4", features = ["derive", "wrap_help", "env"] }
 reqwest.workspace = true
 rpassword = "7"

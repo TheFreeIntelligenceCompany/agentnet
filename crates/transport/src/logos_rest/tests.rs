@@ -145,7 +145,7 @@ fn cfg(url: &str) -> LogosRestConfig {
 }
 
 fn topic() -> ContentTopic {
-    ContentTopic::new("/agentnet/1/ttest-unit/proto").unwrap()
+    ContentTopic::new("/elipsis/1/ttest-unit/proto").unwrap()
 }
 
 /// Default node behaviour: healthy admin API, publish/subscribe accepted.
@@ -531,7 +531,7 @@ async fn public_mode_skips_the_audit() {
 async fn subscribe_and_poll_with_resubscribe_on_404() {
     let polls = Arc::new(Mutex::new(0u32));
     let p2 = polls.clone();
-    let body = r#"[{"payload":"aGVsbG8=","contentTopic":"/agentnet/1/ttest-unit/proto","timestamp":7,"ephemeral":false},{"payload":"!!","contentTopic":"/agentnet/1/ttest-unit/proto","timestamp":8}]"#;
+    let body = r#"[{"payload":"aGVsbG8=","contentTopic":"/elipsis/1/ttest-unit/proto","timestamp":7,"ephemeral":false},{"payload":"!!","contentTopic":"/elipsis/1/ttest-unit/proto","timestamp":8}]"#;
     let stub = spawn_stub(move |req| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/admin/v1/peers") => ok(PEERS_OK),
         ("POST", "/relay/v1/auto/subscriptions") => ok("OK"),
@@ -555,7 +555,7 @@ async fn subscribe_and_poll_with_resubscribe_on_404() {
         .into_iter()
         .find(|r| r.path == "/relay/v1/auto/subscriptions")
         .unwrap();
-    assert_eq!(sub.body, br#"["/agentnet/1/ttest-unit/proto"]"#);
+    assert_eq!(sub.body, br#"["/elipsis/1/ttest-unit/proto"]"#);
 
     let frames = t.poll(&topic()).await.unwrap();
     assert_eq!(frames.len(), 1);
@@ -566,7 +566,7 @@ async fn subscribe_and_poll_with_resubscribe_on_404() {
     assert!(stub
         .hits()
         .iter()
-        .any(|r| r.path == "/relay/v1/auto/messages/%2Fagentnet%2F1%2Fttest-unit%2Fproto"));
+        .any(|r| r.path == "/relay/v1/auto/messages/%2Felipsis%2F1%2Fttest-unit%2Fproto"));
 
     assert!(
         t.poll(&topic()).await.unwrap().is_empty(),
@@ -631,7 +631,7 @@ async fn poll_subscribes_lazily_and_maps_errors() {
     ));
 }
 
-const STORE_BODY: &str = r#"{"requestId":"r","statusCode":200,"statusDesc":"OK","messages":[{"messageHash":"0x68cae78abcff26d30ca097f50001104e140669b6bd4241bc1edc9db4830ce4f0","message":{"payload":"aGVsbG8=","contentTopic":"/agentnet/1/ttest-sample/proto","version":0,"timestamp":1795638885000000000,"ephemeral":false},"pubsubTopic":"/waku/2/rs/66/0"},{"messageHash":"0x0000000000000000000000000000000000000000000000000000000000000000","message":{"payload":"aGVsbG8=","contentTopic":"/agentnet/1/ttest-sample/proto","version":0,"timestamp":1795638885000000001,"ephemeral":false},"pubsubTopic":"/waku/2/rs/66/0"}],"paginationCursor":"0xfeed"}"#;
+const STORE_BODY: &str = r#"{"requestId":"r","statusCode":200,"statusDesc":"OK","messages":[{"messageHash":"0xc01cddfd7667694f6806d745a611672ebb97fb5771812c2cb202fb242b90919b","message":{"payload":"aGVsbG8=","contentTopic":"/elipsis/1/ttest-sample/proto","version":0,"timestamp":1795638885000000000,"ephemeral":false},"pubsubTopic":"/waku/2/rs/66/0"},{"messageHash":"0x0000000000000000000000000000000000000000000000000000000000000000","message":{"payload":"aGVsbG8=","contentTopic":"/elipsis/1/ttest-sample/proto","version":0,"timestamp":1795638885000000001,"ephemeral":false},"pubsubTopic":"/waku/2/rs/66/0"}],"paginationCursor":"0xfeed"}"#;
 
 #[tokio::test]
 async fn history_request_shape_and_hash_verification() {
@@ -645,7 +645,7 @@ async fn history_request_shape_and_hash_verification() {
     c.store_peer = Some("/ip4/172.28.66.10/tcp/60000/p2p/16Uiu2HAmRelayOne".into());
     c.history_page_size = 50;
     let t = LogosRestTransport::new(c).unwrap();
-    let sample = ContentTopic::new("/agentnet/1/ttest-sample/proto").unwrap();
+    let sample = ContentTopic::new("/elipsis/1/ttest-sample/proto").unwrap();
     let q = HistoryQuery {
         topic: sample.clone(),
         start_ns: 1000,
@@ -664,7 +664,7 @@ async fn history_request_shape_and_hash_verification() {
         .find(|r| r.path.starts_with("/store/"))
         .unwrap();
     for part in [
-        "contentTopics=%2Fagentnet%2F1%2Fttest-sample%2Fproto",
+        "contentTopics=%2Felipsis%2F1%2Fttest-sample%2Fproto",
         "includeData=true",
         "ascending=true",
         "pageSize=50",

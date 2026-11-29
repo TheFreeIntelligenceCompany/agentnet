@@ -1,9 +1,9 @@
-//! Relay-gated end-to-end test: two real `agentnet serve` processes against the
+//! Relay-gated end-to-end test: two real `elipsis serve` processes against the
 //! local relay topology in `spike/relay` (nodes na/nb on 127.0.0.1:18641/18642,
 //! service node R1, cluster 66).
 //!
 //! `#[ignore]`d (a plain `cargo test` reports it as ignored, not passed). Run with:
-//! `AGENTNET_RELAY_TESTS=1 cargo test -p agentnet-cli --test relay_e2e -- --ignored --nocapture`
+//! `ELIPSIS_RELAY_TESTS=1 cargo test -p elipsis-cli --test relay_e2e -- --ignored --nocapture`
 //! (start the topology first: `cd spike/relay && DNS_NS=127.0.0.1 ./scripts/up.sh`).
 //! Run with `--ignored` but without the environment variable it FAILS with a clear message.
 //!
@@ -71,7 +71,7 @@ fn spawn_serve(dir: &std::path::Path, log_path: &std::path::Path) -> Child {
 }
 
 fn ready(dir: &std::path::Path) -> bool {
-    let o = agentnet(dir, &["--json", "network", "status"]);
+    let o = elipsis(dir, &["--json", "network", "status"]);
     if !o.status.success() {
         return false;
     }
@@ -81,12 +81,12 @@ fn ready(dir: &std::path::Path) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs the local relay topology: run with AGENTNET_RELAY_TESTS=1 -- --ignored"]
-async fn two_agentnet_serve_processes_exchange_messages_over_the_private_relay() {
+#[ignore = "needs the local relay topology: run with ELIPSIS_RELAY_TESTS=1 -- --ignored"]
+async fn two_elipsis_serve_processes_exchange_messages_over_the_private_relay() {
     assert!(
-        std::env::var("AGENTNET_RELAY_TESTS").as_deref() == Ok("1"),
+        std::env::var("ELIPSIS_RELAY_TESTS").as_deref() == Ok("1"),
         "this test needs the local relay topology (spike/relay, `DNS_NS=127.0.0.1 ./scripts/up.sh`): \
-         run with AGENTNET_RELAY_TESTS=1 cargo test -p agentnet-cli --test relay_e2e -- --ignored"
+         run with ELIPSIS_RELAY_TESTS=1 cargo test -p elipsis-cli --test relay_e2e -- --ignored"
     );
     log!("relay e2e: topology = spike/relay (localhost / docker bridge, NOT cross-machine)");
     let (url_a, url_b) = ("http://127.0.0.1:18641", "http://127.0.0.1:18642");
@@ -96,7 +96,7 @@ async fn two_agentnet_serve_processes_exchange_messages_over_the_private_relay()
     let t = tempfile::tempdir().unwrap();
     let mk = |name: &str, url: &str| {
         let p = t.path().join(name);
-        let o = agentnet(&p, &["--json", "init", "--node-url", url, "--peer", R1]);
+        let o = elipsis(&p, &["--json", "init", "--node-url", url, "--peer", R1]);
         assert!(o.status.success(), "{}", stderr(&o));
         let v: serde_json::Value = serde_json::from_str(stdout(&o).trim()).unwrap();
         (p, v["address"].as_str().unwrap().to_owned())
@@ -213,16 +213,16 @@ async fn run(a: &std::path::Path, b: &std::path::Path, addr_a: &str, addr_b: &st
         started.elapsed()
     );
 
-    // ---- MCP path: A's agentnet mcp sends, B's agentnet mcp reads and is notified
+    // ---- MCP path: A's elipsis mcp sends, B's elipsis mcp reads and is notified
     let ca = mcp_client(a, &[]).await.expect("mcp A");
     let cb = mcp_client(b, &[]).await.expect("mcp B");
     let idb = structured(&call(&cb, "get_identity", json!({})).await);
     assert_eq!(idb["agent_id"], addr_b);
     let mut sub = cb
-        .listen(sub_filter(&["agentnet://inbox"]))
+        .listen(sub_filter(&["elipsis://inbox"]))
         .await
         .expect("listen");
-    log!("B subscribed to agentnet://inbox");
+    log!("B subscribed to elipsis://inbox");
     let sent = structured(
         &call(
             &ca,
@@ -238,7 +238,7 @@ async fn run(a: &std::path::Path, b: &std::path::Path, addr_a: &str, addr_b: &st
         .expect("no resource update within 120s")
         .unwrap();
     log!("B received a subscription update: {upd:?}");
-    assert!(format!("{upd:?}").contains("agentnet://inbox"));
+    assert!(format!("{upd:?}").contains("elipsis://inbox"));
     let inbox = structured(&call(&cb, "read_inbox", json!({})).await);
     let bodies: Vec<String> = inbox["records"]
         .as_array()
@@ -263,13 +263,13 @@ async fn run(a: &std::path::Path, b: &std::path::Path, addr_a: &str, addr_b: &st
     cb.cancel().await.unwrap();
 
     // ---- diagnostics against the live setup (informational)
-    let doc = agentnet(a, &["doctor"]);
+    let doc = elipsis(a, &["doctor"]);
     log!("doctor (A) exit={:?}\n{}", doc.status.code(), stdout(&doc));
     assert!(
         stdout(&doc).contains("[ok  ] local inbox database"),
         "local inbox database check must pass with the daemon running"
     );
-    let ready = agentnet(a, &["doctor", "--ready"]);
+    let ready = elipsis(a, &["doctor", "--ready"]);
     log!(
         "doctor --ready (A) exit={:?}\n{}",
         ready.status.code(),

@@ -26,11 +26,11 @@ pub const ENC_LEN: usize = 32;
 pub const TAG_LEN: usize = 16;
 pub const SKEW_MS: u64 = 120_000;
 pub const MIN_BUCKET: usize = 512;
-const DOM_CONTACT: &[u8] = b"agentnet/v1/contact-record\0";
-const DOM_ENVELOPE: &[u8] = b"agentnet/v1/envelope\0";
-const DOM_HPKE_INFO: &[u8] = b"agentnet/v1/hpke\0";
-const DOM_ADDR: &[u8] = b"agentnet/v1/address-checksum";
-const DOM_TOPIC: &[u8] = b"agentnet/v1/inbox-topic";
+const DOM_CONTACT: &[u8] = b"elipsis/v1/contact-record\0";
+const DOM_ENVELOPE: &[u8] = b"elipsis/v1/envelope\0";
+const DOM_HPKE_INFO: &[u8] = b"elipsis/v1/hpke\0";
+const DOM_ADDR: &[u8] = b"elipsis/v1/address-checksum";
+const DOM_TOPIC: &[u8] = b"elipsis/v1/inbox-topic";
 
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -127,7 +127,7 @@ pub fn parse_address(s: &str) -> Result<[u8; 32], String> {
 pub fn inbox_topic(signing_pk: &[u8; 32], buckets: u16) -> String {
     let h = sha256(&[DOM_TOPIC, signing_pk]);
     let b = u16::from_be_bytes([h[0], h[1]]) % buckets.max(1);
-    format!("/agentnet/1/inbox-{b:02x}/proto")
+    format!("/elipsis/1/inbox-{b:02x}/proto")
 }
 
 // ---------------------------------------------------------------- identity + contact

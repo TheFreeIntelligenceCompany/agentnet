@@ -1,4 +1,4 @@
-//! Adversarial fuzzing for `agentnet-daemon`:
+//! Adversarial fuzzing for `elipsis-daemon`:
 //! - Control-socket bounded line reader (`proto::read_line`) and JSON-RPC parser
 //!   across arbitrary chunk sizes, oversize lines, NULs, and random bytes.
 //! - Webhook SSRF (`WebhookTarget::parse`, `is_blocked_ip`) against IPv4-mapped
@@ -13,15 +13,15 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentnet_core::config::NodeConfig;
-use agentnet_core::crypto::Identity;
-use agentnet_core::Node;
-use agentnet_daemon::proto::{read_line, HelloFrame, Line, Request, MAX_HELLO_LINE};
-use agentnet_daemon::server::{serve, ServerCtx};
-use agentnet_daemon::webhook::{
+use elipsis_core::config::NodeConfig;
+use elipsis_core::crypto::Identity;
+use elipsis_core::Node;
+use elipsis_daemon::proto::{read_line, HelloFrame, Line, Request, MAX_HELLO_LINE};
+use elipsis_daemon::server::{serve, ServerCtx};
+use elipsis_daemon::webhook::{
     is_blocked_ip, sign, verify_signature, SignatureError, WebhookTarget,
 };
-use agentnet_transport::mock::{MockClock, MockNetwork};
+use elipsis_transport::mock::{MockClock, MockNetwork};
 use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};

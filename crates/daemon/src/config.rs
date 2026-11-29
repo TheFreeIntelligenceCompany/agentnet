@@ -1,4 +1,4 @@
-//! `agentnet.toml`: the daemon configuration.
+//! `elipsis.toml`: the daemon configuration.
 //!
 //! The file has one section per concern. Identity and contact policy
 //! (`[policy]`, `[triggers]`, `[storage]`, `[delivery]`) are kept apart from
@@ -13,17 +13,17 @@
 
 use std::net::SocketAddr;
 
-use agentnet_core::config::{
+use elipsis_core::config::{
     DeliveryConfig, DiscoveryConfig, NodeConfig, PolicyConfig, StorageConfig, TriggerConfig,
 };
-use agentnet_transport::logos_rest::{LogosRestConfig, NetworkMode};
-use agentnet_transport::waku_native::NativeWakuConfig;
+use elipsis_transport::logos_rest::{LogosRestConfig, NetworkMode};
+use elipsis_transport::waku_native::NativeWakuConfig;
 use serde::{Deserialize, Serialize};
 
 use crate::error::DaemonError;
 use crate::webhook::WebhookTarget;
 
-/// Largest accepted `agentnet.toml`.
+/// Largest accepted `elipsis.toml`.
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// `network.mode`
@@ -189,7 +189,7 @@ impl Default for WebhookSection {
     }
 }
 
-/// The whole `agentnet.toml`.
+/// The whole `elipsis.toml`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct DaemonConfig {
@@ -430,7 +430,7 @@ impl DaemonConfig {
     }
 }
 
-/// The private-mode sample used by `agentnet init` and `docs/examples/private.toml`.
+/// The private-mode sample used by `elipsis init` and `docs/examples/private.toml`.
 /// The peer is the R1 service node of the repository's local test topology.
 pub fn sample_private_config() -> String {
     render_private_config(
@@ -448,7 +448,7 @@ fn toml_str(s: &str) -> String {
 
 fn render_config_body(node_url: &str, peers: &[String], public_relay: bool) -> String {
     let header = if public_relay {
-        "# agentnet.toml -- PUBLIC mode with the peer allowlist audit kept (own relay on a\n\
+        "# elipsis.toml -- PUBLIC mode with the peer allowlist audit kept (own relay on a\n\
          # public address or wss edge). See docs/configuration.md and docs/relay-setup.md.\n\
          #\n\
          # The peer allowlist audit is detective, not preventive; the relay's firewall or\n\
@@ -456,7 +456,7 @@ fn render_config_body(node_url: &str, peers: &[String], public_relay: bool) -> S
          # off. (The optional [discovery] section below is something else: it lists\n\
          # capability adverts on YOUR relay, off by default.)"
     } else {
-        "# agentnet.toml -- PRIVATE mode (the default). See docs/configuration.md.\n\
+        "# elipsis.toml -- PRIVATE mode (the default). See docs/configuration.md.\n\
          #\n\
          # Private mode fails closed: the Logos Delivery node must be on a loopback or\n\
          # private address, connected only to the peers listed here, and on a private\n\
@@ -547,7 +547,7 @@ events = ["trigger.matched"]
 }
 
 /// The audited public-relay sample (`docs/examples/public-relay.toml`, matching
-/// `agentnet init --public-relay`).
+/// `elipsis init --public-relay`).
 pub fn sample_public_relay_config() -> String {
     render_public_relay_config(
         "http://127.0.0.1:8645",
@@ -566,14 +566,14 @@ pub fn render_private_config(node_url: &str, peers: &[String]) -> String {
 }
 
 /// Render the audited public-mode config for your own relay on a public address
-/// or a wss/TLS edge (`agentnet init --public-relay`): `mode = "public"`,
+/// or a wss/TLS edge (`elipsis init --public-relay`): `mode = "public"`,
 /// `i_understand_public = true`, `enforce_peer_allowlist = true`.
 pub fn render_public_relay_config(node_url: &str, peers: &[String]) -> String {
     render_config_body(node_url, peers, true)
 }
 
 /// The native pure-Rust libp2p Waku v2 sample (`docs/examples/native-private.toml`,
-/// matching `agentnet init --native`). Zero Docker sidecar required.
+/// matching `elipsis init --native`). Zero Docker sidecar required.
 pub fn sample_native_config() -> String {
     render_native_config(
         &[
@@ -585,7 +585,7 @@ pub fn sample_native_config() -> String {
 }
 
 /// The native audited public-relay sample (`docs/examples/native-public-relay.toml`,
-/// matching `agentnet init --native --public-relay`). Zero Docker sidecar required.
+/// matching `elipsis init --native --public-relay`). Zero Docker sidecar required.
 pub fn sample_native_public_relay_config() -> String {
     render_native_config(
         &[
@@ -596,13 +596,13 @@ pub fn sample_native_public_relay_config() -> String {
     )
 }
 
-/// Render the native pure-Rust libp2p Waku v2 config (`agentnet init --native`).
+/// Render the native pure-Rust libp2p Waku v2 config (`elipsis init --native`).
 pub fn render_native_config(peers: &[String], public_relay: bool) -> String {
     let header = if public_relay {
-        "# agentnet.toml -- NATIVE Rust libp2p Waku v2 transport (PUBLIC audited mode).\n\
+        "# elipsis.toml -- NATIVE Rust libp2p Waku v2 transport (PUBLIC audited mode).\n\
          # Zero Docker sidecar required. See docs/adr/0005-native-waku-transport.md."
     } else {
-        "# agentnet.toml -- NATIVE Rust libp2p Waku v2 transport (PRIVATE mode).\n\
+        "# elipsis.toml -- NATIVE Rust libp2p Waku v2 transport (PRIVATE mode).\n\
          # Zero Docker sidecar required: embedded libp2p with preventive peer allowlist\n\
          # and zero DNS egress. See docs/adr/0005-native-waku-transport.md."
     };
@@ -614,7 +614,7 @@ pub fn render_native_config(peers: &[String], public_relay: bool) -> String {
         "i_understand_public = false"
     };
     let peers_line = if peers.is_empty() {
-        "peers = []   # REQUIRED in private mode: add your relay's multiaddr (e.g. from `agentnet relay serve`)".to_owned()
+        "peers = []   # REQUIRED in private mode: add your relay's multiaddr (e.g. from `elipsis relay serve`)".to_owned()
     } else {
         let items: Vec<String> = peers.iter().map(|p| toml_str(p)).collect();
         format!("peers = [{}]", items.join(", "))
@@ -628,7 +628,7 @@ mode = "{mode}"
 # Static peers: multiaddrs of your own relay/store node(s), ending in /p2p/<peerId>.
 {peers_line}
 # Persistent libp2p node key (mode 0600, relative to data_dir; generated by
-# `agentnet init --native`; omit to use an ephemeral key) so your peer ID
+# `elipsis init --native`; omit to use an ephemeral key) so your peer ID
 # stays stable across restarts for relay --allow-peer allowlists.
 node_key_file = "node.key"
 # Cluster ids 1, 2, 3 and 16 select public presets and are rejected.
@@ -676,7 +676,7 @@ events = ["trigger.matched"]
     )
 }
 
-/// Render and validate the config `agentnet init` is about to write, supporting
+/// Render and validate the config `elipsis init` is about to write, supporting
 /// both `logos_rest` (default) and `native` backends.
 pub fn render_init_config_with_backend(
     node_url: &str,
@@ -712,7 +712,7 @@ pub fn render_init_config_with_backend(
     Ok(text)
 }
 
-/// Render and validate the config `agentnet init` is about to write. With no
+/// Render and validate the config `elipsis init` is about to write. With no
 /// peers the `node_url` is still validated against private mode, while the
 /// intentionally incomplete `peers = []` file is written for the operator to
 /// fill in. A peer that private mode rejects fails here, before anything is
@@ -761,7 +761,7 @@ pub fn render_init_config(
 /// The public-mode sample (`docs/examples/public.toml`). UNTESTED against any
 /// public network.
 pub fn sample_public_config() -> String {
-    r#"# agentnet.toml -- PUBLIC mode. UNTESTED against any public network.
+    r#"# elipsis.toml -- PUBLIC mode. UNTESTED against any public network.
 #
 # Public mode must be chosen explicitly. It skips the peer allowlist audit, so
 # the node may be connected to anyone. (To keep the audit for your OWN relay on

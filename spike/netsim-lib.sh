@@ -9,8 +9,8 @@
 
 ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BIN_DIR="${BIN_DIR:-$ROOT/target/release}"
-BIN="$BIN_DIR/agentnet"
-DRV="$BIN_DIR/agentnet-acceptance"
+BIN="$BIN_DIR/elipsis"
+DRV="$BIN_DIR/elipsis-acceptance"
 TOOLS_IMG="${TOOLS_IMG:-an-net-tools:local}"
 WORK="${WORK:-$(mktemp -d /tmp/an-net.XXXXXX)}"      # short path: unix socket paths are limited to ~100 bytes
 mkdir -p "$WORK/pids" "$RES"/{logs,evidence,daemon-logs,pcap}

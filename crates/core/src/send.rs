@@ -1,6 +1,6 @@
 //! Outbound path: validation + seal + durable enqueue, and the retry loop step.
 
-use agentnet_transport::{ContentTopic, TransportError};
+use elipsis_transport::{ContentTopic, TransportError};
 use rusqlite::{params, OptionalExtension, Transaction};
 
 use crate::api::{

@@ -1,44 +1,44 @@
-//! Rust embedding example: two AgentNet engines in one process exchange a
+//! Rust embedding example: two Elipsis engines in one process exchange a
 //! message through the `AgentApi` trait. Run with
-//! `cargo run -p agentnet-daemon --example embed`.
+//! `cargo run -p elipsis-daemon --example embed`.
 //!
-//! IMPORTANT: this example embeds the *engine* (`agentnet_core::Node`: identity,
+//! IMPORTANT: this example embeds the *engine* (`elipsis_core::Node`: identity,
 //! sealed envelopes, SQLite inbox/outbox, retries, triggers, events) on the
 //! deterministic in-memory `MockNetwork`. For a real network transport behind
 //! the same `Transport` trait, choose either:
 //!
 //! * **Embedded pure-Rust libp2p Waku v2 (zero Docker, ADR 0005):**
-//!   `agentnet_transport::waku_native::NativeWakuTransport::start(cfg.to_native_config(node_key_hex)?)`
+//!   `elipsis_transport::waku_native::NativeWakuTransport::start(cfg.to_native_config(node_key_hex)?)`
 //! * **External Logos Delivery (`nwaku`) sidecar over REST (ADR 0001, default):**
-//!   `agentnet_transport::logos_rest::LogosRestTransport::new(cfg.to_logos_config())?`
+//!   `elipsis_transport::logos_rest::LogosRestTransport::new(cfg.to_logos_config())?`
 //!
 //! Swapping the mock for a real transport is a two-line change:
 //!
 //! ```ignore
-//! use agentnet_daemon::DaemonConfig;
-//! let cfg = DaemonConfig::load(&data_dir.join("agentnet.toml"))?;   // validated, fail closed
+//! use elipsis_daemon::DaemonConfig;
+//! let cfg = DaemonConfig::load(&data_dir.join("elipsis.toml"))?;   // validated, fail closed
 //! // Option A (embedded native libp2p Waku v2, zero Docker):
-//! let transport = agentnet_transport::waku_native::NativeWakuTransport::start(cfg.to_native_config(None)?).await?;
+//! let transport = elipsis_transport::waku_native::NativeWakuTransport::start(cfg.to_native_config(None)?).await?;
 //! // Option B (external Logos Delivery REST sidecar):
-//! // let transport = agentnet_transport::logos_rest::LogosRestTransport::new(cfg.to_logos_config())?;
+//! // let transport = elipsis_transport::logos_rest::LogosRestTransport::new(cfg.to_logos_config())?;
 //! let node = Node::open(identity, &store_path, Arc::new(transport), cfg.to_node_config(), Arc::new(SystemClock))?;
 //! ```
 //!
 //! Everything after `Node::open` (the `AgentApi` calls, `Node::run`) is identical.
 //! A harness that wants the daemon's lock, sockets and webhook instead of
-//! managing them itself can call `agentnet_daemon::Daemon::start(data_dir)` and
+//! managing them itself can call `elipsis_daemon::Daemon::start(data_dir)` and
 //! use `RunningDaemon::api()`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentnet_core::api::{
+use elipsis_core::api::{
     AddContactRequest, AgentApi, DeliveryState, ReadInboxRequest, SendMessageRequest,
 };
-use agentnet_core::config::NodeConfig;
-use agentnet_core::identity::Identity;
-use agentnet_core::{Clock, Node};
-use agentnet_transport::mock::{MockClock, MockNetwork};
+use elipsis_core::config::NodeConfig;
+use elipsis_core::identity::Identity;
+use elipsis_core::{Clock, Node};
+use elipsis_transport::mock::{MockClock, MockNetwork};
 use tokio_util::sync::CancellationToken;
 
 fn open(
@@ -63,7 +63,7 @@ fn open(
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = std::env::temp_dir().join(format!("agentnet-embed-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("elipsis-embed-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
     // One manual clock drives the mock network and both engines (deterministic).
     // With the real transport use `SystemClock` instead.

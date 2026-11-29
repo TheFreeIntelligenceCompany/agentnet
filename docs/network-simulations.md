@@ -20,7 +20,7 @@ not tests of the real systems:
 > (its `LEAD-NOTE.md`: not a leak, not a product change); it is superseded by the two runs above. Still one host, qemu node images and a loaded machine: simulations, not real networks.
 
 Reproduce: `spike/relay-wireguard/run.sh` and `spike/relay-nat/run.sh` (READMEs next to them). Both need the release binaries
-(`cargo build --release --locked -p agentnet-cli -p agentnet-acceptance`, or `BIN_DIR=`). The binaries used for every run below were built
+(`cargo build --release --locked -p elipsis-cli -p elipsis-acceptance`, or `BIN_DIR=`). The binaries used for every run below were built
 from a pristine `git archive HEAD` export (HEAD `1b77240`), independent of the working tree.
 
 > **Real two-host run (2026-11-26):** besides the simulations below, one run used two real hosts (`results/cross-machine/20261126T190328Z/`): a Mac behind a home NAT and a cloud VM, joined by an SSH port-forward. Killing an SSH forward closes the connection cleanly, so the relay noticed within 10 s and held no stale socket; `tcp_retries2` was not exercised. After a 123 s outage the client re-listed the relay Connected in 4.2 s and a queued message was delivered in 49.5 s (single trial). A silent packet blackhole across real hosts was not tested.
@@ -31,7 +31,7 @@ from a pristine `git archive HEAD` export (HEAD `1b77240`), independent of the w
 
 > **Idle stale socket and the watchdog on real hosts (`nwaku`, OpenPGP tree, 2026-11-27, one trial each):** `results/tailscale-cross-machine/20261127T215730Z/` reproduced an idle stale socket on the relay (2 of 4 trials designed for it): without the watchdog the client was locked out for 5 min 54 s after the path returned; with the patched watchdog (60 s idle threshold, pass every 10 s) the socket was destroyed after 68.5 s without data and the client was Connected 2 s after the path was restored. The repository `stale-watchdog.sh` first refused to start on that host (`ss -K` prints `RTNETLINK answers: Invalid argument` on stderr with exit 0; both runs' 2 FAIL checks), and has since been fixed. The mechanism of the idle socket is inferred, not proven; the watchdog beyond one real-host trial and its side effects on lossy healthy links are UNTESTED.
 >
-> **Native Rust Waku v2 (`backend = "native"`) silent blackhole & multi-VM cloud runs (2026-11-29):** Unlike `nwaku`, `NativeWakuTransport` and `agentnet relay serve` run bidirectional `libp2p-ping` (`10 s` interval, `5 s` timeout, 3 consecutive failures -> disconnect). In a real Linux kernel `iptables DROP` silent blackhole test (`results/native-waku/blackhole-iptables-linux-arm64.txt`), both client and relay tore down the dead socket in **33 s** with zero stale sockets, zero `ss -K` watchdog, `< 1 s` reconnect after restore, and `1 s` Store v3 catch-up. Separately, a 4-VM / 21-agent Linux `x86_64` Instabox cloud swarm validated multi-host `wss://` delivery, Store catch-up, and `--allow-peer` admission (`results/instabox-e2e/SUMMARY.md`; see [docs/native-transport.md](native-transport.md)).
+> **Native Rust Waku v2 (`backend = "native"`) silent blackhole & multi-VM cloud runs (2026-11-29):** Unlike `nwaku`, `NativeWakuTransport` and `elipsis relay serve` run bidirectional `libp2p-ping` (`10 s` interval, `5 s` timeout, 3 consecutive failures -> disconnect). In a real Linux kernel `iptables DROP` silent blackhole test (`results/native-waku/blackhole-iptables-linux-arm64.txt`), both client and relay tore down the dead socket in **33 s** with zero stale sockets, zero `ss -K` watchdog, `< 1 s` reconnect after restore, and `1 s` Store v3 catch-up. Separately, a 4-VM / 21-agent Linux `x86_64` Instabox cloud swarm validated multi-host `wss://` delivery, Store catch-up, and `--allow-peer` admission (`results/instabox-e2e/SUMMARY.md`; see [docs/native-transport.md](native-transport.md)).
 
 ## Experiment W: relay reachable only over WireGuard
 
@@ -40,7 +40,7 @@ overlay `10.66.0.0/24`, hub and spoke (R 10.66.0.1; A .2 and B .3 have R as thei
 sidecar that owns `wg0` and the iptables, plus a Logos Delivery node sharing its namespace. R's node announces `--nat=extip:10.66.0.1`,
 clients use `--staticnode=/ip4/10.66.0.1/tcp/60000/p2p/<R>`, discovery off, `--dns-addrs-name-server=127.0.0.1`, cluster 66. R's firewall:
 INPUT policy DROP, tcp/60000 accepted only on `wg0` from 10.66.0.2 and .3, tcp/60000 on the underlay dropped by an explicit rule. Two
-`agentnet serve` daemons on the host (private mode, static peer = R's overlay multiaddr) talk to the nodes' REST ports published on the docker
+`elipsis serve` daemons on the host (private mode, static peer = R's overlay multiaddr) talk to the nodes' REST ports published on the docker
 host's 127.0.0.1 (in a real deployment each agent runs next to its own node, loopback). WireGuard and node keys are generated per run into a
 gitignored `.run/` and deleted on exit.
 
@@ -60,7 +60,7 @@ counted a stale flow). Per-check results:
 | 2.mcp | PASS | MCP `send_message`, negotiated 2026-07-28; B notified after 153 / 38 ms; A status `delivered` at +391 / +297 ms |
 | 2.bench (20 each way, 400 ms pacing) | PASS | A->B 20/20, p50/p95/p99 = 391/518/608 and 375/487/500 ms; B->A 20/20, 406/533/615 and 401/509/524 ms; 0 duplicate rows, 0 duplicate events |
 | 3.underlay_only_wg | PASS | main capture 4542 / 4470 packets: WireGuard UDP/51820 1014 / 994; UDP not 51820: 0; TCP between the machines: 0; tcp/60000: 0; IP packets with an endpoint outside 172.29.70.0/24: 0; packets with an overlay address: 0; non-multicast IPv6: 0 |
-| 3.no_cleartext | PASS | 0 packets contain the ASCII `multistream` or `agentnet` (REST via the docker gateway excluded) |
+| 3.no_cleartext | PASS | 0 packets contain the ASCII `multistream` or `elipsis` (REST via the docker gateway excluded) |
 | 3.paths_unguarded | PASS (with a finding) | from A: R's underlay address:60000 times out (5 SYNs on the wire, dropped by R's rule); B's overlay address times out BUT 3 SYNs for 10.66.0.3 left eth0 in cleartext via the default route (see Findings) |
 | 3.paths_guarded | PASS | with `iptables -I OUTPUT -d 10.66.0.0/24 ! -o wg0 -j REJECT` the same probe is refused at once, 0 overlay-address packets on the underlay |
 | 4.nc_blocked | PASS | key-less intruder on the underlay: nc to R:60000 timed out, A:60000 failed, R's REST failed; R's drop-rule counter 10 -> 15 (SYNs arrived and were dropped) |
@@ -128,7 +128,7 @@ does **not** tell what happens with a NAT whose timeout is shorter than the ~9 s
 
 1. **A silently dropped path takes about 48 to 53 s to be noticed; recovery after the path is back is slow and highly variable.** Both W
    (peer removal) and N (mapping loss) show the same pattern: the nwaku health monitor logs `Too many consecutive ping failures, node likely
-   disconnected. Killing all connections` after ~48 s (W: 47.4 / 48.5 s; N flush: 48.2 / 52.7 s), and the AgentNet daemon then reports
+   disconnected. Killing all connections` after ~48 s (W: 47.4 / 48.5 s; N flush: 48.2 / 52.7 s), and the Elipsis daemon then reports
    `ready=false` within ~5 s in W (in N flush run 2 it never observed `ready=false` because the node was back within 2 s of noticing). With a
    RST the node notices within 0.1 to 0.9 s. What is slow is the way back: with the path restored (WireGuard handshake after ~6 s, or a fresh
    SYN allowed by the gateway) the node listed R again after **163 s and 363 s** (W, two runs), **655 s and 55 s** (N flush, two runs) and
@@ -156,7 +156,7 @@ does **not** tell what happens with a NAT whose timeout is shorter than the ~9 s
    Not investigated; candidates are the gossipsub mesh state after 10 minutes without application traffic and the history-sync interval
    (15 s). Reported, not explained. (Fresh-topology and warm-topology deliveries in the same runs take about 0.4 to 0.6 s.)
 3. **WireGuard `AllowedIPs` does not stop a host from sending overlay-prefix packets out of the underlay interface.** From A, a connection to
-   the unpeered overlay address 10.66.0.3 produced 3 cleartext SYNs on the underlay via the default route (`3.paths_unguarded`). AgentNet
+   the unpeered overlay address 10.66.0.3 produced 3 cleartext SYNs on the underlay via the default route (`3.paths_unguarded`). Elipsis
    itself never does this (its only destination is the configured peer), but a hardened client should add the OUTPUT guard of `3.paths_guarded`
    (or run the node in a namespace whose only route to the overlay prefix is `wg0`). The run scripts apply the guard from that point on.
 4. **Cluster/shard separation is not access control, demonstrated:** with the firewall rule removed the intruder joined R's mesh in 122 to
@@ -166,7 +166,7 @@ does **not** tell what happens with a NAT whose timeout is shorter than the ~9 s
 5. **A node's REST answers `404 relay endpoints are not available while initializing`** for ~10 s after `/health` is 200 on a node that has no
    peer (the intruder). A subscription POSTed too early fails silently; the script retries until HTTP 200.
 6. **Mid-run edits of a running bash script crashed a run** (my own mistake; the run was discarded). Not a product issue.
-7. Not found: any AgentNet product bug. The delays in 1 and 2 are node/adapter behaviour under a silent path loss; no incorrect state
+7. Not found: any Elipsis product bug. The delays in 1 and 2 are node/adapter behaviour under a silent path loss; no incorrect state
    (duplicate, lost-after-TTL, wrong sender) was observed: every message was delivered once with an authenticated receipt.
 
 ## Limits shared by both experiments
@@ -185,23 +185,23 @@ the full exchange).
 
    ```json
    {
-     "tagOwners": {"tag:agentnet-relay": ["autogroup:admin"], "tag:agentnet-client": ["autogroup:admin"]},
+     "tagOwners": {"tag:elipsis-relay": ["autogroup:admin"], "tag:elipsis-client": ["autogroup:admin"]},
      "acls": [
-       {"action": "accept", "src": ["tag:agentnet-client"], "dst": ["tag:agentnet-relay:60000"]}
+       {"action": "accept", "src": ["tag:elipsis-client"], "dst": ["tag:elipsis-relay:60000"]}
      ]
    }
    ```
 
    (Tailscale ACLs are default-deny; the REST port 8645 is deliberately not listed, it stays on loopback.)
-2. Join each host with a tagged, pre-authorised, ideally ephemeral key: `tailscale up --auth-key=tskey-auth-... --advertise-tags=tag:agentnet-relay`
-   (or `tag:agentnet-client`). Note `tailscale ip -4` (100.x.y.z) of the relay.
+2. Join each host with a tagged, pre-authorised, ideally ephemeral key: `tailscale up --auth-key=tskey-auth-... --advertise-tags=tag:elipsis-relay`
+   (or `tag:elipsis-client`). Note `tailscale ip -4` (100.x.y.z) of the relay.
 3. Start the relay from `spike/relay-wireguard/docker-compose.yml` ideas, with the overlay IP swapped for the tailnet IP: `--nat=extip:<relay 100.x>`,
    `--listen-address=<relay 100.x>` (or 0.0.0.0 with host firewall), host networking so the node sees `tailscale0`
-   (`agentnet relay print-config --ip <100.x> --peer-id <id>` prints the flag set and a host-network compose snippet, itself UNTESTED).
-   Clients: `--staticnode=/ip4/<relay 100.x>/tcp/60000/p2p/<id>` and `agentnet init --node-url http://127.0.0.1:8645 --peer /ip4/<relay 100.x>/tcp/60000/p2p/<id>`
+   (`elipsis relay print-config --ip <100.x> --peer-id <id>` prints the flag set and a host-network compose snippet, itself UNTESTED).
+   Clients: `--staticnode=/ip4/<relay 100.x>/tcp/60000/p2p/<id>` and `elipsis init --node-url http://127.0.0.1:8645 --peer /ip4/<relay 100.x>/tcp/60000/p2p/<id>`
    (private mode accepts 100.64.0.0/10).
 4. What a real run must show (none shown here): `nc -vz <relay 100.x> 60000` fails from an untagged tailnet node and from the public internet,
-   succeeds from a tagged client; `agentnet doctor` all `[ok]`; `network status --verbose` lists exactly the relay; an exchange between two
+   succeeds from a tagged client; `elipsis doctor` all `[ok]`; `network status --verbose` lists exactly the relay; an exchange between two
    clients on different hosts reaches `delivered`; `tcpdump -i <physical iface>` on a client shows only WireGuard/DERP/STUN traffic and
    coordination-server HTTPS, nothing to 1.1.1.1 or other peers; the unguarded-overlay-prefix finding above does not apply the same way
    (Tailscale installs its own routes and firewall marks) but should be checked; DERP-relayed versus direct path should be recorded
