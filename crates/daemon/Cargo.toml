@@ -7,6 +7,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["crypto-openssl"]
+crypto-openssl = ["agentnet-core/crypto-openssl", "agentnet-mcp/crypto-openssl"]
+crypto-rust = ["agentnet-core/crypto-rust", "agentnet-mcp/crypto-rust"]
+
 [dependencies]
 agentnet-core.workspace = true
 agentnet-mcp.workspace = true
@@ -39,6 +44,10 @@ path = "examples/mock_harness.rs"
 [[example]]
 name = "embed"
 path = "examples/embed.rs"
+
+[[example]]
+name = "bench_native"
+path = "examples/bench_native.rs"
 
 [lints]
 workspace = true

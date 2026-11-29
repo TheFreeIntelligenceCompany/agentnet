@@ -11,6 +11,11 @@ publish.workspace = true
 name = "agentnet-acceptance"
 path = "src/main.rs"
 
+[features]
+default = ["crypto-openssl"]
+crypto-openssl = ["agentnet-core/crypto-openssl", "agentnet-daemon/crypto-openssl"]
+crypto-rust = ["agentnet-core/crypto-rust", "agentnet-daemon/crypto-rust"]
+
 [dependencies]
 agentnet-core.workspace = true
 agentnet-daemon.workspace = true
