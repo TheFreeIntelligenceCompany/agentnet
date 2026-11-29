@@ -124,6 +124,7 @@ const REACK_DELAY_MAX_MS: i64 = 5_000;
 
 enum MsgTx {
     Blocked,
+    Rejected,
     Duplicate {
         reacked: bool,
     },
@@ -237,9 +238,11 @@ impl Node {
             }
             Err(OpenError::SenderRevoked) => {
                 // A revoked identity's messages are dropped like a blocked sender's.
+                // Cache in the bounded in-memory ring because `SenderRevoked` can
+                // originate during issuer-certificate lookup before signature verification.
                 self.metrics.inc("drop.blocked");
                 self.metrics.inc("open_error.sender_revoked");
-                self.mark_transport_seen(frame);
+                self.mark_ephemeral_seen(frame);
                 return FrameOutcome::Blocked;
             }
             Err(OpenError::NotForUs) => {
@@ -252,9 +255,11 @@ impl Node {
                 return FrameOutcome::Deferred;
             }
             Err(e @ (OpenError::Expired | OpenError::TtlTooLong)) => {
+                // Strangers with embedded certificates can mint expired/over-TTL
+                // frames; cache in the bounded ring to avoid SQLite write amplification.
                 self.metrics
                     .inc(&format!("open_error.{}", open_error_kind(&e)));
-                self.mark_transport_seen(frame);
+                self.mark_ephemeral_seen(frame);
                 return FrameOutcome::Invalid;
             }
             Err(e) => {
@@ -375,7 +380,7 @@ impl Node {
         // 5. one transaction
         let res = self
             .store
-            .tx(|tx| self.persist_message(tx, &env, trust, now, &digest));
+            .tx(|tx| self.persist_message(tx, &env, now, &digest));
         let res = match res {
             Ok(r) => r,
             Err(_) => return self.store_failure(),
@@ -386,6 +391,11 @@ impl Node {
                 self.metrics.inc("drop.blocked");
                 self.mark_transport_seen(frame);
                 FrameOutcome::Blocked
+            }
+            MsgTx::Rejected => {
+                self.metrics.inc("drop.rejected_unknown_sender");
+                self.mark_transport_seen(frame);
+                FrameOutcome::Rejected
             }
             MsgTx::InboxFull => {
                 self.metrics.inc("inbox.full_refused");
@@ -441,26 +451,28 @@ impl Node {
         FrameOutcome::StoreFailure
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn persist_message(
         &self,
         tx: &Transaction<'_>,
         env: &Envelope,
-        initial_trust: Trust,
         now: i64,
         digest: &[u8; 32],
     ) -> Result<MsgTx, StoreError> {
         // Re-check current trust/revocation inside the write transaction to
-        // eliminate TOCTOU against concurrent block/revocation operations.
+        // eliminate TOCTOU against concurrent contact removal, downgrade,
+        // block, or revocation operations.
         let trust = match self.load_contact(tx, &env.sender)? {
             Some(row) => row.trust,
             None if Self::is_revoked(tx, &env.sender)? => Trust::Blocked,
-            None => initial_trust,
+            None => Trust::Unknown,
         };
         if trust == Trust::Blocked {
             return Ok(MsgTx::Blocked);
         }
         let policy = self.config.policy.unknown_senders;
+        if trust != Trust::Trusted && policy == UnknownSenders::Reject {
+            return Ok(MsgTx::Rejected);
+        }
         let quarantine = trust != Trust::Trusted && policy == UnknownSenders::Quarantine;
         let skew = self.open_limits.clock_skew_ms;
         let hold = !quarantine
@@ -736,6 +748,16 @@ impl Node {
         let now = self.now();
         let sender = env.sender.to_string();
         let res = self.store.tx(|tx| {
+            // Re-check current contact trust inside the write transaction so a
+            // concurrent remove/downgrade/block prevents applying a stale ACK.
+            let current_trust = match self.load_contact(tx, &env.sender)? {
+                Some(row) => row.trust,
+                None if Self::is_revoked(tx, &env.sender)? => Trust::Blocked,
+                None => Trust::Unknown,
+            };
+            if current_trust != Trust::Trusted {
+                return Ok(AckTx::Ignored("untrusted"));
+            }
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO seen (sender, message_id, expires_at) VALUES (?1, ?2, ?3)",
                 params![sender, env.message_id, env.expires_at],

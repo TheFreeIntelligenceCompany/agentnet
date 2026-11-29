@@ -347,13 +347,24 @@ async fn hostile_bucket_flood_does_not_starve_legitimate_delivery_or_bloat_sqlit
     }
     node_a.step_send().await.unwrap();
 
-    // Blast all 700 hostile frames directly into B's ingest_frame, followed by
-    // a 2nd replay pass of the same 700 frames, while also ingesting A's 20 real messages.
+    // Blast hostile frames while interleaving legitimate delivery + replay pass.
     let t0 = Instant::now();
     let mut outcomes_not_for_us = 0usize;
     let mut outcomes_invalid = 0usize;
     let mut outcomes_dropped = 0usize;
-    for f in &flood_frames {
+    let mid = flood_frames.len() / 2;
+    for f in &flood_frames[..mid] {
+        match node_b.ingest_frame(f) {
+            FrameOutcome::NotForUs => outcomes_not_for_us += 1,
+            FrameOutcome::Invalid => outcomes_invalid += 1,
+            FrameOutcome::Dropped => outcomes_dropped += 1,
+            other => panic!("unexpected flood outcome: {other:?}"),
+        }
+    }
+    // Interleave B receiving A's 20 legitimate messages mid-flood.
+    let r = node_b.step_receive().await.unwrap();
+    assert_eq!(r.processed, 20);
+    for f in &flood_frames[mid..] {
         match node_b.ingest_frame(f) {
             FrameOutcome::NotForUs => outcomes_not_for_us += 1,
             FrameOutcome::Invalid => outcomes_invalid += 1,
@@ -370,9 +381,7 @@ async fn hostile_bucket_flood_does_not_starve_legitimate_delivery_or_bloat_sqlit
     }
     let flood_replay_ms = t1.elapsed().as_millis();
 
-    // Now B receives A's 20 legitimate frames and sends receipts back.
-    let r = node_b.step_receive().await.unwrap();
-    assert_eq!(r.processed, 20);
+    // B sends receipts back and A marks all 20 outbox messages delivered.
     node_b.step_send().await.unwrap();
     node_a.step_receive().await.unwrap();
 
@@ -382,7 +391,7 @@ async fn hostile_bucket_flood_does_not_starve_legitimate_delivery_or_bloat_sqlit
         .unwrap();
     assert_eq!(inbox.records.len(), 20, "all 20 legit messages must arrive");
 
-    // Check SQLite transport_seen row count: only the 20 legitimate messages
+    // Check SQLite transport_seen row count: ONLY the 20 legitimate messages
     // should have been persisted to disk — NOT the 700 unauthenticated flood frames!
     let db_seen_count: i64 = {
         let conn = rusqlite::Connection::open(tmp.path().join("b.db")).unwrap();
@@ -398,10 +407,9 @@ async fn hostile_bucket_flood_does_not_starve_legitimate_delivery_or_bloat_sqlit
     assert_eq!(outcomes_not_for_us, 100);
     assert_eq!(outcomes_invalid, 400);
     assert_eq!(outcomes_dropped, 200);
-    assert!(
-        db_seen_count <= 25,
-        "hostile unauthenticated flood frames bloated SQLite transport_seen to {db_seen_count} rows \
-         (expected <= 25 for 20 legit messages — disk fsync write amplification!)"
+    assert_eq!(
+        db_seen_count, 20,
+        "hostile unauthenticated flood frames wrote to SQLite transport_seen ({db_seen_count} != 20)"
     );
 }
 
@@ -593,7 +601,7 @@ async fn obsolete_isolation_publish_does_not_stamp_resealed_outbox_row() {
             150_000
         }
         fn max_history_window_ns(&self) -> i64 {
-            86_400_000_000_000
+            30 * 86_400_000_000_000
         }
     }
 
@@ -718,6 +726,7 @@ async fn history_sync_empty_page_poisoning_aborts_promptly() {
             Ok(HistoryPage {
                 frames: Vec::new(),
                 next_cursor: Some(format!("fresh-empty-cursor-{n}")),
+                filtered_count: 0,
             })
         }
         async fn status(&self) -> TransportStatus {
@@ -730,7 +739,7 @@ async fn history_sync_empty_page_poisoning_aborts_promptly() {
             150_000
         }
         fn max_history_window_ns(&self) -> i64 {
-            86_400_000_000_000
+            30 * 86_400_000_000_000
         }
     }
 
@@ -829,4 +838,230 @@ fn revocation_within_forward_clock_skew_verifies() {
         .expect("revocation within +120s forward clock skew must verify");
     assert_eq!(verified.address, id.address());
     assert_eq!(verified.reason, "clock skew test");
+}
+
+/// Regression test (Astra High #2 & Fable M3):
+/// 1. A Store returning > 8 client-filtered pages (`filtered_count > 0`,
+///    `frames.is_empty()`) followed by a real message MUST NOT falsely trip the
+///    empty-page guard; it must advance and deliver the message.
+/// 2. A Store returning `TransportError::RateLimited` mid-pagination (both
+///    transiently and across a full pass) MUST resume from its saved cursor
+///    instead of restarting from the old watermark and starving later pages.
+#[tokio::test]
+async fn history_sync_recovers_past_rate_limiting_and_client_filtered_pages() {
+    use agentnet_transport::{
+        HistoryPage, HistoryQuery, PublishReceipt, Transport, TransportError, TransportStatus,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = Arc::new(MockClock::new(BASE_MS * 1_000_000));
+    let id_a = Identity::generate(BASE_MS).unwrap();
+    let id_b = Identity::generate(BASE_MS).unwrap();
+    let b_rec = id_b.contact_record().to_document();
+    let vc_b = VerifiedContact::parse_and_verify(&b_rec, BASE_MS).unwrap();
+
+    let env = Envelope::new(
+        id_a.address(),
+        id_b.address(),
+        MESSAGE_TYPE_MESSAGE,
+        "recovered past filtered pages and 429".into(),
+        BASE_MS,
+        3_600_000,
+    )
+    .unwrap();
+    let wire = default_protection()
+        .seal(&id_a, &vc_b, &env, BASE_MS, 150_000)
+        .unwrap();
+    let final_frame = InboundFrame {
+        topic: id_b.address().inbox_topic(),
+        payload: wire,
+        timestamp_ns: BASE_MS * 1_000_000,
+        transport_id: [0x99; 32],
+        source: FrameSource::History,
+    };
+
+    struct FilteredAndThrottledTransport {
+        final_frame: InboundFrame,
+        rl_remaining: Arc<AtomicUsize>,
+        seen_initial_queries: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for FilteredAndThrottledTransport {
+        async fn subscribe(&self, _topic: &ContentTopic) -> Result<(), TransportError> {
+            Ok(())
+        }
+        async fn publish(
+            &self,
+            _topic: &ContentTopic,
+            _payload: &[u8],
+        ) -> Result<PublishReceipt, TransportError> {
+            Ok(PublishReceipt {
+                transport_id: [0; 32],
+                timestamp_ns: BASE_MS * 1_000_000,
+            })
+        }
+        async fn poll(&self, _topic: &ContentTopic) -> Result<Vec<InboundFrame>, TransportError> {
+            Ok(Vec::new())
+        }
+        async fn history(&self, query: &HistoryQuery) -> Result<HistoryPage, TransportError> {
+            let page_idx: usize = match query.cursor.as_deref() {
+                None => {
+                    self.seen_initial_queries.fetch_add(1, Ordering::SeqCst);
+                    0
+                }
+                Some(c) => c.strip_prefix("p-").unwrap().parse().unwrap(),
+            };
+            // On page 10, return 6 consecutive RateLimited responses so pass 1
+            // exhausts its 4 in-pass retries, saves HistoryResume, and pass 2
+            // resumes right at page 10 without re-querying cursor=None!
+            if page_idx == 10 {
+                let rem = self.rl_remaining.load(Ordering::SeqCst);
+                if rem > 0 {
+                    self.rl_remaining.fetch_sub(1, Ordering::SeqCst);
+                    return Err(TransportError::RateLimited("429 store busy".into()));
+                }
+            }
+            // Pages 0..12 are client-filtered non-empty pages (`filtered_count = 4`).
+            if page_idx < 12 {
+                Ok(HistoryPage {
+                    frames: Vec::new(),
+                    next_cursor: Some(format!("p-{}", page_idx + 1)),
+                    filtered_count: 4,
+                })
+            } else {
+                Ok(HistoryPage {
+                    frames: vec![self.final_frame.clone()],
+                    next_cursor: None,
+                    filtered_count: 0,
+                })
+            }
+        }
+        async fn status(&self) -> TransportStatus {
+            TransportStatus {
+                ready: true,
+                ..Default::default()
+            }
+        }
+        fn max_payload_len(&self, _topic: &ContentTopic) -> usize {
+            150_000
+        }
+        fn max_history_window_ns(&self) -> i64 {
+            30 * 86_400_000_000_000
+        }
+    }
+
+    let rl_remaining = Arc::new(AtomicUsize::new(6));
+    let seen_initial_queries = Arc::new(AtomicUsize::new(0));
+    let node_b = Node::open(
+        id_b,
+        &tmp.path().join("b.db"),
+        Arc::new(FilteredAndThrottledTransport {
+            final_frame,
+            rl_remaining: rl_remaining.clone(),
+            seen_initial_queries: seen_initial_queries.clone(),
+        }),
+        NodeConfig::default(),
+        clock,
+    )
+    .unwrap();
+    node_b
+        .add_contact(AddContactRequest {
+            contact_record: id_a.contact_record().to_document(),
+            expected_address: Some(id_a.address().to_string()),
+            alias: Some("alice".into()),
+            trust: Some(agentnet_core::api::Trust::Trusted),
+        })
+        .await
+        .unwrap();
+
+    // Pass 1 reaches page 10 (> 8 filtered pages!) and stops after exhausting
+    // in-pass 429 retries, saving its resume cursor.
+    let rep1 = node_b.step_history_sync().await.unwrap();
+    assert!(!rep1.completed);
+    assert_eq!(seen_initial_queries.load(Ordering::SeqCst), 1);
+
+    // Pass 2 resumes directly at page 10 (does NOT restart from cursor=None),
+    // clears the remaining 429 via in-pass retry, and delivers page 12!
+    let rep2 = node_b.step_history_sync().await.unwrap();
+    assert!(rep2.completed, "pass 2 should complete: {:?}", rep2.error);
+    assert_eq!(
+        seen_initial_queries.load(Ordering::SeqCst),
+        1,
+        "resumed pass must continue from saved cursor instead of restarting from watermark"
+    );
+    let inbox = node_b
+        .read_inbox(ReadInboxRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(inbox.records.len(), 1);
+    assert_eq!(
+        inbox.records[0].body,
+        "recovered past filtered pages and 429"
+    );
+}
+
+/// Regression test (Astra Pre-existing High): `persist_message` must enforce
+/// `unknown_senders = "reject"` and absent-contact resolution (`Trust::Unknown`)
+/// atomically inside the write transaction.
+#[tokio::test]
+async fn unknown_senders_reject_enforces_removed_contact_atomically() {
+    use agentnet_core::config::UnknownSenders;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let clock = Arc::new(MockClock::new(BASE_MS * 1_000_000));
+    let net = MockNetwork::with_clock((*clock).clone());
+    let id_a = Identity::generate(BASE_MS).unwrap();
+    let id_b = Identity::generate(BASE_MS).unwrap();
+    let vc_b =
+        VerifiedContact::parse_and_verify(&id_b.contact_record().to_document(), BASE_MS).unwrap();
+
+    let mut cfg = NodeConfig::default();
+    cfg.policy.unknown_senders = UnknownSenders::Reject;
+    let node_b = Node::open(
+        id_b,
+        &tmp.path().join("b.db"),
+        Arc::new(net.endpoint()),
+        cfg,
+        clock,
+    )
+    .unwrap();
+    // Add Alice as Trusted, then remove her before ingesting her message.
+    node_b
+        .add_contact(AddContactRequest {
+            contact_record: id_a.contact_record().to_document(),
+            expected_address: Some(id_a.address().to_string()),
+            alias: Some("alice".into()),
+            trust: Some(agentnet_core::api::Trust::Trusted),
+        })
+        .await
+        .unwrap();
+    node_b.remove_contact(&id_a.address().to_string()).unwrap();
+
+    let env = Envelope::new(
+        id_a.address(),
+        vc_b.address,
+        MESSAGE_TYPE_MESSAGE,
+        "from removed contact".into(),
+        BASE_MS,
+        3_600_000,
+    )
+    .unwrap();
+    let wire = default_protection()
+        .seal(&id_a, &vc_b, &env, BASE_MS, 150_000)
+        .unwrap();
+    let frame = InboundFrame {
+        topic: vc_b.address.inbox_topic(),
+        payload: wire,
+        timestamp_ns: BASE_MS * 1_000_000,
+        transport_id: [0x55; 32],
+        source: FrameSource::Live,
+    };
+    assert_eq!(node_b.ingest_frame(&frame), FrameOutcome::Rejected);
+    let inbox = node_b
+        .read_inbox(ReadInboxRequest::default())
+        .await
+        .unwrap();
+    assert!(inbox.records.is_empty());
 }

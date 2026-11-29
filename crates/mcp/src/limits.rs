@@ -67,15 +67,18 @@ pub fn is_valid_session(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_SESSION_LEN && s.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
-/// True if `s` is a syntactically valid id (see [`ID_PATTERN`]). Rejects dot
-/// path-traversal segments `.` and `..`.
+/// True if `s` is a syntactically valid id (see [`ID_PATTERN`]).
 pub fn is_valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_ID_LEN
-        && s != "."
-        && s != ".."
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
+}
+
+/// True if `s` is a valid URI path-segment id: satisfies [`is_valid_id`] and
+/// rejects RFC 3986 dot-segments `.` and `..`.
+pub fn is_valid_uri_id(s: &str) -> bool {
+    is_valid_id(s) && s != "." && s != ".."
 }
 
 /// True if `s` looks like an agent address (see [`ADDRESS_PATTERN`]).

@@ -1,68 +1,74 @@
-=== AFTER-FIXES ADVERSARIAL FUZZ + FLOOD DOS RUN ===
-2026-11-29T15:37:39Z
+=== Adversarial Fuzzing & Hardening Verification (macOS arm64, after review2 fixes) ===
+Date: 2026-11-29T16:42:43Z
 
---- agentnet-core ---
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.58s
+--- agentnet-core adversarial_fuzz ---
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.70s
      Running tests/adversarial_fuzz.rs (target/debug/deps/adversarial_fuzz-7a81d1a1309d5615)
 
-running 9 tests
+running 11 tests
 proptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs
 proptest: FileFailurePersistence::SourceParallel set, but failed to find lib.rs or main.rs
 test adversarial_corpus_crypto_and_address_boundaries ... ok
-test revocation_within_forward_clock_skew_verifies ... ok
 test fuzz_mutated_sealed_frame_never_verifies_or_panics ... ok
-test far_future_created_at_is_rejected_and_cached_not_deferred_forever ... ok
+test revocation_within_forward_clock_skew_verifies ... ok
 test history_sync_empty_page_poisoning_aborts_promptly ... ok
+test far_future_created_at_is_rejected_and_cached_not_deferred_forever ... ok
 test obsolete_isolation_publish_does_not_stamp_resealed_outbox_row ... ok
+test unknown_senders_reject_enforces_removed_contact_atomically ... ok
 test fuzz_untrusted_crypto_parsers_never_panic ... ok
 test mid_transaction_sqlite_abort_rolls_back_atomically_and_recovers_once ... ok
-FLOOD_BENCH: pass1=23ms replay=0ms not_for_us=100 invalid=400 dropped=200 sqlite_transport_seen_rows=20
+FLOOD_BENCH: pass1=292ms replay=0ms not_for_us=100 invalid=400 dropped=200 sqlite_transport_seen_rows=20
+test history_sync_recovers_past_rate_limiting_and_client_filtered_pages ... ok
 test hostile_bucket_flood_does_not_starve_legitimate_delivery_or_bloat_sqlite ... ok
 
-test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.85s
 
 
---- agentnet-transport (adversarial_fuzz + wire/queue unit tests) ---
-   Compiling agentnet-transport v0.1.0 (/Users/dennison/develop/FIC-elipsis/crates/transport)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.32s
-     Running tests/adversarial_fuzz.rs (target/debug/deps/adversarial_fuzz-89cd07d4d3e9eea3)
+--- agentnet-transport adversarial_fuzz (all-features) ---
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.37s
+     Running tests/adversarial_fuzz.rs (target/debug/deps/adversarial_fuzz-0ed84f9db01e54ad)
 
-running 7 tests
+running 9 tests
 test fuzz_transport_config_and_content_topic_boundaries ... ok
 test fuzz_store_db_extreme_timestamps_and_hostile_queries ... ok
 test store_db_pagination_oracle_through_store_codec ... ok
 test store_db_flood_on_one_topic_does_not_evict_quiet_bucket ... ok
 test native_relay_rate_limits_excessive_store_queries_without_starving_honest_peer ... ok
 test fuzz_waku_proto_and_varint_codecs_never_panic_or_oom ... ok
-CLIENT_QUEUE_FLOOD: inbox_survived=5/5 disc_buffered=76 queue_dropped=0
+test store_db_unique_topic_spray_preserves_inbox_and_stays_fast ... ok
+test native_relay_shutdown_drains_archive_writes_without_deadlock ... ok
+CLIENT_QUEUE_FLOOD: inbox_survived=5/5 disc_buffered=77 queue_dropped=0
 test native_client_discovery_flood_does_not_evict_inbox_frames ... ok
 
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.24s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.25s
 
-   Compiling agentnet-transport v0.1.0 (/Users/dennison/develop/FIC-elipsis/crates/transport)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.57s
-     Running unittests src/lib.rs (target/debug/deps/agentnet_transport-554c863ef82ef213)
 
-running 1 test
+--- agentnet-transport unit tests (queue_tests + peer_rate_limiter + wire chunk invariance) ---
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.31s
+     Running unittests src/lib.rs (target/debug/deps/agentnet_transport-45d9eb24062d8d5b)
+
+running 4 tests
+test waku_native::relay::tests::peer_rate_limiter_enforces_burst_refill_and_cap ... ok
+test waku_native::queue_tests::push_frame_replaces_full_topic_before_global_eviction ... ok
 test waku_native::queue_tests::push_frame_evicts_largest_topic_and_preserves_quiet_inbox ... ok
-
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 101 filtered out; finished in 0.00s
-
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
-     Running unittests src/lib.rs (target/debug/deps/agentnet_transport-554c863ef82ef213)
-
-running 1 test
 test logos_rest::wire::tests::relay_stream_is_chunk_boundary_invariant_across_hostile_elements ... ok
 
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 101 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 100 filtered out; finished in 0.02s
 
 
---- agentnet-daemon ---
-   Compiling agentnet-transport v0.1.0 (/Users/dennison/develop/FIC-elipsis/crates/transport)
-   Compiling agentnet-core v0.1.0 (/Users/dennison/develop/FIC-elipsis/crates/core)
-   Compiling agentnet-mcp v0.1.0 (/Users/dennison/develop/FIC-elipsis/crates/mcp)
+--- agentnet-transport feature-matrix test (waku-native only) ---
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.21s
+     Running tests/adversarial_fuzz.rs (target/debug/deps/adversarial_fuzz-e71677842054f2a2)
+
+running 1 test
+test store_db_unique_topic_spray_preserves_inbox_and_stays_fast ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.25s
+
+
+--- agentnet-daemon adversarial_fuzz ---
    Compiling agentnet-daemon v0.1.0 (/Users/dennison/develop/FIC-elipsis/crates/daemon)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.81s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.14s
      Running tests/adversarial_fuzz.rs (target/debug/deps/adversarial_fuzz-7463cbfca2b34cf9)
 
 running 4 tests
@@ -74,14 +80,22 @@ test control_socket_survives_slowloris_and_bad_auth_storm ... ok
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
 
 
---- agentnet-mcp ---
-   Compiling agentnet-core v0.1.0 (/Users/dennison/develop/FIC-elipsis/crates/core)
-   Compiling agentnet-mcp v0.1.0 (/Users/dennison/develop/FIC-elipsis/crates/mcp)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.67s
+--- agentnet-mcp adversarial_fuzz ---
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.32s
      Running tests/adversarial_fuzz.rs (target/debug/deps/adversarial_fuzz-34c0a1c51029f5f6)
 
 running 1 test
 test fuzz_mcp_uri_and_limit_parsers_never_panic_and_hold_invariants ... ok
 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+
+--- agentnet-cli relay print-config validation ---
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.33s
+     Running tests/cli.rs (target/debug/deps/cli-778de2397356d0c7)
+
+running 1 test
+test relay_print_config_has_the_verified_flags_and_marks_tailscale_untested ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 32 filtered out; finished in 1.88s
 

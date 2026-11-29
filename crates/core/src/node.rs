@@ -128,6 +128,18 @@ pub struct NodeOptions {
     pub generation_sidecar: Option<PathBuf>,
 }
 
+/// Preserved in-progress history pagination position across temporary Store
+/// throttling (`429`) so a healthy client resumes from its last cursor instead
+/// of restarting from the old watermark on every pass.
+#[derive(Clone, Debug)]
+struct HistoryResume {
+    topic: ContentTopic,
+    window_start_ns: i64,
+    window_end_ns: i64,
+    cursor: Option<String>,
+    started_ms: i64,
+}
+
 /// The agent engine. Create with [`Node::open`].
 pub struct Node {
     pub(crate) identity: Identity,
@@ -157,6 +169,7 @@ pub struct Node {
     pub(crate) disc_topics: Vec<(String, ContentTopic)>,
     pub(crate) advert_limits: AdvertLimits,
     pub(crate) ephemeral_seen: Mutex<crate::ingest::EphemeralSeen>,
+    history_resume: Mutex<Option<HistoryResume>>,
     disc_subscribed: Mutex<HashSet<ContentTopic>>,
     subscribed: AtomicBool,
     last_live_poll_at: AtomicI64,
@@ -366,6 +379,7 @@ impl Node {
             disc_topics,
             advert_limits,
             ephemeral_seen: Mutex::new(crate::ingest::EphemeralSeen::default()),
+            history_resume: Mutex::new(None),
             disc_subscribed: Mutex::new(HashSet::new()),
             subscribed: AtomicBool::new(false),
             last_live_poll_at: AtomicI64::new(0),
@@ -842,12 +856,34 @@ impl Node {
                 targets.push((t.clone(), d_start));
             }
         }
+        const MAX_RATE_LIMIT_RETRIES: u32 = 4;
+        let saved_resume = self
+            .history_resume
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let pass_started_ms = saved_resume.as_ref().map_or(now, |r| r.started_ms.min(now));
+        let mut pending_resume = saved_resume;
         let mut pages = 0usize;
         for (topic, topic_start_ns) in targets {
             let mut ws = topic_start_ns;
+            let mut initial_we: Option<i64> = None;
+            let mut initial_cursor: Option<String> = None;
+            if let Some(ref res) = pending_resume {
+                if res.topic != topic {
+                    // Already completed this earlier topic before throttling.
+                    continue;
+                }
+                ws = res.window_start_ns;
+                initial_we = Some(res.window_end_ns.min(end_ns));
+                initial_cursor = res.cursor.clone();
+                pending_resume = None;
+            }
             loop {
-                let we = ws.saturating_add(max_window).min(end_ns);
-                let mut cursor: Option<String> = None;
+                let we = initial_we
+                    .take()
+                    .unwrap_or_else(|| ws.saturating_add(max_window).min(end_ns));
+                let mut cursor: Option<String> = initial_cursor.take();
                 let mut seen_cursors: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
                 let mut consecutive_empty: usize = 0;
@@ -864,19 +900,46 @@ impl Node {
                         cursor: cursor.clone(),
                         limit: HISTORY_PAGE_LIMIT,
                     };
-                    let page = match self.transport.history(&q).await {
-                        Ok(p) => p,
-                        Err(e) => {
-                            self.metrics.inc(match e {
-                                TransportError::HistoryUnavailable(_) => "history.unavailable",
-                                TransportError::Isolation(_) => "history.isolation",
-                                _ => "history.error",
-                            });
-                            rep.error = Some(sanitize(&e.to_string()));
-                            return Ok(rep);
+                    let mut rl_attempt = 0u32;
+                    let page = loop {
+                        match self.transport.history(&q).await {
+                            Ok(p) => break p,
+                            Err(TransportError::RateLimited(msg)) => {
+                                self.metrics.inc("history.rate_limited");
+                                if rl_attempt < MAX_RATE_LIMIT_RETRIES {
+                                    let backoff_ms = 40u64 << rl_attempt;
+                                    rl_attempt += 1;
+                                    tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
+                                    continue;
+                                }
+                                *self
+                                    .history_resume
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = Some(HistoryResume {
+                                    topic: topic.clone(),
+                                    window_start_ns: ws,
+                                    window_end_ns: we,
+                                    cursor: cursor.clone(),
+                                    started_ms: pass_started_ms,
+                                });
+                                rep.error = Some(sanitize(&msg));
+                                return Ok(rep);
+                            }
+                            Err(e) => {
+                                self.metrics.inc(match e {
+                                    TransportError::HistoryUnavailable(_) => "history.unavailable",
+                                    TransportError::Isolation(_) => "history.isolation",
+                                    _ => "history.error",
+                                });
+                                rep.error = Some(sanitize(&e.to_string()));
+                                return Ok(rep);
+                            }
                         }
                     };
-                    if page.frames.is_empty() {
+                    // Count a page as genuinely empty only when the store returned
+                    // zero raw entries (pages whose entries were filtered out
+                    // client-side still make forward progress through the store).
+                    if page.frames.is_empty() && page.filtered_count == 0 {
                         consecutive_empty += 1;
                     } else {
                         consecutive_empty = 0;
@@ -914,7 +977,7 @@ impl Node {
             }
         }
         self.store
-            .tx(|tx| kv_set(tx, KV_HISTORY_WATERMARK, &now.to_string()))?;
+            .tx(|tx| kv_set(tx, KV_HISTORY_WATERMARK, &pass_started_ms.to_string()))?;
         self.history_needed.store(false, Ordering::SeqCst);
         self.metrics.inc("history.completed");
         rep.completed = true;

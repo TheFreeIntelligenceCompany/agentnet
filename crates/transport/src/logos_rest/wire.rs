@@ -510,8 +510,9 @@ pub(crate) fn parse_store_page(
             "store response is missing messages array".into(),
         ));
     };
+    let raw_count = messages.len();
     let mut counts = ParseCounts::default();
-    let mut frames = Vec::with_capacity(messages.len());
+    let mut frames = Vec::with_capacity(raw_count);
     for v in messages {
         let Ok(entry) = serde_json::from_value::<StoreEntry>(v) else {
             counts.malformed += 1;
@@ -562,10 +563,12 @@ pub(crate) fn parse_store_page(
         }
         other => other,
     };
+    let filtered_count = raw_count.saturating_sub(frames.len());
     Ok((
         HistoryPage {
             frames,
             next_cursor,
+            filtered_count,
         },
         counts,
     ))

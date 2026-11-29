@@ -647,7 +647,13 @@ impl Transport for LogosRestTransport {
         })?;
         match r.status {
             200..=299 => {}
-            404 | 408 | 429 | 500..=599 => {
+            429 => {
+                return Err(TransportError::RateLimited(format!(
+                    "store: node answered HTTP 429: {}",
+                    snippet(&r.body)
+                )))
+            }
+            404 | 408 | 500..=599 => {
                 return Err(TransportError::HistoryUnavailable(format!(
                     "store: node answered HTTP {}: {}",
                     r.status,

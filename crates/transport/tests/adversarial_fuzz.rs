@@ -14,26 +14,38 @@
 //! - `ContentTopic`, `LogosRestConfig`, and `NativeWakuConfig` adversarial
 //!   multiaddr / SSRF / DNS-smuggling inputs.
 
-#![cfg(feature = "waku-native")]
-
+#[cfg(feature = "waku-native")]
 use std::time::Duration;
 
-use agentnet_transport::logos_rest::{LogosRestConfig, NetworkMode};
+#[cfg(feature = "logos-rest")]
+use agentnet_transport::logos_rest::LogosRestConfig;
+#[cfg(feature = "waku-native")]
 use agentnet_transport::waku_common::waku_message_hash;
+#[cfg(any(feature = "logos-rest", feature = "waku-native"))]
+use agentnet_transport::waku_common::NetworkMode;
+#[cfg(feature = "waku-native")]
 use agentnet_transport::waku_native::proto::{
     MetadataCodec, StoreCodec, StoreQueryRequest, StoreQueryResponse, WakuMessage,
     WakuMetadataMessage, MAX_METADATA_BYTES, MAX_STORE_REQUEST_BYTES, METADATA_PROTOCOL,
     STORE_PROTOCOL,
 };
+#[cfg(feature = "waku-native")]
 use agentnet_transport::waku_native::store_db::{StoreDb, StoreDbLimits};
+#[cfg(feature = "waku-native")]
 use agentnet_transport::waku_native::{
     NativeRelayConfig, NativeWakuConfig, NativeWakuRelay, NativeWakuTransport,
 };
-use agentnet_transport::{ContentTopic, HistoryQuery, Transport};
+use agentnet_transport::ContentTopic;
+#[cfg(feature = "waku-native")]
+use agentnet_transport::{HistoryQuery, Transport, TransportError};
+#[cfg(feature = "waku-native")]
 use libp2p::request_response::Codec;
+#[cfg(feature = "waku-native")]
 use libp2p::StreamProtocol;
+#[cfg(feature = "waku-native")]
 use prost::Message;
 
+#[cfg(feature = "waku-native")]
 fn next_u64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
     let mut z = *state;
@@ -42,10 +54,12 @@ fn next_u64(state: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
+#[cfg(feature = "waku-native")]
 fn rng_bytes(state: &mut u64, len: usize) -> Vec<u8> {
     (0..len).map(|_| next_u64(state) as u8).collect()
 }
 
+#[cfg(feature = "waku-native")]
 fn encode_varint(mut v: u64) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
@@ -64,6 +78,7 @@ fn encode_varint(mut v: u64) -> Vec<u8> {
 
 /// Fuzz all Waku v2 protobuf decoders and varint length-prefixed stream codecs
 /// with 1,500 adversarial + random-mutated inputs. Must never panic or OOM.
+#[cfg(feature = "waku-native")]
 #[tokio::test]
 async fn fuzz_waku_proto_and_varint_codecs_never_panic_or_oom() {
     let mut seed = 0xA11C_E555_0001u64;
@@ -120,6 +135,7 @@ async fn fuzz_waku_proto_and_varint_codecs_never_panic_or_oom() {
 
 /// Fuzz `StoreDb::insert` and `StoreDb::query` with extreme timestamps,
 /// oversized `request_id`, overflowing windows, and malformed cursors.
+#[cfg(feature = "waku-native")]
 #[test]
 fn fuzz_store_db_extreme_timestamps_and_hostile_queries() {
     let db = StoreDb::open_in_memory(
@@ -214,6 +230,7 @@ fn fuzz_store_db_extreme_timestamps_and_hostile_queries() {
 /// Victim stores 20 offline messages in `inbox-01`. Attacker floods `inbox-00`
 /// with 200 messages against a 100-frame `retention_capacity`.
 /// Fair per-topic eviction MUST preserve all 20 of the victim's offline messages!
+#[cfg(feature = "waku-native")]
 #[test]
 fn store_db_flood_on_one_topic_does_not_evict_quiet_bucket() {
     let db = StoreDb::open_in_memory(
@@ -312,6 +329,7 @@ fn fuzz_transport_config_and_content_topic_boundaries() {
         );
     }
 
+    #[cfg(any(feature = "waku-native", feature = "logos-rest"))]
     let hostile_private_peers = [
         format!("/ip4/8.8.8.8/tcp/60000/p2p/{valid_peer}"),
         format!("/ip4/169.254.169.254/tcp/60000/p2p/{valid_peer}"),
@@ -325,30 +343,39 @@ fn fuzz_transport_config_and_content_topic_boundaries() {
         format!("/ip4/127.0.0.1/tcp/60000/p2p/{valid_peer}/p2p-circuit/p2p/{valid_peer}"),
         format!("/ip4/127.0.0.1/tcp/0/p2p/{valid_peer}"),
     ];
+    #[cfg(any(feature = "waku-native", feature = "logos-rest"))]
     for p in &hostile_private_peers {
-        let ncfg = NativeWakuConfig {
-            mode: NetworkMode::Private,
-            static_peers: vec![p.clone()],
-            ..NativeWakuConfig::default()
-        };
-        assert!(
-            ncfg.validate().is_err(),
-            "NativeWakuConfig private mode accepted hostile peer: {p}"
-        );
-        let lcfg = LogosRestConfig {
-            mode: NetworkMode::Private,
-            static_peers: vec![p.clone()],
-            ..LogosRestConfig::default()
-        };
-        // Note: logos_rest allows /ws in private mode only if literal private IP,
-        // so check public/DNS/relay-hop/zero-port/link-local rejections.
-        if !p.contains("/tcp/60000/ws/") && !p.contains("/tcp/60000/wss/") {
+        #[cfg(feature = "waku-native")]
+        {
+            let ncfg = NativeWakuConfig {
+                mode: NetworkMode::Private,
+                static_peers: vec![p.clone()],
+                ..NativeWakuConfig::default()
+            };
             assert!(
-                lcfg.validate().is_err(),
-                "LogosRestConfig private mode accepted hostile peer: {p}"
+                ncfg.validate().is_err(),
+                "NativeWakuConfig private mode accepted hostile peer: {p}"
             );
         }
+        #[cfg(feature = "logos-rest")]
+        {
+            let lcfg = LogosRestConfig {
+                mode: NetworkMode::Private,
+                static_peers: vec![p.clone()],
+                ..LogosRestConfig::default()
+            };
+            // Note: logos_rest allows /ws in private mode only if literal private IP,
+            // so check public/DNS/relay-hop/zero-port/link-local rejections.
+            if !p.contains("/tcp/60000/ws/") && !p.contains("/tcp/60000/wss/") {
+                assert!(
+                    lcfg.validate().is_err(),
+                    "LogosRestConfig private mode accepted hostile peer: {p}"
+                );
+            }
+        }
     }
+    #[cfg(not(any(feature = "waku-native", feature = "logos-rest")))]
+    let _ = valid_peer;
 }
 
 /// Live `NativeWakuRelay` + `NativeWakuTransport` cross-topic client 16 MiB
@@ -358,6 +385,7 @@ fn fuzz_transport_config_and_content_topic_boundaries() {
 /// Sender A delivers 5 legitimate inbox messages to B; then an attacker floods
 /// the discovery topic with ~18 MiB of frames before B polls.
 /// Fair largest-topic eviction MUST preserve all 5 of B's inbox frames!
+#[cfg(feature = "waku-native")]
 #[tokio::test]
 async fn native_client_discovery_flood_does_not_evict_inbox_frames() {
     let relay = NativeWakuRelay::start(NativeRelayConfig {
@@ -469,6 +497,7 @@ async fn native_client_discovery_flood_does_not_evict_inbox_frames() {
 /// Store v3 pagination oracle through the actual `StoreCodec` wire codec
 /// (Astra Codex #9): verifies forward AND backward pagination across tied
 /// timestamps, multiple limits, and wire-encoded size invariants.
+#[cfg(feature = "waku-native")]
 #[tokio::test]
 async fn store_db_pagination_oracle_through_store_codec() {
     let db = StoreDb::open_in_memory(
@@ -566,6 +595,7 @@ async fn store_db_pagination_oracle_through_store_codec() {
 /// Live `NativeWakuRelay` per-peer Store v3 rate-limit test:
 /// A single peer firing 80 back-to-back Store queries (exceeding `PEER_STORE_BURST = 64`)
 /// hits `429 Too Many Requests` without starving a second honest peer's Store query.
+#[cfg(feature = "waku-native")]
 #[tokio::test]
 async fn native_relay_rate_limits_excessive_store_queries_without_starving_honest_peer() {
     let relay = NativeWakuRelay::start(NativeRelayConfig {
@@ -608,27 +638,233 @@ async fn native_relay_rate_limits_excessive_store_queries_without_starving_hones
         limit: 10,
     };
 
-    // Fire 80 rapid Store queries from flooder; at least one must hit 429 rate limit.
-    let mut rate_limited = 0usize;
-    for _ in 0..80 {
-        if let Err(e) = flooder.history(&q).await {
-            if e.to_string().contains("429") {
+    // Fire 100 rapid Store queries from flooder while overlapping honest peer
+    // queries concurrently; flooder must hit `TransportError::RateLimited` (429)
+    // while every honest peer query succeeds.
+    let q_flood = q.clone();
+    let flood_fut = async {
+        let mut rate_limited = 0usize;
+        for _ in 0..100 {
+            if let Err(TransportError::RateLimited(_)) = flooder.history(&q_flood).await {
                 rate_limited += 1;
             }
         }
-    }
+        rate_limited
+    };
+    let honest_fut = async {
+        for _ in 0..5 {
+            honest
+                .history(&q)
+                .await
+                .expect("honest peer Store query must succeed while flooder is rate-limited");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let (rate_limited, ()) = tokio::join!(flood_fut, honest_fut);
     assert!(
         rate_limited > 0,
-        "expected per-peer Store rate limit (429) after 80 rapid queries, got 0"
+        "expected per-peer Store rate limit (TransportError::RateLimited) after 100 rapid queries, got 0"
     );
-
-    // Meanwhile, the second honest peer's Store query succeeds immediately.
-    honest
-        .history(&q)
-        .await
-        .expect("honest peer Store query must succeed while flooder is rate-limited");
 
     drop(flooder);
     drop(honest);
-    relay.shutdown().await;
+    tokio::time::timeout(Duration::from_secs(5), relay.shutdown())
+        .await
+        .expect("relay shutdown timed out");
+}
+
+/// Regression test (Fable H1 & H2 + Astra High #3):
+/// 1. Spraying `capacity` (500) unique fresh content topics MUST NOT invert
+///    fair eviction and shrink a legitimate 50-row inbox bucket.
+/// 2. Spraying thousands of unique topics at capacity stays `O(log T)` per
+///    insert with zero full-table `GROUP BY` rescans.
+#[cfg(feature = "waku-native")]
+#[test]
+fn store_db_unique_topic_spray_preserves_inbox_and_stays_fast() {
+    let pubsub = "/waku/2/rs/66/0";
+    let victim_topic = "/agentnet/1/inbox-01/proto";
+    let db = StoreDb::open_in_memory(
+        pubsub,
+        StoreDbLimits {
+            retention_seconds: 3600,
+            retention_capacity: 200,
+            max_clock_skew_seconds: 60,
+        },
+    )
+    .unwrap();
+    let base_ns: i64 = 1_700_000_000_000_000_000;
+
+    // 50 legitimate inbox messages.
+    for i in 0..50i64 {
+        let ts = base_ns + i * 1_000_000;
+        let payload = format!("victim-inbox-{i}").into_bytes();
+        let msg = WakuMessage {
+            payload: payload.clone(),
+            content_topic: victim_topic.into(),
+            version: Some(0),
+            timestamp: Some(ts),
+            meta: None,
+            proof: None,
+            ephemeral: Some(false),
+        };
+        let raw = msg.encode_to_vec();
+        let hash = waku_message_hash(pubsub, &payload, victim_topic, &[], ts);
+        assert!(db.insert(pubsub, &hash, &msg, &raw, ts).unwrap());
+    }
+
+    // Attacker sprays 500 messages each on a fresh unique content topic.
+    for i in 0..500i64 {
+        let ts = base_ns + 1_000_000_000 + i * 1_000_000;
+        let spray_topic = format!("/spray/1/t-{i}/proto");
+        let payload = format!("spray-{i}").into_bytes();
+        let msg = WakuMessage {
+            payload: payload.clone(),
+            content_topic: spray_topic.clone(),
+            version: Some(0),
+            timestamp: Some(ts),
+            meta: None,
+            proof: None,
+            ephemeral: Some(false),
+        };
+        let raw = msg.encode_to_vec();
+        let hash = waku_message_hash(pubsub, &payload, &spray_topic, &[], ts);
+        assert!(db.insert(pubsub, &hash, &msg, &raw, ts).unwrap());
+    }
+
+    let resp = db.query(&StoreQueryRequest {
+        request_id: "check-spray-victim".into(),
+        include_data: true,
+        pubsub_topic: Some(pubsub.into()),
+        content_topics: vec![victim_topic.into()],
+        time_start: None,
+        time_end: None,
+        message_hashes: vec![],
+        pagination_cursor: None,
+        pagination_forward: true,
+        pagination_limit: Some(100),
+    });
+    assert_eq!(resp.status_code, Some(200));
+    assert_eq!(
+        resp.messages.len(),
+        50,
+        "unique-topic spray shrank legitimate 50-row inbox bucket to {}/50!",
+        resp.messages.len()
+    );
+
+    // Performance sanity: 4,000 unique-topic inserts at capacity 2,000 must stay
+    // O(log T) per insert (no O(N) GROUP BY scan per insert).
+    let perf_db = StoreDb::open_in_memory(
+        pubsub,
+        StoreDbLimits {
+            retention_seconds: 3600,
+            retention_capacity: 2_000,
+            max_clock_skew_seconds: 60,
+        },
+    )
+    .unwrap();
+    let t0 = std::time::Instant::now();
+    for i in 0..4_000i64 {
+        let ts = base_ns + i * 1_000;
+        let topic = format!("/perf/1/u-{i}/proto");
+        let payload = b"p".to_vec();
+        let msg = WakuMessage {
+            payload: payload.clone(),
+            content_topic: topic.clone(),
+            version: Some(0),
+            timestamp: Some(ts),
+            meta: None,
+            proof: None,
+            ephemeral: Some(false),
+        };
+        let raw = msg.encode_to_vec();
+        let hash = waku_message_hash(pubsub, &payload, &topic, &[], ts);
+        perf_db.insert(pubsub, &hash, &msg, &raw, ts).unwrap();
+    }
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "unique-topic spray took {elapsed:?} for 4,000 inserts (possible O(N^2) rescan)"
+    );
+}
+
+/// Regression test (Astra High #1 + Fable M2): clean `NativeWakuRelay::shutdown`
+/// must neither deadlock when Store queries are in flight nor silently discard
+/// accepted archive inserts queued behind those queries.
+#[cfg(feature = "waku-native")]
+#[tokio::test]
+async fn native_relay_shutdown_drains_archive_writes_without_deadlock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("relay-store.sqlite3");
+
+    let relay = NativeWakuRelay::start(NativeRelayConfig {
+        listen_addrs: vec!["/ip4/127.0.0.1/tcp/0".into()],
+        cluster_id: 66,
+        shard: 0,
+        store_db_path: Some(db_path.clone()),
+        ..NativeRelayConfig::default()
+    })
+    .await
+    .unwrap();
+    let relay_addr = relay.multiaddrs()[0].clone();
+
+    let cfg = NativeWakuConfig {
+        static_peers: vec![relay_addr],
+        ..NativeWakuConfig::default()
+    };
+    let client = NativeWakuTransport::start(cfg).await.unwrap();
+    let topic = ContentTopic::new("/agentnet/1/inbox-07/proto").unwrap();
+    client.subscribe(&topic).await.unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if client.status().await.ready {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "client not ready");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Publish 25 messages and interleave Store queries right before shutting down.
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as i64;
+    let q = HistoryQuery {
+        topic: topic.clone(),
+        start_ns: now_ns - 60_000_000_000,
+        end_ns: now_ns + 60_000_000_000,
+        cursor: None,
+        limit: 50,
+    };
+    for i in 0..25u32 {
+        client
+            .publish(&topic, format!("persist-before-shutdown-{i}").as_bytes())
+            .await
+            .unwrap();
+        if i % 5 == 0 {
+            let _ = client.history(&q).await;
+        }
+    }
+    // Wait briefly for GossipSub frames to reach the relay swarm, fire one more
+    // Store query without awaiting its response, and immediately shut down.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let client = std::sync::Arc::new(client);
+    let q_client = client.clone();
+    let q_task = tokio::spawn(async move {
+        let _ = q_client.history(&q).await;
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    tokio::time::timeout(Duration::from_secs(5), relay.shutdown())
+        .await
+        .expect("relay shutdown deadlocked or timed out");
+    let _ = q_task.await;
+    drop(client);
+
+    // Reopen the SQLite archive and verify all 25 messages persisted cleanly.
+    let db = StoreDb::open_file(&db_path, "/waku/2/rs/66/0", StoreDbLimits::default()).unwrap();
+    let persisted = db.count().unwrap();
+    assert_eq!(
+        persisted, 25,
+        "clean relay shutdown lost queued archive writes: {persisted}/25 persisted"
+    );
 }

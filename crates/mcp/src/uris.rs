@@ -13,7 +13,7 @@
 
 use agentnet_core::api::ChangeHint;
 
-use crate::limits::{is_valid_cursor, is_valid_id, MAX_LIMIT, MIN_LIMIT};
+use crate::limits::{is_valid_cursor, is_valid_uri_id, MAX_LIMIT, MIN_LIMIT};
 
 pub const IDENTITY_URI: &str = "agentnet://identity";
 pub const INBOX_URI: &str = "agentnet://inbox";
@@ -84,7 +84,7 @@ pub fn parse(uri: &str) -> Result<ResourceRef, UriError> {
             let id = other
                 .strip_prefix(CONVERSATIONS_PREFIX)
                 .ok_or(UriError::NotFound)?;
-            if !is_valid_id(id) {
+            if !is_valid_uri_id(id) {
                 return Err(UriError::NotFound);
             }
             Ok(ResourceRef::Conversation {
@@ -199,7 +199,7 @@ pub fn is_subscribable(uri: &str) -> bool {
     matches!(uri, IDENTITY_URI | INBOX_URI | OUTBOX_URI | TRIGGERS_URI)
         || uri
             .strip_prefix(CONVERSATIONS_PREFIX)
-            .is_some_and(is_valid_id)
+            .is_some_and(is_valid_uri_id)
 }
 
 /// The resource a change hint refers to. `Events` has no MCP resource.
@@ -210,7 +210,7 @@ pub fn hint_uri(hint: &ChangeHint) -> Option<String> {
         ChangeHint::Triggers => Some(TRIGGERS_URI.to_string()),
         ChangeHint::Identity => Some(IDENTITY_URI.to_string()),
         ChangeHint::Conversation { conversation_id } => {
-            is_valid_id(conversation_id).then(|| conversation_uri(conversation_id))
+            is_valid_uri_id(conversation_id).then(|| conversation_uri(conversation_id))
         }
         ChangeHint::Events => None,
     }

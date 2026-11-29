@@ -966,40 +966,29 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 peer_id,
                 client_ip,
             } => {
-                let check_addr = |flag: &str, v: &str| -> CliResult<()> {
-                    if v.is_empty()
-                        || v.len() > 64
-                        || !v.bytes().all(|b| {
-                            b.is_ascii_alphanumeric() || matches!(b, b'.' | b':' | b'-' | b'_')
-                        })
-                    {
+                let check_ipv4 = |flag: &str, v: &str| -> CliResult<()> {
+                    if v.parse::<std::net::Ipv4Addr>().is_err() {
                         return Err(CliError::new(
                             exit::INVALID,
                             "invalid_argument",
-                            format!(
-                                "{flag} contains disallowed characters (expected an IP address)"
-                            ),
+                            format!("{flag} must be an IPv4 address (e.g. 10.0.0.5)"),
                         ));
                     }
                     Ok(())
                 };
                 if let Some(ref v) = ip {
-                    check_addr("--ip", v)?;
+                    check_ipv4("--ip", v)?;
                 }
                 if let Some(ref v) = client_ip {
-                    check_addr("--client-ip", v)?;
+                    check_ipv4("--client-ip", v)?;
                 }
                 if let Some(ref v) = peer_id {
-                    if v.is_empty()
-                        || v.len() > 128
-                        || !v
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                    {
+                    let is_base58 = |b: u8| matches!(b, b'1'..=b'9' | b'A'..=b'H' | b'J'..=b'N' | b'P'..=b'Z' | b'a'..=b'k' | b'm'..=b'z');
+                    if v.is_empty() || v.len() > 128 || !v.bytes().all(is_base58) {
                         return Err(CliError::new(
                             exit::INVALID,
                             "invalid_argument",
-                            "--peer-id contains disallowed characters (expected a libp2p peer ID)",
+                            "--peer-id must be a base58 libp2p peer ID",
                         ));
                     }
                 }

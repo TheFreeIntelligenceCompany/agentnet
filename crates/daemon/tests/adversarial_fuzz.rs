@@ -235,19 +235,37 @@ async fn control_socket_survives_slowloris_and_bad_auth_storm() {
     .await
     .unwrap();
     let mut line = String::new();
-    rd.read_line(&mut line).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), rd.read_line(&mut line))
+        .await
+        .expect("legit hello timed out")
+        .unwrap();
     assert!(line.contains("\"ok\":true"), "legit hello failed: {line}");
 
     wr.write_all(b"{\"id\":1,\"method\":\"get_identity\",\"params\":{}}\n")
         .await
         .unwrap();
     line.clear();
-    rd.read_line(&mut line).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), rd.read_line(&mut line))
+        .await
+        .expect("legit rpc timed out")
+        .unwrap();
     assert!(line.contains("\"result\""), "legit rpc failed: {line}");
 
-    // Wait past hello_timeout and verify slowloris clients were closed by the server.
+    // Wait past hello_timeout and assert the server closed slowloris connections
+    // (reaches EOF after any timeout error frame) without the client dropping them.
     tokio::time::sleep(Duration::from_millis(400)).await;
+    let mut closed_buf = Vec::new();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::io::AsyncReadExt::read_to_end(&mut stalled[0], &mut closed_buf),
+    )
+    .await
+    .expect("server did not close slowloris connection past hello_timeout")
+    .unwrap();
     drop(stalled);
     stop.cancel();
-    let _ = tokio::time::timeout(Duration::from_secs(5), srv).await;
+    tokio::time::timeout(Duration::from_secs(5), srv)
+        .await
+        .expect("daemon server did not shut down within 5s")
+        .unwrap();
 }

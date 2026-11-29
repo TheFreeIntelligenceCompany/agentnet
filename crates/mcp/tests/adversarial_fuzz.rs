@@ -4,7 +4,9 @@
 //!   under thousands of random, malformed, double-encoded, oversized, and
 //!   boundary inputs.
 
-use agentnet_mcp::limits::{is_valid_cursor, is_valid_id};
+use agentnet_mcp::limits::{
+    is_valid_cursor, is_valid_id, is_valid_uri_id, MAX_CURSOR_LEN, MAX_ID_LEN,
+};
 use agentnet_mcp::uris::{
     is_subscribable, parse, percent_decode, percent_encode, ResourceRef, UriError,
 };
@@ -99,8 +101,25 @@ fn fuzz_mcp_uri_and_limit_parsers_never_panic_and_hold_invariants() {
             "adversarial URI {u:?} unexpectedly parsed"
         );
     }
-    // Check `+10` specifically: Rust `u32::from_str("+10")` actually SUCCEEDS!
-    // Let's explicitly check whether `agentnet://inbox?limit=%2B10` parses or fails.
+    // Check dot-segment URI rejection vs opaque ID compatibility.
+    assert!(!is_valid_uri_id("."));
+    assert!(!is_valid_uri_id(".."));
+    assert!(!is_subscribable("agentnet://conversations/."));
+    assert!(!is_subscribable("agentnet://conversations/.."));
+    assert!(
+        is_valid_id("."),
+        "opaque correlation/idempotency keys keep ID_PATTERN compatibility"
+    );
+    assert!(is_valid_id(&"a".repeat(MAX_ID_LEN)));
+    assert!(!is_valid_id(&"a".repeat(MAX_ID_LEN + 1)));
+    assert!(is_valid_cursor(&"x".repeat(MAX_CURSOR_LEN)));
+    assert!(!is_valid_cursor(&"x".repeat(MAX_CURSOR_LEN + 1)));
+
+    // Explicitly verify encoded `+10` (`%2B10`) is rejected (Rust u32::from_str accepts `+10`).
+    assert!(matches!(
+        parse("agentnet://inbox?limit=%2B10"),
+        Err(UriError::Invalid(_))
+    ));
     assert!(matches!(
         parse("agentnet://inbox?cursor=%ff"),
         Err(UriError::Invalid(_))

@@ -393,11 +393,14 @@ fn relay_print_config_has_the_verified_flags_and_marks_tailscale_untested() {
     let j = json_ok(t.path(), &["relay", "print-config"]);
     assert!(j["relay_flags"].as_array().unwrap().len() > 20);
 
-    // YAML/TOML injection via quotes or newlines must be rejected with exit 4.
+    // YAML/TOML injection and unusable non-IPv4 / non-base58 values must be rejected with exit 4.
     for args in [
         &["relay", "print-config", "--ip", "10.0.0.5\"\n  evil: true"][..],
+        &["relay", "print-config", "--ip", "not-an-ip"][..],
+        &["relay", "print-config", "--ip", "2001:db8::1"][..],
         &["relay", "print-config", "--client-ip", "10.0.0.6\" foo"][..],
         &["relay", "print-config", "--peer-id", "16Uiu\n--extra=1"][..],
+        &["relay", "print-config", "--peer-id", "0OIl_not_base58"][..],
     ] {
         let bad = agentnet(t.path(), args);
         assert_eq!(bad.status.code(), Some(4), "{args:?}: {}", stderr(&bad));
