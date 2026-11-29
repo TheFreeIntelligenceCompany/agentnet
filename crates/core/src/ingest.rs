@@ -3,8 +3,41 @@
 //! transaction that persists the message, events, trigger matches and the ack)
 //! -> only then `transport_seen` and change hints.
 
+use std::collections::{HashSet, VecDeque};
+
 use agentnet_transport::InboundFrame;
 use rusqlite::{params, OptionalExtension, Transaction};
+
+/// Bounded in-memory deduplication ring for unauthenticated / non-state-changing
+/// rejected transport IDs (`NotForUs`, `Malformed`, `TooLarge`, cross-topic
+/// noise, `AdvertInvalid`). Avoids synchronous SQLite write amplification under
+/// hostile bucket-topic floods while preserving in-session deduplication and
+/// keeping durable SQLite `transport_seen` reserved for authenticated traffic.
+pub(crate) const EPHEMERAL_SEEN_CAP: usize = 32_768;
+
+#[derive(Default)]
+pub(crate) struct EphemeralSeen {
+    set: HashSet<[u8; 32]>,
+    order: VecDeque<[u8; 32]>,
+}
+
+impl EphemeralSeen {
+    pub(crate) fn contains(&self, id: &[u8; 32]) -> bool {
+        self.set.contains(id)
+    }
+
+    pub(crate) fn insert(&mut self, id: [u8; 32]) {
+        if !self.set.insert(id) {
+            return;
+        }
+        self.order.push_back(id);
+        while self.order.len() > EPHEMERAL_SEEN_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.set.remove(&old);
+            }
+        }
+    }
+}
 
 use crate::api::{ChangeHint, Trust};
 use crate::config::UnknownSenders;
@@ -91,6 +124,7 @@ const REACK_DELAY_MAX_MS: i64 = 5_000;
 
 enum MsgTx {
     Blocked,
+    Rejected,
     Duplicate {
         reacked: bool,
     },
@@ -110,6 +144,14 @@ enum AckTx {
 }
 
 impl Node {
+    pub(crate) fn mark_ephemeral_seen(&self, frame: &InboundFrame) {
+        let mut g = self
+            .ephemeral_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        g.insert(frame.transport_id);
+    }
+
     pub(crate) fn mark_transport_seen(&self, frame: &InboundFrame) {
         let now = self.now();
         let r = self.store.tx(|tx| {
@@ -127,7 +169,17 @@ impl Node {
     /// Process one frame from the transport (live or history).
     pub fn ingest_frame(&self, frame: &InboundFrame) -> FrameOutcome {
         self.metrics.inc("frame.received");
-        // 1. transport-level dedupe
+        // 1. transport-level dedupe: check bounded in-memory ring first (O(1),
+        //    zero SQLite I/O for repeated unauthenticated flood noise), then SQLite.
+        if self
+            .ephemeral_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&frame.transport_id)
+        {
+            self.metrics.inc("frame.transport_seen");
+            return FrameOutcome::AlreadySeen;
+        }
         match self.store.read(|c| {
             Ok(c.query_row(
                 "SELECT 1 FROM transport_seen WHERE transport_id = ?1",
@@ -151,7 +203,7 @@ impl Node {
         }
         if crate::crypto::advert::has_advert_magic(&frame.payload) {
             self.metrics.inc("advert.cross_topic.advert_on_inbox");
-            self.mark_transport_seen(frame);
+            self.mark_ephemeral_seen(frame);
             return FrameOutcome::Dropped;
         }
         // 2. open
@@ -186,24 +238,34 @@ impl Node {
             }
             Err(OpenError::SenderRevoked) => {
                 // A revoked identity's messages are dropped like a blocked sender's.
+                // Cache in the bounded in-memory ring because `SenderRevoked` can
+                // originate during issuer-certificate lookup before signature verification.
                 self.metrics.inc("drop.blocked");
                 self.metrics.inc("open_error.sender_revoked");
-                self.mark_transport_seen(frame);
+                self.mark_ephemeral_seen(frame);
                 return FrameOutcome::Blocked;
             }
             Err(OpenError::NotForUs) => {
                 self.metrics.inc("frame.not_for_us");
-                self.mark_transport_seen(frame);
+                self.mark_ephemeral_seen(frame);
                 return FrameOutcome::NotForUs;
             }
             Err(OpenError::FromFuture) => {
                 self.metrics.inc("open_error.from_future");
                 return FrameOutcome::Deferred;
             }
+            Err(e @ (OpenError::Expired | OpenError::TtlTooLong)) => {
+                // Strangers with embedded certificates can mint expired/over-TTL
+                // frames; cache in the bounded ring to avoid SQLite write amplification.
+                self.metrics
+                    .inc(&format!("open_error.{}", open_error_kind(&e)));
+                self.mark_ephemeral_seen(frame);
+                return FrameOutcome::Invalid;
+            }
             Err(e) => {
                 self.metrics
                     .inc(&format!("open_error.{}", open_error_kind(&e)));
-                self.mark_transport_seen(frame);
+                self.mark_ephemeral_seen(frame);
                 return FrameOutcome::Invalid;
             }
         };
@@ -318,7 +380,7 @@ impl Node {
         // 5. one transaction
         let res = self
             .store
-            .tx(|tx| self.persist_message(tx, &env, trust, now, &digest));
+            .tx(|tx| self.persist_message(tx, &env, now, &digest));
         let res = match res {
             Ok(r) => r,
             Err(_) => return self.store_failure(),
@@ -329,6 +391,11 @@ impl Node {
                 self.metrics.inc("drop.blocked");
                 self.mark_transport_seen(frame);
                 FrameOutcome::Blocked
+            }
+            MsgTx::Rejected => {
+                self.metrics.inc("drop.rejected_unknown_sender");
+                self.mark_transport_seen(frame);
+                FrameOutcome::Rejected
             }
             MsgTx::InboxFull => {
                 self.metrics.inc("inbox.full_refused");
@@ -384,26 +451,28 @@ impl Node {
         FrameOutcome::StoreFailure
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn persist_message(
         &self,
         tx: &Transaction<'_>,
         env: &Envelope,
-        initial_trust: Trust,
         now: i64,
         digest: &[u8; 32],
     ) -> Result<MsgTx, StoreError> {
         // Re-check current trust/revocation inside the write transaction to
-        // eliminate TOCTOU against concurrent block/revocation operations.
+        // eliminate TOCTOU against concurrent contact removal, downgrade,
+        // block, or revocation operations.
         let trust = match self.load_contact(tx, &env.sender)? {
             Some(row) => row.trust,
             None if Self::is_revoked(tx, &env.sender)? => Trust::Blocked,
-            None => initial_trust,
+            None => Trust::Unknown,
         };
         if trust == Trust::Blocked {
             return Ok(MsgTx::Blocked);
         }
         let policy = self.config.policy.unknown_senders;
+        if trust != Trust::Trusted && policy == UnknownSenders::Reject {
+            return Ok(MsgTx::Rejected);
+        }
         let quarantine = trust != Trust::Trusted && policy == UnknownSenders::Quarantine;
         let skew = self.open_limits.clock_skew_ms;
         let hold = !quarantine
@@ -679,6 +748,16 @@ impl Node {
         let now = self.now();
         let sender = env.sender.to_string();
         let res = self.store.tx(|tx| {
+            // Re-check current contact trust inside the write transaction so a
+            // concurrent remove/downgrade/block prevents applying a stale ACK.
+            let current_trust = match self.load_contact(tx, &env.sender)? {
+                Some(row) => row.trust,
+                None if Self::is_revoked(tx, &env.sender)? => Trust::Blocked,
+                None => Trust::Unknown,
+            };
+            if current_trust != Trust::Trusted {
+                return Ok(AckTx::Ignored("untrusted"));
+            }
             let inserted = tx.execute(
                 "INSERT OR IGNORE INTO seen (sender, message_id, expires_at) VALUES (?1, ?2, ?3)",
                 params![sender, env.message_id, env.expires_at],

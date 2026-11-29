@@ -75,6 +75,12 @@ pub fn is_valid_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
 }
 
+/// True if `s` is a valid URI path-segment id: satisfies [`is_valid_id`] and
+/// rejects RFC 3986 dot-segments `.` and `..`.
+pub fn is_valid_uri_id(s: &str) -> bool {
+    is_valid_id(s) && s != "." && s != ".."
+}
+
 /// True if `s` looks like an agent address (see [`ADDRESS_PATTERN`]).
 pub fn is_valid_address(s: &str) -> bool {
     s.len() >= MIN_ADDRESS_LEN

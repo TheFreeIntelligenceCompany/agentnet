@@ -966,6 +966,32 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 peer_id,
                 client_ip,
             } => {
+                let check_ipv4 = |flag: &str, v: &str| -> CliResult<()> {
+                    if v.parse::<std::net::Ipv4Addr>().is_err() {
+                        return Err(CliError::new(
+                            exit::INVALID,
+                            "invalid_argument",
+                            format!("{flag} must be an IPv4 address (e.g. 10.0.0.5)"),
+                        ));
+                    }
+                    Ok(())
+                };
+                if let Some(ref v) = ip {
+                    check_ipv4("--ip", v)?;
+                }
+                if let Some(ref v) = client_ip {
+                    check_ipv4("--client-ip", v)?;
+                }
+                if let Some(ref v) = peer_id {
+                    let is_base58 = |b: u8| matches!(b, b'1'..=b'9' | b'A'..=b'H' | b'J'..=b'N' | b'P'..=b'Z' | b'a'..=b'k' | b'm'..=b'z');
+                    if v.is_empty() || v.len() > 128 || !v.bytes().all(is_base58) {
+                        return Err(CliError::new(
+                            exit::INVALID,
+                            "invalid_argument",
+                            "--peer-id must be a base58 libp2p peer ID",
+                        ));
+                    }
+                }
                 let ip = ip.unwrap_or_else(|| "<RELAY_IP>".into());
                 let peer_id = peer_id.unwrap_or_else(|| "<RELAY_PEER_ID>".into());
                 let client_ip = client_ip.unwrap_or_else(|| "<CLIENT_IP>".into());

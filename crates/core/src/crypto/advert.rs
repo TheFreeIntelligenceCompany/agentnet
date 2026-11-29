@@ -349,7 +349,12 @@ impl VerifiedAdvert {
         if r.expires_at <= now_ms {
             return Err(AdvertError::Expired);
         }
-        if r.issued_at > now_ms.saturating_add(limits.clock_skew_ms) {
+        const MAX_DEFER_FUTURE_MS: i64 = 24 * 3_600_000;
+        let skew_deadline = now_ms.saturating_add(limits.clock_skew_ms);
+        if r.issued_at > skew_deadline.saturating_add(MAX_DEFER_FUTURE_MS) {
+            return Err(AdvertError::InvalidTimestamp);
+        }
+        if r.issued_at > skew_deadline {
             return Err(AdvertError::FromFuture);
         }
         if r.expires_at.saturating_sub(r.issued_at) > limits.max_ttl_ms {

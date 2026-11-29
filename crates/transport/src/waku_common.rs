@@ -236,11 +236,13 @@ pub fn waku_message_hash(
 }
 
 /// Lower-case hex.
+#[cfg_attr(not(feature = "waku-native"), allow(dead_code))]
 pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Parses `0x`-prefixed (or bare) 32-byte hex, case-insensitive.
+#[cfg_attr(not(feature = "waku-native"), allow(dead_code))]
 pub(crate) fn parse_hash(s: &str) -> Option<[u8; 32]> {
     let s = s
         .strip_prefix("0x")
@@ -257,6 +259,7 @@ pub(crate) fn parse_hash(s: &str) -> Option<[u8; 32]> {
 }
 
 /// Length of the protobuf varint encoding of `v`.
+#[cfg_attr(not(feature = "waku-native"), allow(dead_code))]
 pub(crate) fn varint_len(mut v: u64) -> usize {
     let mut n = 1;
     while v >= 0x80 {
@@ -267,11 +270,14 @@ pub(crate) fn varint_len(mut v: u64) -> usize {
 }
 
 /// Bytes the node counts that we cannot attribute to a WakuMessage field.
+#[cfg_attr(not(feature = "waku-native"), allow(dead_code))]
 pub(crate) const UNMODELED_RESERVE: usize = 31;
 /// Extra slack kept below the measured limit.
+#[cfg_attr(not(feature = "waku-native"), allow(dead_code))]
 pub(crate) const SAFETY_MARGIN: usize = 8;
 
 /// Bytes of an encoded WakuMessage that are not payload.
+#[cfg_attr(not(feature = "waku-native"), allow(dead_code))]
 pub(crate) fn framing_overhead(payload_len: usize, topic_len: usize) -> usize {
     1usize
         .saturating_add(varint_len(payload_len as u64))
@@ -286,6 +292,7 @@ pub(crate) fn framing_overhead(payload_len: usize, topic_len: usize) -> usize {
 
 /// Largest payload for which a Waku node is expected to accept a publish on a
 /// topic of `topic_len` bytes, given its `--max-msg-size`.
+#[cfg_attr(not(feature = "waku-native"), allow(dead_code))]
 pub(crate) fn max_payload_for(max_message_bytes: usize, topic_len: usize) -> usize {
     let mut p = max_message_bytes.saturating_sub(topic_len);
     while p > 0 && p.saturating_add(framing_overhead(p, topic_len)) > max_message_bytes {
@@ -294,9 +301,11 @@ pub(crate) fn max_payload_for(max_message_bytes: usize, topic_len: usize) -> usi
     p
 }
 
+#[cfg_attr(not(feature = "waku-native"), allow(dead_code))]
 static LAST_TIMESTAMP_NS: AtomicI64 = AtomicI64::new(0);
 
 /// Wall-clock nanoseconds, strictly increasing within this process.
+#[cfg_attr(not(feature = "waku-native"), allow(dead_code))]
 pub(crate) fn next_timestamp_ns() -> i64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)

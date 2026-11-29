@@ -510,8 +510,9 @@ pub(crate) fn parse_store_page(
             "store response is missing messages array".into(),
         ));
     };
+    let raw_count = messages.len();
     let mut counts = ParseCounts::default();
-    let mut frames = Vec::with_capacity(messages.len());
+    let mut frames = Vec::with_capacity(raw_count);
     for v in messages {
         let Ok(entry) = serde_json::from_value::<StoreEntry>(v) else {
             counts.malformed += 1;
@@ -562,10 +563,12 @@ pub(crate) fn parse_store_page(
         }
         other => other,
     };
+    let filtered_count = raw_count.saturating_sub(frames.len());
     Ok((
         HistoryPage {
             frames,
             next_cursor,
+            filtered_count,
         },
         counts,
     ))
@@ -1167,5 +1170,66 @@ mod tests {
         let one = max_relay_element_bytes(max);
         assert_eq!(one, 204_800 + 1_112);
         assert!(1000 * (entry(max, 1).len() + 1) + 2 <= max_relay_response_bytes(max));
+    }
+
+    /// Chunk-boundary invariance fuzzer (Astra Codex #4):
+    /// Feeding the exact same mixed REST array at 1-byte, 3-byte, pseudo-random
+    /// partitions, and whole-buffer chunks must yield identical frame IDs,
+    /// payloads, malformed counts, and bounded element memory at every step.
+    #[test]
+    fn relay_stream_is_chunk_boundary_invariant_across_hostile_elements() {
+        let max = 4096;
+        let items = [
+            entry(64, 1),
+            r#"{"payload":"not-base64!!!","contentTopic":"/agentnet/1/inbox-00/proto","timestamp":2}"#.into(),
+            entry(max * 4, 3), // oversized element followed by valid element
+            entry(128, 4),
+            format!(r#"{{"payload":"eA==","contentTopic":"{CT}","timestamp":5,"extra":{{"nested":["\\\"}}]",1,{{"k":"v"}}]}}}}"#),
+            r#"{"payload":"eA==","contentTopic":"/agentnet/1/other-00/proto","timestamp":6}"#.into(), // wrong topic
+            "null".into(),
+            entry(256, 7),
+        ];
+        let body = format!("[{}]", items.join(","));
+        let t = topic();
+
+        let run_with_chunks = |sizes: &[usize]| {
+            let mut s = RelayStream::new(&t, PUBSUB, max);
+            let mut pos = 0;
+            let mut si = 0;
+            let bytes = body.as_bytes();
+            while pos < bytes.len() {
+                let step = sizes[si % sizes.len()].max(1);
+                let end = (pos + step).min(bytes.len());
+                s.feed(&bytes[pos..end]);
+                assert!(
+                    s.buffered() <= max_relay_element_bytes(max),
+                    "buffered {} exceeded bound",
+                    s.buffered()
+                );
+                pos = end;
+                si += 1;
+            }
+            s.finish()
+        };
+
+        let baseline = run_with_chunks(&[body.len()]);
+        assert!(baseline.error.is_none(), "{:?}", baseline.error);
+        assert_eq!(baseline.frames.len(), 4);
+
+        for pattern in [
+            vec![1usize],
+            vec![2],
+            vec![3],
+            vec![1, 5, 2, 13, 1, 7, 3],
+            vec![17, 1, 1, 1, 29, 2],
+        ] {
+            let r = run_with_chunks(&pattern);
+            assert_eq!(r.error, baseline.error, "pattern={pattern:?}");
+            assert_eq!(
+                r.counts.malformed, baseline.counts.malformed,
+                "pattern={pattern:?}"
+            );
+            assert_eq!(r.frames, baseline.frames, "pattern={pattern:?}");
+        }
     }
 }

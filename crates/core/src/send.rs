@@ -416,11 +416,12 @@ impl Node {
                 }
                 Err(TransportError::Isolation(_)) => {
                     // Fail closed: nothing is sent, nothing is backed off; rows stay due
-                    // and go out as soon as the violation clears.
+                    // and go out as soon as the violation clears. Guard with `AND frame=?3`
+                    // so a concurrent re-seal is never stamped with a stale error.
                     self.store.tx(|tx| {
                         tx.execute(
-                            "UPDATE outbox SET last_error=?2 WHERE message_id=?1 AND state IN ('queued','sent')",
-                            params![id, "transport isolation violation"],
+                            "UPDATE outbox SET last_error=?2 WHERE message_id=?1 AND state IN ('queued','sent') AND frame=?3",
+                            params![id, "transport isolation violation", frame],
                         )?;
                         Ok(())
                     })?;

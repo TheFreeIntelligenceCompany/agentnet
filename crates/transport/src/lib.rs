@@ -65,6 +65,8 @@ impl ContentTopic {
             && parts[0].is_empty()
             && parts[1..].iter().all(|p| {
                 !p.is_empty()
+                    && *p != "."
+                    && *p != ".."
                     && p.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
             });
@@ -147,6 +149,10 @@ pub struct HistoryPage {
     pub frames: Vec<InboundFrame>,
     /// Cursor for the next page; `None` on the last page.
     pub next_cursor: Option<String>,
+    /// Number of raw store entries on this page that the transport filtered out
+    /// client-side (e.g. oversized, hash mismatch, wrong topic/window). Non-zero
+    /// means the store returned real entries even if `frames` is empty.
+    pub filtered_count: usize,
 }
 
 /// A peer of the local node, as far as the transport can tell.
@@ -195,6 +201,9 @@ pub enum TransportError {
     /// History service not reachable or not configured.
     #[error("history unavailable: {0}")]
     HistoryUnavailable(String),
+    /// Peer or relay temporarily rate-limited the request (e.g. Store v3 429).
+    #[error("transport rate-limited: {0}")]
+    RateLimited(String),
     /// Malformed request or response.
     #[error("protocol error: {0}")]
     Protocol(String),
@@ -205,7 +214,10 @@ impl TransportError {
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
-            Self::Unavailable(_) | Self::HistoryUnavailable(_) | Self::Isolation(_)
+            Self::Unavailable(_)
+                | Self::HistoryUnavailable(_)
+                | Self::RateLimited(_)
+                | Self::Isolation(_)
         )
     }
 }

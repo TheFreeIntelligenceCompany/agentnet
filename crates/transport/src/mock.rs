@@ -719,6 +719,7 @@ impl Transport for MockTransport {
         Ok(HistoryPage {
             frames,
             next_cursor,
+            filtered_count: 0,
         })
     }
 

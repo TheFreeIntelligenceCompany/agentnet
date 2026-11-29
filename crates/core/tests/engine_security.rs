@@ -270,9 +270,11 @@ async fn time_checks_skew_expiry_ttl() {
         e.expires_at = expires;
         f.seal(&m, &b, &e)
     };
-    // already expired
-    b.node.ingest_frame(&frame(mk(now - 10_000, now - 1), 1));
+    // already expired: rejected and cached in ephemeral_seen (no SQLite write)
+    let exp = frame(mk(now - 10_000, now - 1), 1);
+    assert_eq!(b.node.ingest_frame(&exp), FrameOutcome::Invalid);
     assert_eq!(b.metric("open_error.expired"), 1);
+    assert_eq!(b.node.ingest_frame(&exp), FrameOutcome::AlreadySeen);
     // within skew: accepted
     assert_eq!(
         b.node
@@ -284,7 +286,7 @@ async fn time_checks_skew_expiry_ttl() {
     assert_eq!(b.node.ingest_frame(&late), FrameOutcome::Deferred);
     assert_eq!(
         b.n("transport_seen"),
-        1 /* only the expired one */ + 1 /* accepted */
+        1 /* only the accepted one; expired is in ephemeral_seen and late is deferred */
     );
     w.advance(500_000);
     assert_eq!(b.node.ingest_frame(&late), FrameOutcome::Accepted);

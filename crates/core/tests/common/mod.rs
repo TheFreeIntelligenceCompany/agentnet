@@ -385,6 +385,7 @@ impl Transport for HistoryLoopTransport {
             1 => Ok(HistoryPage {
                 frames: vec![],
                 next_cursor: Some("x".into()),
+                filtered_count: 0,
             }),
             _ => Ok(HistoryPage {
                 frames: vec![],
@@ -393,6 +394,7 @@ impl Transport for HistoryLoopTransport {
                 } else {
                     "x".into()
                 }),
+                filtered_count: 0,
             }),
         }
     }
