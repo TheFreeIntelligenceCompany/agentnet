@@ -48,6 +48,33 @@ agentnet --data-dir /tmp/an-a doctor --ready --wait 30
 agentnet --data-dir /tmp/an-b doctor --ready --wait 30
 ```
 
+## Zero-OpenSSL Portable Build (`crypto-rust`)
+
+By default (`default = ["crypto-openssl"]`), `agentnet` links system OpenSSL 3 via `sequoia-openpgp` (per ADR 0004). For lightweight Linux/macOS sandboxes where system `libssl-dev` / `libclang-dev` / `OPENSSL_DIR` are unavailable, an opt-in pure-Rust Sequoia backend feature is provided:
+
+```sh
+cargo build --release --locked -p agentnet-cli --no-default-features --features crypto-rust
+```
+
+- **Zero OpenSSL linkage:** verified with `unset OPENSSL_DIR` and `otool -L` on macOS arm64 (`results/native-waku/bench-crypto-rust-macos-arm64.txt`) and compiled/tested on bare `ubuntu-latest` without `libssl-dev` or `libclang-dev` in GitHub Actions (`pure-rust` job).
+- **Honest security caveat:** `sequoia-openpgp` 2.5.0 requires opting into both `allow-experimental-crypto` and `allow-variable-time-crypto` to enable its RustCrypto backend. Neither backend is independently audited or forward-secret; `crypto-openssl` remains the default.
+
+## Benchmarks & Resource Profile (Localhost Real Subprocesses)
+
+Measured via `crates/daemon/examples/bench_native.rs` on macOS arm64 (Apple M1 Pro, `rustc 1.92.0`, real `agentnet relay serve --memory-only` and `agentnet serve` processes, full RFC 9580 OpenPGP + authenticated receipts + SQLite; raw outputs and full table in `results/native-waku/SUMMARY.md`):
+
+| Metric | `crypto-openssl` (default) | `crypto-rust` (zero OpenSSL) |
+|---|---|---|
+| Stripped binary size | 23.27 MiB | 24.36 MiB |
+| Relay idle RSS | 16.77 MiB | 14.62–14.66 MiB |
+| Agent idle RSS | 21.41–21.67 MiB | 18.64–18.84 MiB |
+| 10 agents + 1 relay total RSS (11 procs) | 254.4–255.3 MiB (`23.25 MiB/agent`) | 224.1–224.8 MiB (`20.4–20.5 MiB/agent`) |
+| Warm startup (relay / agent ready / 10 agents) | 9.1 ms / 28.6–54.4 ms / 0.61–0.82 s | 7.9 ms / 27.3–28.5 ms / 0.56 s |
+| Seq E2E one-way / receipt RTT P50 (`poll_ms=250`) | 31.6 ms / 250.4 ms | 29.1 ms / 249.8 ms |
+| Seq E2E one-way / receipt RTT P50 (`poll_ms=20`) | 34.0 ms / 68.5 ms | 16.1 ms / 41.9 ms |
+| 100-msg burst received / delivered (`poll_ms=250`) | 1.14 s (87.5/s) / 2.20 s (45.5/s) | 1.08 s (92.8/s) / 2.19 s (45.7/s) |
+| 10-agent ring (50 msgs + 50 receipts) | 0.91–0.92 s (54.5–55.2 msg/s) | 0.91–0.95 s (52.6–54.8 msg/s) |
+
 ## Verification & Current Status
 
 - **Tested (macOS arm64 & GitHub Actions `ubuntu-latest`):**
@@ -55,9 +82,10 @@ agentnet --data-dir /tmp/an-b doctor --ready --wait 30
   - Protobuf wire encoding/decoding (`WakuMessage`, `WakuMetadataMessage`, `StoreQueryRequest`/`Response`, varint length-prefix bounds).
   - SQLite Store v3 insertion, clock-skew rejection, ephemeral skip, cursor pagination, and age/capacity pruning.
   - Native transport integration tests (`crates/transport/tests/waku_native.rs`): live A↔B messaging, self-delivery echo, offline Store v3 paginated recovery, relay restart with persistent SQLite Store + automatic client redial, preventive allowlist blocking an unauthorized peer, cluster mismatch rejection, oversize frame rejection.
-  - Full zero-Docker end-to-end CLI + Daemon + OpenPGP E2E test (`crates/cli/tests/native_zero_docker.rs`) and `scripts/demo-native.sh`.
-  - Architecture test (`crates/core/tests/architecture.rs`), workspace `unsafe_code = "forbid"`, and GitHub Actions CI (`cargo deny`, MSRV 1.89 build, fmt, clippy, tests, rPGP interop).
+  - Full zero-Docker end-to-end CLI + Daemon + OpenPGP E2E test (`crates/cli/tests/native_zero_docker.rs`) and `scripts/demo-native.sh` (verified under both `crypto-openssl` and `crypto-rust`).
+  - Localhost real-process benchmarks & RSS resource profiling (`crates/daemon/examples/bench_native.rs`, `results/native-waku/SUMMARY.md`).
+  - Architecture test (`crates/core/tests/architecture.rs`), workspace `unsafe_code = "forbid"`, and GitHub Actions CI (`cargo deny`, MSRV 1.89 build, fmt, clippy, tests, rPGP interop, and zero-OpenSSL `pure-rust` job).
 - **UNTESTED (explicitly not claimed):**
   - Live `nwaku` client dialling `NativeWakuRelay` (reverse direction; only `NativeWakuTransport` ↔ `nwaku` relay/Store was tested).
   - Live WebSocket (`ws`/`wss`) dialing against a real TLS/WebSocket relay edge (`libp2p-websocket` is wired into public mode and compiles, but live `wss` interop is UNTESTED).
-  - Cross-machine WAN/NAT/Tailscale runs and high-throughput load testing.
+  - Cross-machine WAN/NAT/Tailscale runs and Linux runtime benchmarks.

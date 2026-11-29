@@ -1,0 +1,68 @@
+# Native Rust Waku v2 Benchmark (crypto-rust pure-Rust, macOS arm64)
+date: 2026-11-29T04:06:28Z
+uname: Darwin Dennisons-M1-Pro---podcast-2.local 25.6.0 Darwin Kernel Version 25.6.0: Fri Jul 31 19:18:49 PDT 2026; root:xnu-12377.161.14~5/RELEASE_ARM64_T6000 arm64
+rustc: rustc 1.92.0 (ded5c06cf 2025-12-08)
+unstripped_bytes: 31437632
+stripped_bytes: 25546256
+otool:
+target/release/agentnet:
+	/System/Library/Frameworks/SystemConfiguration.framework/Versions/A/SystemConfiguration (compatibility version 1.0.0, current version 1453.40.1)
+	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)
+	/usr/lib/libiconv.2.dylib (compatibility version 7.0.0, current version 7.0.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)
+
+--- RUN 1: default poll_interval_ms = 250 ---
+=== AgentNet Native Rust Waku v2 Benchmark ===
+binary: target/release/agentnet (29.98 MiB / 31437632 bytes)
+config: poll_interval_ms=250, seq=30, burst=100, swarm_agents=10
+
+[1] Cold start & idle RSS
+  relay startup:  671.1 ms
+  agent A ready:  28.2 ms
+  agent B ready:  27.3 ms
+  relay idle RSS: 14.62 MiB (14976 KiB)
+  agent A idle:   18.64 MiB (19088 KiB)
+  agent B idle:   18.70 MiB (19152 KiB)
+
+[2] Sequential E2E OpenPGP latency (30 messages, A -> B)
+  one-way receive (A->B): min=17.8ms  p50=29.1ms  p95=37.6ms  p99=38.3ms  max=38.3ms
+  full receipt RTT (delivered): min=241.1ms  p50=249.8ms  p95=258.3ms  p99=260.1ms  max=260.1ms
+
+[3] 100-message burst (A -> B, full OpenPGP + receipts)
+  enqueue time:   177.5 ms
+  B received:     100/100 in 1.08 s (92.8 msg/s)
+  A delivered:    100/100 in 2.19 s (45.7 msg/s incl. receipts)
+  active RSS:     relay=17.22 MiB, agentA=21.86 MiB, agentB=22.05 MiB
+
+[4] 10-agent concurrent ring (50 OpenPGP msgs + 50 receipts on 1 relay)
+  boot 10 agents ready: 0.56 s
+  delivered:      50/50 in 0.95 s (52.6 msg/s)
+  total RSS (11 procs): 224.81 MiB (relay=19.83 MiB, 10 agents=204.98 MiB, avg/agent=20.50 MiB)
+
+--- RUN 2: low-latency poll_interval_ms = 20 ---
+=== AgentNet Native Rust Waku v2 Benchmark ===
+binary: target/release/agentnet (29.98 MiB / 31437632 bytes)
+config: poll_interval_ms=20, seq=30, burst=100, swarm_agents=10
+
+[1] Cold start & idle RSS
+  relay startup:  7.9 ms
+  agent A ready:  27.8 ms
+  agent B ready:  28.5 ms
+  relay idle RSS: 14.66 MiB (15008 KiB)
+  agent A idle:   18.67 MiB (19120 KiB)
+  agent B idle:   18.84 MiB (19296 KiB)
+
+[2] Sequential E2E OpenPGP latency (30 messages, A -> B)
+  one-way receive (A->B): min=11.4ms  p50=16.1ms  p95=32.3ms  p99=35.9ms  max=35.9ms
+  full receipt RTT (delivered): min=32.1ms  p50=41.9ms  p95=59.8ms  p99=60.0ms  max=60.0ms
+
+[3] 100-message burst (A -> B, full OpenPGP + receipts)
+  enqueue time:   217.5 ms
+  B received:     100/100 in 1.13 s (88.8 msg/s)
+  A delivered:    100/100 in 2.13 s (46.8 msg/s incl. receipts)
+  active RSS:     relay=17.53 MiB, agentA=22.22 MiB, agentB=22.14 MiB
+
+[4] 10-agent concurrent ring (50 OpenPGP msgs + 50 receipts on 1 relay)
+  boot 10 agents ready: 0.56 s
+  delivered:      50/50 in 0.91 s (54.8 msg/s)
+  total RSS (11 procs): 224.14 MiB (relay=20.48 MiB, 10 agents=203.66 MiB, avg/agent=20.37 MiB)

@@ -20,21 +20,34 @@ tokio.workspace = true
 tracing.workspace = true
 base64.workspace = true
 sha2.workspace = true
-sequoia-openpgp = { version = "=2.5.0", default-features = false, features = ["crypto-openssl"] }
+sequoia-openpgp = { version = "=2.5.0", default-features = false }
 getrandom = "=0.4.3"
 data-encoding = "=2.11.1"
 zeroize = "=1.9.2"
 uuid = { version = "=1.29.3", default-features = false }
 rusqlite.workspace = true
 tokio-util.workspace = true
-age = { version = "=0.12.1", default-features = false, features = ["armor"] }
+age = { version = "=0.11.5", default-features = false, features = ["armor"] }
 
 [features]
+# Default uses OpenSSL 3 per ADR 0004. For zero-system-dependency / portable Linux
+# sandbox builds (no libssl, no libclang, no OPENSSL_DIR), build with:
+#   --no-default-features --features crypto-rust
+# Caveat: sequoia-openpgp's RustCrypto backend requires opting into both
+# `allow-experimental-crypto` and `allow-variable-time-crypto` (not production-audited).
+# Note: `crypto-openssl` and `crypto-rust` are mutually exclusive in sequoia-openpgp.
+default = ["crypto-openssl"]
+crypto-openssl = ["sequoia-openpgp/crypto-openssl"]
+crypto-rust = [
+    "sequoia-openpgp/crypto-rust",
+    "sequoia-openpgp/allow-experimental-crypto",
+    "sequoia-openpgp/allow-variable-time-crypto",
+]
 # Exposes `envelope::testing` (malformed/forwarded frame builders) to integration tests.
 test-support = []
 
 [dev-dependencies]
-agentnet-core = { path = ".", features = ["test-support"] }
+agentnet-core = { path = ".", default-features = false, features = ["test-support"] }
 proptest = "1"
 tempfile = "3"
 

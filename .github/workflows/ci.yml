@@ -55,10 +55,30 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy -p agentnet-transport --all-targets --all-features --locked -- -D warnings
       - name: Test
         # Relay-gated tests are #[ignore]d (reported as "ignored", never as passed); the `relay-tests` job runs them.
         run: cargo test --workspace --locked
+
+  pure-rust:
+    name: pure-Rust crypto-rust (zero OpenSSL / zero libclang)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Deliberately NO libssl-dev, NO libclang-dev, NO pkg-config: proves zero-OpenSSL sandbox portability.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (crypto-rust)
+        run: cargo clippy -p agentnet-core -p agentnet-mcp -p agentnet-daemon -p agentnet-cli --all-targets --no-default-features --features crypto-rust --locked -- -D warnings
+      - name: Test core + CLI zero-Docker E2E (crypto-rust)
+        run: |
+          cargo test -p agentnet-core --no-default-features --features crypto-rust --locked
+          cargo test -p agentnet-cli --test native_zero_docker --no-default-features --features crypto-rust --locked
 
   msrv:
     name: build with the declared MSRV
