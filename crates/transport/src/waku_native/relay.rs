@@ -62,7 +62,15 @@ impl NativeWakuRelay {
             Duration::from_secs(10),
             true,
         )?;
-        let mut swarm = build_swarm(keypair, behaviour, false).await?;
+        let wants_ws = listen_addrs_cfg.iter().any(|a| {
+            a.iter().any(|p| {
+                matches!(
+                    p,
+                    libp2p::multiaddr::Protocol::Ws(_) | libp2p::multiaddr::Protocol::Wss(_)
+                )
+            })
+        });
+        let mut swarm = build_swarm(keypair, behaviour, wants_ws).await?;
 
         let pubsub_topic_str = cfg.pubsub_topic();
         let gs_topic = gossipsub::IdentTopic::new(pubsub_topic_str.clone());

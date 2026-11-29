@@ -238,6 +238,17 @@ pub trait Transport: Send + Sync + 'static {
 
     /// Largest time span a single history query may cover.
     fn max_history_window_ns(&self) -> i64;
+
+    /// Wait until at least one inbound frame may be ready to [`Self::poll`], or
+    /// return `false` if this transport does not support push notifications
+    /// (in which case callers fall back to periodic polling).
+    ///
+    /// Implementations returning `true` must store a permit when a frame
+    /// arrives between [`Self::poll`] and [`Self::wait_inbound`] so wakeups are
+    /// never missed.
+    async fn wait_inbound(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

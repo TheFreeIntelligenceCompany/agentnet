@@ -31,7 +31,7 @@ use libp2p::request_response::{self, OutboundRequestId};
 use libp2p::swarm::SwarmEvent;
 use libp2p::PeerId;
 use prost::Message;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -102,6 +102,7 @@ pub struct NativeWakuTransport {
     pubsub: String,
     cmd_tx: mpsc::Sender<Cmd>,
     shared: Arc<StdMutex<SharedQueues>>,
+    inbound_notify: Arc<Notify>,
     counters: Arc<Counters>,
     req_seq: AtomicU64,
     cancel: CancellationToken,
@@ -148,6 +149,7 @@ impl NativeWakuTransport {
         }
 
         let shared = Arc::new(StdMutex::new(SharedQueues::default()));
+        let inbound_notify = Arc::new(Notify::new());
         let counters = Arc::new(Counters::default());
         let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>(256);
         let cancel = CancellationToken::new();
@@ -162,6 +164,7 @@ impl NativeWakuTransport {
             store_peer: parsed.store_peer,
             cmd_rx,
             shared: shared.clone(),
+            inbound_notify: inbound_notify.clone(),
             counters: counters.clone(),
             cancel: cancel.clone(),
         }));
@@ -172,6 +175,7 @@ impl NativeWakuTransport {
             pubsub,
             cmd_tx,
             shared,
+            inbound_notify,
             counters,
             req_seq: AtomicU64::new(1),
             cancel,
@@ -221,26 +225,35 @@ struct SwarmCtx {
     store_peer: Option<ValidatedPeer>,
     cmd_rx: mpsc::Receiver<Cmd>,
     shared: Arc<StdMutex<SharedQueues>>,
+    inbound_notify: Arc<Notify>,
     counters: Arc<Counters>,
     cancel: CancellationToken,
 }
 
 fn push_frame(
     shared: &StdMutex<SharedQueues>,
+    inbound_notify: &Notify,
     counters: &Counters,
     max_queue: usize,
     frame: InboundFrame,
 ) {
-    let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
-    if !g.subscribed.contains(&frame.topic) {
-        return;
+    let pushed = {
+        let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+        if !g.subscribed.contains(&frame.topic) {
+            false
+        } else {
+            let q = g.queues.entry(frame.topic.clone()).or_default();
+            if q.len() >= max_queue {
+                q.pop_front();
+                counters.queue_dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            q.push_back(frame);
+            true
+        }
+    };
+    if pushed {
+        inbound_notify.notify_one();
     }
-    let q = g.queues.entry(frame.topic.clone()).or_default();
-    if q.len() >= max_queue {
-        q.pop_front();
-        counters.queue_dropped.fetch_add(1, Ordering::Relaxed);
-    }
-    q.push_back(frame);
 }
 
 fn dial_static_peers(ctx: &mut SwarmCtx, connected: &HashSet<PeerId>) {
@@ -461,6 +474,7 @@ async fn run_swarm_loop(mut ctx: SwarmCtx) {
                                 );
                                 push_frame(
                                     &ctx.shared,
+                                    &ctx.inbound_notify,
                                     &ctx.counters,
                                     ctx.cfg.max_topic_queue,
                                     InboundFrame {
@@ -557,6 +571,7 @@ impl Transport for NativeWakuTransport {
         // if this client is subscribed to `topic`, deliver the frame locally too.
         push_frame(
             &self.shared,
+            &self.inbound_notify,
             &self.counters,
             self.cfg.max_topic_queue,
             InboundFrame {
@@ -717,5 +732,10 @@ impl Transport for NativeWakuTransport {
 
     fn max_history_window_ns(&self) -> i64 {
         MAX_HISTORY_WINDOW_NS
+    }
+
+    async fn wait_inbound(&self) -> bool {
+        self.inbound_notify.notified().await;
+        true
     }
 }

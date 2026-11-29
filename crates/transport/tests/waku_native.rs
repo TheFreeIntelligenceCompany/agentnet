@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use agentnet_transport::waku_common::MAX_HISTORY_WINDOW_NS;
+use agentnet_transport::waku_common::{NetworkMode, MAX_HISTORY_WINDOW_NS};
 use agentnet_transport::waku_native::{
     generate_node_key, NativeRelayConfig, NativeWakuConfig, NativeWakuRelay, NativeWakuTransport,
 };
@@ -294,4 +294,184 @@ async fn preventive_allowlist_and_cluster_mismatch_reject_peers() {
 
     relay.shutdown().await;
     relay_open.shutdown().await;
+}
+
+#[tokio::test]
+async fn wait_inbound_wakes_immediately_on_live_frame() {
+    let relay = NativeWakuRelay::start(NativeRelayConfig {
+        listen_addrs: vec!["/ip4/127.0.0.1/tcp/0".into()],
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let relay_maddr = relay.multiaddrs()[0].clone();
+
+    let a = NativeWakuTransport::start(client_cfg(&relay_maddr))
+        .await
+        .unwrap();
+    let b = NativeWakuTransport::start(client_cfg(&relay_maddr))
+        .await
+        .unwrap();
+    wait_ready(&a, Duration::from_secs(10)).await;
+    wait_ready(&b, Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let topic_b = ContentTopic::new("/agentnet/1/inbox-wake/proto").unwrap();
+    b.subscribe(&topic_b).await.unwrap();
+
+    // Case 1: publish arrives while wait_inbound() is already awaiting.
+    let waiter = tokio::spawn({
+        let b_topic = topic_b.clone();
+        async move {
+            let t0 = Instant::now();
+            let pushed = tokio::time::timeout(Duration::from_secs(5), b.wait_inbound())
+                .await
+                .expect("wait_inbound timed out");
+            assert!(pushed, "NativeWakuTransport must report push support");
+            let frames = b.poll(&b_topic).await.unwrap();
+            (b, frames, t0.elapsed())
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let rec = a.publish(&topic_b, b"wake-up-1").await.unwrap();
+    let (b, frames, elapsed) = waiter.await.unwrap();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].transport_id, rec.transport_id);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "wait_inbound took unexpectedly long: {elapsed:?}"
+    );
+
+    // Case 2: stored permit when frame arrives BEFORE wait_inbound() is called.
+    let rec2 = a.publish(&topic_b, b"wake-up-2").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let pushed = tokio::time::timeout(Duration::from_millis(200), b.wait_inbound())
+        .await
+        .expect("stored permit should wake wait_inbound immediately");
+    assert!(pushed);
+    let frames2 = b.poll(&topic_b).await.unwrap();
+    assert_eq!(frames2.len(), 1);
+    assert_eq!(frames2[0].transport_id, rec2.transport_id);
+
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn websocket_relay_and_client_live_and_store_v3() {
+    let relay = NativeWakuRelay::start(NativeRelayConfig {
+        listen_addrs: vec!["/ip4/127.0.0.1/tcp/0/ws".into()],
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let relay_ws_maddr = relay.multiaddrs()[0].clone();
+    assert!(
+        relay_ws_maddr.contains("/ws/p2p/"),
+        "expected /ws multiaddr, got {relay_ws_maddr}"
+    );
+
+    let ws_cfg = |addr: &str| NativeWakuConfig {
+        mode: NetworkMode::Public,
+        enforce_peer_allowlist: true,
+        static_peers: vec![addr.to_owned()],
+        redial_interval: Duration::from_millis(250),
+        ..Default::default()
+    };
+
+    let a = NativeWakuTransport::start(ws_cfg(&relay_ws_maddr))
+        .await
+        .unwrap();
+    let b = NativeWakuTransport::start(ws_cfg(&relay_ws_maddr))
+        .await
+        .unwrap();
+    wait_ready(&a, Duration::from_secs(10)).await;
+    wait_ready(&b, Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let topic = ContentTopic::new("/agentnet/1/inbox-ws/proto").unwrap();
+    b.subscribe(&topic).await.unwrap();
+
+    let rec = a.publish(&topic, b"hello over websocket").await.unwrap();
+    let got = poll_until(&b, &topic, 1, Duration::from_secs(10)).await;
+    assert_eq!(got[0].payload, b"hello over websocket");
+    assert_eq!(got[0].transport_id, rec.transport_id);
+    assert_eq!(got[0].source, FrameSource::Live);
+
+    // Store v3 query over WebSocket as well.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let page = b
+        .history(&HistoryQuery {
+            topic: topic.clone(),
+            start_ns: rec.timestamp_ns - 5_000_000_000,
+            end_ns: rec.timestamp_ns + 5_000_000_000,
+            cursor: None,
+            limit: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(page.frames.len(), 1);
+    assert_eq!(page.frames[0].transport_id, rec.transport_id);
+    assert_eq!(b.metrics().hash_mismatches, 0);
+
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn wss_dial_initiates_tls_client_hello_and_fails_closed() {
+    use tokio::io::AsyncReadExt;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (_, fake_peer_id) = generate_node_key();
+    let wss_addr = format!("/dns4/localhost/tcp/{port}/wss/p2p/{fake_peer_id}");
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 512];
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut buf))
+            .await
+            .expect("timed out waiting for TLS ClientHello")
+            .unwrap();
+        buf[..n].to_vec()
+    });
+
+    let client = NativeWakuTransport::start(NativeWakuConfig {
+        mode: NetworkMode::Public,
+        enforce_peer_allowlist: true,
+        static_peers: vec![wss_addr],
+        redial_interval: Duration::from_secs(60),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+
+    let hello = tokio::time::timeout(Duration::from_secs(10), server)
+        .await
+        .expect("wss client never connected to local listener")
+        .unwrap();
+    // TLS record layer: ContentType=Handshake (0x16), LegacyVersion=0x03 0x01..0x03,
+    // HandshakeType=ClientHello (0x01), carrying SNI "localhost".
+    assert!(
+        hello.len() > 40,
+        "expected TLS ClientHello, got {} bytes",
+        hello.len()
+    );
+    assert_eq!(
+        hello[0], 0x16,
+        "first byte must be TLS Handshake record (0x16)"
+    );
+    assert_eq!(hello[1], 0x03, "second byte must be TLS major version 0x03");
+    assert_eq!(
+        hello[5], 0x01,
+        "handshake message must be ClientHello (0x01)"
+    );
+    assert!(
+        hello.windows(b"localhost".len()).any(|w| w == b"localhost"),
+        "TLS ClientHello must carry SNI hostname 'localhost'"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !client.status().await.ready,
+        "wss client must fail closed when TLS handshake does not complete"
+    );
 }

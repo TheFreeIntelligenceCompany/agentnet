@@ -1,0 +1,17 @@
+# Live Bidirectional + WebSocket Wire Interop: Pure-Rust NativeWaku <-> Nim nwaku v0.39.2
+date: 2026-11-29T04:51:47Z
+host: arm64 (Darwin), nwaku container: linux/amd64 under colima qemu
+nwaku_image: wakuorg/nwaku@sha256:cb4d14a22b8c5dad6ebfd86316c4fe33c4be8d68d48f155429c59117fc7c6b73
+nwaku_peer_id: 16Uiu2HAmHzBkRq62mG95vsjKMuYQBezZCtjPXYWUoyVxMxi71aB3
+
+   Compiling agentnet-transport v0.1.0 (/Users/dennison/develop/FIC-elipsis/crates/transport)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.86s
+     Running tests/waku_native_nwaku_interop.rs (target/debug/deps/waku_native_nwaku_interop-01bbb15ba1090368)
+
+running 3 tests
+test native_rust_client_interoperates_with_real_nwaku_over_websocket ... ok
+test native_rust_client_interoperates_with_real_nwaku_relay_and_store_v3 ... ok
+test nwaku_client_dials_native_rust_relay_and_queries_rust_store_v3 ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.49s
+

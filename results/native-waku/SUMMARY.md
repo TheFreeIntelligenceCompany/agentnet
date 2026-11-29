@@ -1,53 +1,52 @@
-# Native Rust Waku v2 Benchmark & Resource Profile
+# Native Rust Waku v2 Benchmark, Static musl & Interop Summary
 
-All measurements are **localhost, single-host real subprocesses** (not cross-machine WAN): `crates/daemon/examples/bench_native.rs` spawns real `target/release/agentnet relay serve --memory-only` and `target/release/agentnet serve` daemons communicating over `/vac/waku/relay/2.0.0` (libp2p TCP + Noise XX + Yamux + GossipSub) with full RFC 9580 OpenPGP encryption/signing/decryption, authenticated delivery receipts, and bundled SQLite persistence.
+All benchmark measurements are **localhost, single-host real subprocesses** (not cross-machine WAN): `crates/daemon/examples/bench_native.rs` spawns real `target/release/agentnet relay serve --memory-only` and `target/release/agentnet serve` daemons communicating over `/vac/waku/relay/2.0.0` (libp2p TCP + Noise XX + Yamux + GossipSub) with full RFC 9580 OpenPGP encryption/signing/decryption, authenticated delivery receipts, and bundled SQLite persistence.
 
-- **Host:** macOS arm64 (Apple M1 Pro, Darwin 25.6.0, `rustc 1.92.0`)
 - **Date:** 2026-11-29
-- **Raw outputs:**
-  - `results/native-waku/bench-openssl-macos-arm64.txt` (default `crypto-openssl` backend)
-  - `results/native-waku/bench-crypto-rust-macos-arm64.txt` (opt-in `crypto-rust` zero-OpenSSL backend)
-- **Linux x86_64 / Linux arm64 runtime benchmarks:** **UNTESTED** (only build & tests verified on Linux CI).
+- **Raw evidence files:**
+  - `results/native-waku/bench-openssl-macos-arm64.txt` — macOS arm64, `crypto-openssl` (pre-`wait_inbound` polling baseline)
+  - `results/native-waku/bench-crypto-rust-macos-arm64.txt` — macOS arm64, `crypto-rust` (pre-`wait_inbound` polling baseline)
+  - `results/native-waku/bench-crypto-rust-wakeup-macos-arm64.txt` — macOS arm64, `crypto-rust` **with event-driven `wait_inbound()` wakeup**
+  - `results/native-waku/static-musl-alpine-linux-arm64.txt` — bare `alpine:3.20` Linux arm64 E2E + Linux `/proc/<pid>/status` `VmRSS` with a 100% statically linked `aarch64-unknown-linux-musl` binary
+  - `results/native-waku/nwaku-full-interop-macos-arm64.txt` — live 3-way wire interop against real Nim `wakuorg/nwaku` v0.39.2 (forward TCP, forward WebSocket `/ws`, and reverse `nwaku` → `NativeWakuRelay` + Rust Store v3)
 
-## Side-by-side summary
+## 1. macOS arm64 Release Benchmarks (Apple M1 Pro, `rustc 1.92.0`)
 
-| Metric | `crypto-openssl` (default, OpenSSL 3) | `crypto-rust` (opt-in, zero OpenSSL) |
-|---|---|---|
-| Binary size (unstripped) | 28.73 MiB (`30,129,616` B) | 29.98 MiB (`31,437,632` B) |
-| Binary size (stripped) | 23.27 MiB (`24,398,472` B) | 24.36 MiB (`25,546,256` B) |
-| Non-OS shared libs (`otool -L`) | `libssl.3.dylib`, `libcrypto.3.dylib` | None (OS frameworks/libc only) |
-| Relay startup (warm / first run) | 9.1 ms / 1591.5 ms | 7.9 ms / 671.1 ms |
-| Agent startup to `--ready` | 28.6–54.4 ms | 27.3–28.5 ms |
-| Relay idle RSS | 16.77 MiB | 14.62–14.66 MiB |
-| Agent idle RSS | 21.41–21.67 MiB | 18.64–18.84 MiB |
-| Active RSS (100-msg burst) | relay 19.4–20.0 MiB, agent 24.7–25.1 MiB | relay 17.2–17.5 MiB, agent 21.9–22.2 MiB |
-| 10 agents + 1 relay total RSS (11 procs) | 254.38–255.33 MiB (23.25 MiB/agent) | 224.14–224.81 MiB (20.37–20.50 MiB/agent) |
-| Boot 10 agents to `--ready` | 0.61–0.82 s | 0.56 s |
-| Seq E2E one-way (`poll_ms=250`, 30 msgs) | min 22.3 / p50 31.6 / p95 134.1 / p99 278.8 ms | min 17.8 / p50 29.1 / p95 37.6 / p99 38.3 ms |
-| Seq E2E receipt RTT (`poll_ms=250`, 30 msgs) | min 241.7 / p50 250.4 / p95 395.4 / p99 456.9 ms | min 241.1 / p50 249.8 / p95 258.3 / p99 260.1 ms |
-| Seq E2E one-way (`poll_ms=20`, 30 msgs) | min 15.0 / p50 34.0 / p95 67.3 / p99 72.6 ms | min 11.4 / p50 16.1 / p95 32.3 / p99 35.9 ms |
-| Seq E2E receipt RTT (`poll_ms=20`, 30 msgs) | min 43.6 / p50 68.5 / p95 104.0 / p99 108.7 ms | min 32.1 / p50 41.9 / p95 59.8 / p99 60.0 ms |
-| 100-msg burst B received (`poll_ms=250` / `20`) | 100/100 in 1.14 s (87.5/s) / 1.66 s (60.3/s) | 100/100 in 1.08 s (92.8/s) / 1.13 s (88.8/s) |
-| 100-msg burst A delivered incl. receipts (`250` / `20`) | 100/100 in 2.20 s (45.5/s) / 2.61 s (38.3/s) | 100/100 in 2.19 s (45.7/s) / 2.13 s (46.8/s) |
-| 10-agent concurrent ring (50 msgs + 50 receipts) | 50/50 in 0.91–0.92 s (54.5–55.2 msg/s) | 50/50 in 0.91–0.95 s (52.6–54.8 msg/s) |
+| Metric | `crypto-openssl` (polling) | `crypto-rust` (polling) | `crypto-rust` + **`wait_inbound()`** |
+|---|---|---|---|
+| Binary size (stripped / unstripped) | 23.27 / 28.73 MiB | 24.36 / 29.98 MiB | 24.35 / 29.97 MiB |
+| Non-OS shared libs (`otool -L`) | `libssl.3`, `libcrypto.3` | None | None |
+| Relay idle RSS | 16.77 MiB | 14.62–14.66 MiB | 14.61–14.75 MiB |
+| Agent idle RSS | 21.41–21.67 MiB | 18.64–18.84 MiB | 18.56–18.78 MiB |
+| 10 agents + 1 relay total RSS (11 procs) | 254.4–255.3 MiB (`23.25/agent`) | 224.1–224.8 MiB (`20.4–20.5/agent`) | **222.8–223.5 MiB (`20.4–20.5/agent`)** |
+| Boot 10 agents to `--ready` | 0.61–0.82 s | 0.56 s | **0.55 s** (`poll_ms=250`) |
+| **Seq E2E one-way (`poll_ms=250`, default)** | p50 31.6 / p95 134.1 ms | p50 29.1 / p95 37.6 ms | **p50 12.1 / p95 20.6 ms** (min 6.1 ms) |
+| **Seq E2E receipt RTT (`poll_ms=250`, default)** | p50 250.4 / p95 395.4 ms | p50 249.8 / p95 258.3 ms | **p50 25.5 / p95 34.6 ms** (**9.8× faster**) |
+| Seq E2E one-way (`poll_ms=20`) | p50 34.0 / p95 67.3 ms | p50 16.1 / p95 32.3 ms | **p50 10.5 / p95 12.4 ms** |
+| Seq E2E receipt RTT (`poll_ms=20`) | p50 68.5 / p95 104.0 ms | p50 41.9 / p95 59.8 ms | **p50 22.6 / p95 25.4 ms** |
+| 100-msg burst B received (`poll_ms=250`) | 100/100 in 1.14 s (87.5/s) | 100/100 in 1.08 s (92.8/s) | 100/100 in 1.12 s (89.5/s) |
+| 100-msg burst A delivered incl. receipts (`250`) | 100/100 in 2.20 s (45.5/s) | 100/100 in 2.19 s (45.7/s) | **100/100 in 2.02 s (49.4/s)** |
+| 10-agent ring (50 msgs + 50 receipts, `250`) | 50/50 in 0.92 s (54.5/s) | 50/50 in 0.95 s (52.6/s) | **50/50 in 0.85 s (59.0/s)** |
 
-## Observations & Honest Caveats
+## 2. Static Linux musl Binary in Bare `alpine:3.20` (`aarch64-unknown-linux-musl`)
 
-1. **Why receipt RTT at `poll_ms=250` clusters around ~250 ms:** The daemon's delivery loop wakes on `poll_interval_ms` (default 250 ms) to drain received frames and flush queued outbound messages/receipts. Lowering `poll_interval_ms = 20` drops P50 receipt RTT from ~250 ms to **41.9 ms** (`crypto-rust`) / **68.5 ms** (`crypto-openssl`) with zero message loss.
-2. **Why `crypto-rust` uses ~2.8 MiB less RSS per process:** Dropping dynamic `libssl.3` + `libcrypto.3` removes their resident pages from each process; the embedded RustCrypto primitives add only `+1.09 MiB` to the stripped binary on disk (`24.36 MiB` vs `23.27 MiB`).
-3. **Security caveat on `crypto-rust`:** `sequoia-openpgp 2.5.0`'s `crypto-rust` backend requires opting into both `allow-experimental-crypto` and `allow-variable-time-crypto`. Neither backend is independently audited or forward-secret; `crypto-rust` is intended for portable/zero-OpenSSL sandboxes and development environments, while `crypto-openssl` remains the default per ADR 0004.
+Built with `CC_aarch64_unknown_linux_musl=musl-gcc cargo build --release --locked --target aarch64-unknown-linux-musl -p agentnet-cli --no-default-features --features crypto-rust`, then copied as a single file into a bare `alpine:3.20` container (zero OpenSSL, zero glibc, zero Rust, zero Docker; raw output in `results/native-waku/static-musl-alpine-linux-arm64.txt`):
 
-## Reproducing
+- **Binary:** `25.69 MiB` stripped (`26,939,760` B; unstripped `35.38 MiB` / `37,103,360` B), `ELF 64-bit LSB executable, ARM aarch64, statically linked` (`ldd`: `Not a valid dynamic program`).
+- **Linux `VmRSS` (idle):** relay **`11.7 MiB`** (`12,000 kB`), agent **`15.1 MiB`** (`15,424 kB`).
+- **Linux `VmRSS` (after bidirectional OpenPGP + authenticated receipts):** relay **`11.9 MiB`** (`12,140 kB`), agent **`15.5–15.6 MiB`** (`15,884–15,972 kB`).
+- **x86_64 static musl:** built, verified `statically linked`, and end-to-end smoke-tested on every PR in GitHub Actions (`static-musl` job).
 
-```sh
-# Default (crypto-openssl)
-export OPENSSL_DIR=$(brew --prefix openssl@3) # macOS
-cargo build --release --locked -p agentnet-cli
-cargo run --release --locked -p agentnet-daemon --example bench_native -- --poll-ms 250
+## 3. Live Bidirectional & WebSocket Interop with Nim `wakuorg/nwaku` v0.39.2
 
-# Pure-Rust zero-OpenSSL (crypto-rust)
-unset OPENSSL_DIR
-cargo build --release --locked -p agentnet-cli --no-default-features --features crypto-rust
-cargo run --release --locked -p agentnet-daemon --example bench_native \
-  --no-default-features --features crypto-rust -- --poll-ms 20
-```
+Raw output: `results/native-waku/nwaku-full-interop-macos-arm64.txt` (all 3 tests passed in 12.49 s against `wakuorg/nwaku@sha256:cb4d14a22b8c5dad6ebfd86316c4fe33c4be8d68d48f155429c59117fc7c6b73`):
+
+1. **Forward TCP:** `NativeWakuTransport` → `nwaku` TCP (`/vac/waku/metadata/1.0.0`, bidirectional `/vac/waku/relay/2.0.0`, `/vac/waku/store-query/3.0.0` with 0 hash mismatches).
+2. **Forward WebSocket (`/ws`):** `NativeWakuTransport` (`mode = public`, `enforce_peer_allowlist = true`) → `nwaku --websocket-support=true` (bidirectional Relay + Store v3 over WebSocket, 0 hash mismatches).
+3. **Reverse direction (`nwaku` → `NativeWakuRelay`):** real Nim `nwaku` dialed our pure-Rust `NativeWakuRelay`, completed Metadata, relayed GossipSub frames both directions through our Rust relay, and **issued a real `/vac/waku/store-query/3.0.0` query against our Rust SQLite Store** receiving both archived frames with matching `transport_id`s.
+
+## Honest Caveats
+
+- **Security caveat on `crypto-rust`:** `sequoia-openpgp 2.5.0`'s `crypto-rust` backend requires opting into both `allow-experimental-crypto` and `allow-variable-time-crypto`. Neither backend is independently audited or forward-secret; `crypto-openssl` remains the default per ADR 0004.
+- **Live public CA-signed `wss` edge:** plain `/ws` is tested live against both `NativeWakuRelay` and `nwaku`, and `/wss` TLS ClientHello + SNI + fail-closed rejection is verified in CI (`crates/transport/tests/waku_native.rs`), while a live end-to-end handshake against a CA-signed `wss://` relay edge remains **UNTESTED**.
+- **Linux latency benchmarks:** Linux static musl E2E + `VmRSS` are verified; full `bench_native` latency percentiles on Linux remain **UNTESTED**.

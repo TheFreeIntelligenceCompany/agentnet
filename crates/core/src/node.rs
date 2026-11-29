@@ -1024,24 +1024,30 @@ impl Node {
         let hist_every = Duration::from_secs(self.config.delivery.history_sync_interval_s);
 
         let receive = async {
-            let mut tick = tokio::time::interval(poll_every);
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
-                tokio::select! {
+                let frames: Vec<InboundFrame> = tokio::select! {
                     _ = shutdown.cancelled() => return,
-                    _ = tick.tick() => {}
-                }
-                let frames = tokio::select! {
-                    _ = shutdown.cancelled() => return,
-                    res = self.poll_frames() => match res {
-                        Ok(f) => f,
-                        Err(_) => continue,
-                    },
+                    res = self.poll_frames() => res.unwrap_or_default(),
                 };
                 for f in frames {
                     tokio::select! {
                         _ = shutdown.cancelled() => return,
                         r = tx.send(f) => if r.is_err() { return },
+                    }
+                }
+                // Event-driven wakeup for push-capable transports (e.g. NativeWakuTransport),
+                // falling back to periodic polling on poll_every for REST/Mock transports and
+                // periodic health/recovery checks.
+                tokio::select! {
+                    _ = shutdown.cancelled() => return,
+                    _ = tokio::time::sleep(poll_every) => {}
+                    pushed = self.transport.wait_inbound() => {
+                        if !pushed {
+                            tokio::select! {
+                                _ = shutdown.cancelled() => return,
+                                _ = tokio::time::sleep(poll_every) => {}
+                            }
+                        }
                     }
                 }
             }

@@ -195,6 +195,7 @@ async fn handle_conn(stream: UnixStream, ctx: ServerCtx) {
     let mut children: JoinSet<()> = JoinSet::new();
     let mut events_started = false;
     let mut changes_started = false;
+    let mut trigger_shutdown = false;
     loop {
         while children.try_join_next().is_some() {}
         let line = tokio::select! {
@@ -296,6 +297,14 @@ async fn handle_conn(stream: UnixStream, ctx: ServerCtx) {
                     children.spawn(stream_changes(rx, out_tx.clone(), conn.clone()));
                 }
             }
+            "shutdown" => {
+                // Enqueue the acknowledgement and let the writer flush it to the
+                // client BEFORE cancelling `shutdown_request` (which cancels `conn`
+                // and tears down the daemon).
+                let _ = send_out(&out_tx, &conn, ok_line(req.id, json!({"stopping": true}))).await;
+                trigger_shutdown = true;
+                break;
+            }
             _ => {
                 let permit = tokio::select! {
                     _ = conn.cancelled() => break,
@@ -345,6 +354,9 @@ async fn handle_conn(stream: UnixStream, ctx: ServerCtx) {
         tracing::debug!("control: writer did not finish in time; aborting");
         writer.abort();
         let _ = writer.await;
+    }
+    if trigger_shutdown {
+        ctx.shutdown_request.cancel();
     }
 }
 
@@ -489,10 +501,6 @@ async fn dispatch(ctx: &ServerCtx, method: &str, p: Value) -> Result<Value, ApiE
         }
         "metrics" => to_value(n.metrics()),
         "daemon.status" => Ok((ctx.status)()),
-        "shutdown" => {
-            ctx.shutdown_request.cancel();
-            Ok(json!({"stopping": true}))
-        }
         _ => Err(ApiError::invalid("unknown method")),
     }
 }
