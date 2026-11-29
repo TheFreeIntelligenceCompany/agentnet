@@ -26,6 +26,7 @@ Status: live inventory from `cargo metadata`, `cargo tree`, and `cargo deny` on 
 | `{ crate = "openssl-sys", wrappers = ["ossl", "sequoia-openpgp"] }` | Required by default `crypto-openssl` backend only | `openssl` and `native-tls` remain banned |
 | `RUSTSEC-2026-0387` ignore (`crypto-bigint 0.5.5`) | Pulled ONLY by opt-in `sequoia-openpgp/crypto-rust` via NIST/X448 crates (`p256`/`p384`/`p521`/`cx448`); unreachable on Ed25519/X25519 | Absent in default `crypto-openssl` builds |
 | `RUSTSEC-2023-0071` ignore (`rsa 0.9.10`, Marvin Attack) | Pulled ONLY by opt-in `sequoia-openpgp/crypto-rust`; unreachable because AgentNet rejects RSA keys | Absent in default `crypto-openssl` builds |
+| `RUSTSEC-2026-0620` ignore (`curve25519-dalek 4.1.3` / `5.0.0`, AVX-512 backend bug) | Affects ONLY the AVX-512 backend (`4.1.3` nightly-only; `5.0.0` requires explicit AVX-512 cfg/`target_feature`/`target-cpu=native`); AgentNet builds on stable without AVX-512 flags; `x25519-dalek` unaffected; no patched release on crates.io yet | Temporary until patched `curve25519-dalek` ships |
 
 ## 1. Counts
 
@@ -108,9 +109,10 @@ Top licence expressions across the 524 external crates (`cargo metadata --locked
 
 `cargo deny check --all-features --locked` passes on every push in CI (`advisories ok, bans ok, licenses ok, sources ok`):
 
-* **Ignored advisories (2 — BOTH reachable ONLY via opt-in `crypto-rust`, absent in default `crypto-openssl`):**
-  1. `RUSTSEC-2026-0387` (`crypto-bigint 0.5.5` <- `elliptic-curve 0.13.8` <- `p256`/`p384`/`p521` and `cx448` <- `sequoia-openpgp/crypto-rust`): timing variability in NIST/X448 curves; AgentNet restricts keys strictly to Ed25519/X25519.
-  2. `RUSTSEC-2023-0071` (`rsa 0.9.10` <- `sequoia-openpgp/crypto-rust`, Marvin Attack): AgentNet rejects all RSA keys and messages.
+* **Ignored advisories (3):**
+  1. `RUSTSEC-2026-0387` (`crypto-bigint 0.5.5` <- `elliptic-curve 0.13.8` <- `p256`/`p384`/`p521` and `cx448` <- `sequoia-openpgp/crypto-rust`, opt-in only): timing variability in NIST/X448 curves; AgentNet restricts keys strictly to Ed25519/X25519.
+  2. `RUSTSEC-2023-0071` (`rsa 0.9.10` <- `sequoia-openpgp/crypto-rust`, opt-in only, Marvin Attack): AgentNet rejects all RSA keys and messages.
+  3. `RUSTSEC-2026-0620` (`curve25519-dalek 4.1.3` via `age`/`sequoia-openpgp/crypto-rust` and `5.0.0` via `libp2p`): scalar multiplication arithmetic bug in the AVX-512 backend only (`4.1.3` requires nightly; `5.0.0` requires explicit `--cfg curve25519_dalek_backend="avx512"`, `target_feature=+avx512ifma,+avx512vl`, or `-C target-cpu=native` on an AVX-512 CPU; `x25519-dalek` is unaffected). AgentNet builds on stable Rust without AVX-512 flags; no patched release exists on crates.io yet (`5.0.0` is latest). Remove this ignore once patched releases ship.
 * **No unignored RustSec advisories** affect the locked versions (`sequoia-openpgp 2.5.0` includes seven CVE-labelled fixes from Nov 2026; OpenSSL 3 is a system package not tracked by `cargo deny` and must be kept patched on the host). Neither Sequoia 2.5.0 nor OpenSSL nor rPGP 0.21.1 is claimed audited here.
 * **`[bans]` & `[sources]`:** `openssl` and `native-tls` denied; `openssl-sys` allowed only via `ossl`/`sequoia-openpgp`; wildcards denied; `unknown-git = "deny"` (crates.io only; 0 git sources in `Cargo.lock`).
 
