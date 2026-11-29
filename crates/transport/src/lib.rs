@@ -2,9 +2,11 @@
 //!
 //! A [`Transport`] moves opaque, already-encrypted frames between agents by
 //! content topic. It knows nothing about identities, envelopes or policy.
-//! Implementations: the deterministic `MockTransport` (tests) and the
+//! Implementations: the deterministic `MockTransport` (tests), the
 //! `LogosRestTransport` adapter (feature `logos-rest`) that talks to a
-//! separately running Logos Delivery node.
+//! separately running Logos Delivery node over REST, and the embedded pure-Rust
+//! libp2p Waku v2 `NativeWakuTransport` / standalone `NativeWakuRelay`
+//! (feature `waku-native`, ADR 0005).
 //!
 //! Contract every implementation must honour:
 //! * `publish` returning `Ok` means the *local node accepted* the frame. It is

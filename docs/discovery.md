@@ -1,14 +1,13 @@
 # Capability discovery (optional, opt-in)
 
 Status: implemented, tested on the mock network and through the daemon, CLI and MCP
-layers, and exercised on the local relay topology (one host, containers on one VM,
-nwaku amd64 under qemu; localhost, not cross-machine) by the relay-gated test
-`crates/cli/tests/relay_discovery.rs`: 3 of 3 runs passed (advertise, list at a second
-daemon in about 0.5 s, signature-tampered frame not listed, withdraw, disabled-by-policy
-refusal with nothing published, ordinary messaging alongside), evidence in
-`results/discovery-relay/20261126T151341Z/`. Still UNTESTED on a relay: the receiver's
+layers, exercised on the local Docker relay topology (`crates/cli/tests/relay_discovery.rs`:
+3 of 3 runs passed, `results/discovery-relay/20261126T151341Z/`), and exercised **cross-machine
+over public CA-signed `wss://`** across separate Instabox cloud Linux VMs (`mode = "public"`,
+`enforce_peer_allowlist = true`, `backend = "native"`, `results/instabox-e2e/SUMMARY.md` Phase 3:
+advertise, discover on another VM, withdraw, disappear). Still UNTESTED on a relay: the receiver's
 invalid-advert counter for the tampered frame, history recovery for a late starter,
-the republish cadence, flooding and cross-machine use. The cryptography is the same unaudited OpenPGP Ed25519 signing as everywhere else
+the republish cadence, and flooding. The cryptography is the same unaudited OpenPGP Ed25519 signing as everywhere else
 in AgentNet; this feature adds no construction: the advert is a standard OpenPGP signed message (see
 `docs/crypto-requirements.md`).
 
@@ -59,7 +58,7 @@ agentnet --data-dir <dir-A> discovery withdraw --topic general
 
 An advert travels over the relay, so allow some seconds before `list` on B shows it. `list` never adds a contact: to message the
 advertiser, verify the address over a channel you trust and use `contact add @<file> --expect <address>`. All flags are in
-`docs/cli-help.txt`. This path was run against the real local relay (single host, `results/discovery-relay/`; adverts are record v2 with a signed topic); cross-machine use is UNTESTED.
+`docs/cli-help.txt`. Adverts are **record v3** (`v: 3`, OpenPGP signed message with signed `topic`); exercised both locally (`results/discovery-relay/`) and cross-machine over CA-signed `wss://` (`results/instabox-e2e/SUMMARY.md`).
 
 ### Defaults reference
 
@@ -85,11 +84,13 @@ max_capabilities = 16            # per advertisement, issued and accepted
   sync does not query discovery topics, and `advertise_agent`, `withdraw_advert` and
   `discover_agents` return `policy_denied` ("discovery is disabled by host policy").
   `enabled = true` with an empty `topics` list is a configuration error.
-* **Private mode.** Discovery in private mode uses only the same private node and relay:
+* **Private mode vs public mode.** Discovery in private mode uses only the same private node and relay:
   there are no new peers, no bootstrap, no public anything, and nothing leaves the
   allowlisted peers. Anyone who can reach that relay (T13 in the threat model) can read
-  the adverts. **Public mode** would publish them to everyone on that public network
-  under globally guessable topic names; that combination is UNTESTED and not
+  the adverts. Audited public mode (`mode = "public"`, `enforce_peer_allowlist = true`)
+  with a user-owned relay was verified cross-machine over CA-signed `wss://`
+  (`results/instabox-e2e/SUMMARY.md`); shared public Waku networks would expose adverts to
+  everyone on that network under guessable topic names and remain **UNTESTED** and not
   recommended.
 * The agent (MCP client) cannot change this configuration; only the host can.
 
@@ -145,10 +146,9 @@ Implemented in `crates/core/src/crypto/advert.rs` (all signing and parsing, mode
 
 An advertisement is accepted only if all of these hold at the receiver's `now`:
 
-1. frame and document sizes within limits, JSON well formed, `v == 1`, no unknown fields;
-2. the signature verifies under `address`;
-3. the embedded contact record verifies (`VerifiedContact::parse_and_verify`, including
-   that its encryption subkey has not expired) **and is for the same address**;
+1. frame (`<= 12 291` B) and document (`<= 12 288` B) sizes within limits; base64url decodes to a **canonical binary OpenPGP signed message** (`[OnePassSig, Literal, Signature]`, no armor/extra packets); JSON payload `<= 8192` B, well formed, **`v == 3`**, no unknown fields;
+2. the signature is a v6 Ed25519 binary data signature made by the primary key of `address` and verifies against the embedded certificate (if Sequoia reports `NotYetLive`, the signature is still cryptographically verified at its claimed creation time `ct` and only deferred as `FromFuture` when `now < ct <= now + MAX_FUTURE_DEFER_MS` (24 h));
+3. the embedded contact record verifies (`VerifiedContact::parse_and_verify`, rejecting revoked primary keys and expired encryption subkeys) **and is for the same address**;
 4. `expires_at > now`; `expires_at > issued_at`;
    `expires_at - issued_at <= max_advert_ttl_s` (the **receiver's** value);
    `issued_at <= now + clock_skew_s` (a frame from slightly in the future is deferred,
@@ -174,13 +174,15 @@ earlier than the advert it replaces.
 
 ## 4. Engine behaviour
 
-* **Storage**: table `adverts` (schema version 3, migrated from 2 by `user_version`):
+* **Storage**: table `adverts` (added in schema v3; current engine `SCHEMA_VERSION = 7`):
   one row per `(topic, address)` with the signed document, the embedded contact record,
   display name, capabilities (JSON), searchable capability names, `seq`, `issued_at`,
   `expires_at`, the contact record's `kem_expires_at` and `received_at`.
 * **Cap**: at most `max_records` rows in total. When full, the soonest-expiring **live**
   row is evicted to make room, **unless** the newcomer would expire even sooner, in which
-  case the newcomer is dropped (`advert.dropped_full`). A withdrawal tombstone is never
+  case the newcomer is dropped (`advert.dropped_full`). A **brand-new withdrawal tombstone**
+  (no existing row for `(topic, address)`) cannot evict a live advert when the table is full
+  (preventing stranger tombstones from blacking out discovery). An existing withdrawal tombstone is never
   evicted before its own expiry (the withdrawn advert's expiry), so a replay of the
   withdrawn advert stays ignored; with only tombstones stored the newcomer is dropped. A replacement from an address that
   already has a row needs no room. Adverts from a `Blocked` contact or an address with a
@@ -208,7 +210,9 @@ earlier than the advert it replaces.
 * **KEM rotation**: the identity is read at start. If the KEM key was rotated while the
   daemon was stopped (the certificate differs from the one embedded in the stored advert), the
   advert is re-issued at start with a new `seq`, the same capabilities and expiry, and a
-  fresh embedded contact record.
+  fresh embedded contact record. If re-issue fails (for example, a rotated certificate grew
+  past the 8192 B advert limit or `max_payload_len`), `Node::open` logs a warning, increments
+  `advert.reissue_failed`, and pauses republication instead of crashing startup.
 * **Revoked local identity**: `advertise_agent` and `withdraw_advert` are `policy_denied`
   and nothing is published (including stored, due adverts).
 * **History sync**: when enabled, the history pass also queries each discovery topic (after
@@ -233,16 +237,15 @@ arrival order and returns each candidate's `is_contact` and local `trust`.
 
 | Party | Sees |
 |---|---|
-| Relay / store operator, any node on the relay, any passive observer of the relay | for every advert: the advertiser's address (a public key), capability names and descriptions, display name, the embedded public OpenPGP certificate (its encryption subkeys and their expiry, the inbox bucket count), `issued_at`/`expires_at`/`seq`, the publication times and the republish cadence, the publisher's network identity, and the topic name. It also learns that the address is active on the relay. |
+| Relay / store operator, any node on the relay, any passive observer of the relay | for every advert: the advertiser's address (a public key), capability names and descriptions, display name, the embedded public OpenPGP certificate (its encryption subkeys and their expiry), `issued_at`/`expires_at`/`seq`, the publication times and the republish cadence, the publisher's network identity, and the topic name. It also learns that the address is active on the relay. |
 | Other agents on the relay that subscribe to the topic | the same, parsed |
 | Agents on the relay that do not subscribe | nothing, but the frames are in the relay's store and readable by anyone who queries it |
 | The advertiser's contacts | the same; an advert also tells them the advertiser is online and when it was last re-issued |
 
 This is why the feature is off by default, why the host chooses the topics, and why tool
-descriptions say so in capitals. Adverts are not linkable to inbox traffic by content
-(inbox frames are sealed and the address-to-bucket mapping already exists in the contact
-record), but an advert **publishes the address together with its bucket count**, which is
-exactly what makes the address's inbox topic computable by everyone on the relay: do not
+descriptions say so in capitals. Because `INBOX_BUCKETS = 16` is a protocol constant derived
+directly from the address fingerprint (`crates/core/src/crypto/address.rs`), publishing an
+address in a plaintext advert lets everyone on the relay compute its inbox topic: do not
 advertise an address whose inbox topic must stay unlinked from an identity.
 
 ## 7. Limits and defaults
@@ -253,7 +256,7 @@ advertise an address whose inbox topic must stay unlinked from an identity.
 | capabilities per advert | `max_capabilities` (default 16, hard 64) |
 | name / description / display name | 64 bytes / 256 chars / 64 chars |
 | stored adverts | `max_records` (500) across all topics |
-| lifetime | default 3600 s, maximum 86 400 s (config), requests above are capped |
+| lifetime | default 3600 s, config default max 86 400 s (hard config cap `604 800` s = 7 d), requests above are capped |
 | republish | every 900 s |
 | topics | at most 16, `[a-z0-9-]{1,32}` |
 | page | default 50, maximum 200 |
@@ -289,11 +292,12 @@ advertise an address whose inbox topic must stay unlinked from an identity.
   per-address or per-publisher rate limit exists (the transport does not expose the
   publisher). The advert path shares the receive channel with sealed messages. See
   `docs/threat-model.md` T32.
-* **Shared node cache (real relay, UNTESTED with discovery).** The node's REST receive cache is
+* **Shared node cache (`backend = "logos_rest"` only; UNTESTED with discovery under load).** The `nwaku` REST receive cache is
   shared across all subscribed content topics and read destructively (`README.md`
   limitations): a busy or hostile discovery topic can push live inbox frames out of it before
   the daemon polls them. Store catch-up (history sync) then recovers them within the relay's
-  retention, as for any lost live frame. This is one more reason to keep discovery off unless
+  retention, as for any lost live frame. (`backend = "native"` has per-topic queues up to 2048 frames,
+  sharing a 16 MiB aggregate byte budget that triggers immediate Store recovery on overflow.) This is one more reason to keep discovery off unless
   needed.
 * **Sequence restart.** If an advertiser loses its store, its sequence numbers restart at
   1 and peers keep the older, higher-`seq` record until it expires (at most

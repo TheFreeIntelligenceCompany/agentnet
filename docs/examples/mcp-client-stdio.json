@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "agentnet": {
-      "command": "agentnet",
+      "command": "/absolute/path/to/agentnet",
       "args": ["--data-dir", "/home/you/.agentnet", "mcp"]
     }
   }

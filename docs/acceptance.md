@@ -11,20 +11,11 @@ Everything is produced by one script, `scripts/acceptance.sh`, plus the Rust dri
 
 ## Latest result
 
-> **Note (2026-11-26, ADR 0004).** Message protection changed on 2026-11-26 from HPKE + Ed25519 (ADR 0002, `an1` addresses) to RFC 9580 OpenPGP (ADR 0004, `an2` addresses). All runs recorded in this file (runs 1 to 7, addresses such as `an1...`) were made on the ADR 0002 tree and are kept as dated records. The acceptance script was **not re-run on the OpenPGP tree** (UNTESTED there until a new run is recorded).
+> **Note (ADR 0004 & ADR 0005).** Message protection changed on 2026-11-26 from HPKE + Ed25519 (ADR 0002, `an1` addresses) to RFC 9580 OpenPGP (ADR 0004, `an2` addresses). Runs 1 to 7 below were made on the retired ADR 0002 tree and are kept as dated records; **Runs 8 and 9 re-ran the full acceptance suite on the OpenPGP (`an2`) tree**. For validation of the subsequent zero-Docker pure-Rust Waku v2 transport (`backend = "native"`, ADR 0005), see [docs/native-transport.md](native-transport.md), `results/native-waku/`, and `results/instabox-e2e/SUMMARY.md`.
 
-Run 7 (`results/acceptance/20261126T180008Z/SUMMARY.md`), executed by the lead on the final tree (git `0d3258f` plus the
-script fix described under run 5: both external reviews' fixes, signed advert topics, relay `tcp_retries2=6`),
-`FRESH_TOPOLOGY=1`: **52 PASS, 0 FAIL, 1 UNTESTED (Tailscale: this script only looks for a local `tailscale` CLI; the
-single-host tailnet-address run is separate, `results/tailscale/20261126T142752Z`).** The figures quoted below are from run 4;
-run 7's own numbers are in its SUMMARY.md.
+**Latest (`logos_rest` acceptance suite): Run 9** (`results/acceptance/20261127T164601Z/SUMMARY.md`), executed by the lead on a **native Linux `x86_64` cloud VM** (non-emulated `nwaku` node, OpenPGP tree after crypto-review fixes), `FRESH_TOPOLOGY=1`: **51 PASS, 0 FAIL, 2 UNTESTED** (Tailscale CLI check; `5.host_connections`, macOS-only `netstat -anv` snapshot). **Run 8** (`results/acceptance/20261127T042942Z/SUMMARY.md`) ran on macOS arm64 on the OpenPGP tree: **52 PASS, 0 FAIL, 1 UNTESTED** (Tailscale CLI check).
 
-Run 4 (`results/acceptance/20261126T014245Z/SUMMARY.md`), executed by the lead on the merged code at that time: steps 1 to 6 and the
-extras PASS (52 checks), Tailscale UNTESTED (not installed, no second host). Selected numbers from that run: 100 messages
-each direction at 25 ms pacing were all delivered with 0 duplicate rows or events, send-to-receipt p50/p95/p99 =
-12.7 / 13.8 / 13.8 s (A to B) and 5.4 / 11.6 / 13.3 s (B to A); paced at 400 ms: 0.78 / 1.28 / 2.13 s and 0.85 / 1.35 / 1.52 s.
-The burst figures are dominated by the relay-mesh warm-up after node recreation and by serial REST publishes
-(`results/fixups/burst-latency.md`); they are not typical latencies and not a service level.
+Earlier ADR 0002 reference runs kept below: Run 7 (`results/acceptance/20261126T180008Z/SUMMARY.md`, 52 PASS, 0 FAIL, 1 UNTESTED) and Run 4 (`results/acceptance/20261126T014245Z/SUMMARY.md`, 52 PASS, 0 FAIL, 1 UNTESTED; 100-message burst at 25 ms pacing p50/p95/p99 = 12.7 / 13.8 / 13.8 s A->B and 5.4 / 11.6 / 13.3 s B->A; paced at 400 ms: 0.78 / 1.28 / 2.13 s and 0.85 / 1.35 / 1.52 s). The burst figures on `logos_rest` are dominated by the relay-mesh warm-up after node recreation and by serial REST publishes (`results/fixups/burst-latency.md`); they are not typical latencies and not a service level.
 
 ## How to run
 
@@ -40,7 +31,7 @@ The relay-gated cargo tests are separate and `#[ignore]`d, so a plain `cargo tes
 
 ```
 cd spike/relay && DNS_NS=127.0.0.1 ./scripts/up.sh
-AGENTNET_RELAY_TESTS=1 cargo test --workspace --locked -- --ignored          # only the relay-gated tests are #[ignore]d in this workspace
+AGENTNET_RELAY_TESTS=1 cargo test --workspace --locked -- --ignored          # relay-gated tests (logos_rest + waku_native_nwaku_interop.rs)
 # running them with --ignored but without AGENTNET_RELAY_TESTS=1 FAILS with a message; it never passes silently
 # the tests that restart/stop containers are not compiled by default; run them last, alone:
 AGENTNET_RELAY_TESTS=1 AGENTNET_RELAY_DISRUPTIVE=1 cargo test -p agentnet-transport --features disruptive-tests --test logos_rest_relay -- --ignored --test-threads=1
@@ -78,13 +69,13 @@ containers running. Exit status is 1 if any check FAILs (UNTESTED does not fail 
 | 4 | `results/acceptance/20261126T014245Z` | Run by the lead on the merged tree (git `7b74ba4`: crypto hardening, retry floor, 15 s history sync, fixed `embed`), `FRESH_TOPOLOGY=1`. **52 PASS, 0 FAIL, 1 UNTESTED (Tailscale).** Step 6 including `embed` (5/5) passes. The per-check table below is still run 3; run 4's own table is its `SUMMARY.md`. |
 | 5 | `results/acceptance/20261126T174121Z` | Final tree, `FRESH_TOPOLOGY=1`. 51 PASS, **1 FAIL (4.unknown)**, 1 UNTESTED. The failure was in the script: it parsed `quarantine list --json` as a bare array, and the review fix made that output a paged object (`records`, `next_cursor`). The product behaved correctly (not in the default inbox, harness not woken, no receipt for the sender) |
 | 6 | `results/acceptance/20261126T175828Z` | `STEPS="1 4"` after fixing the script: 17 PASS, 0 FAIL |
-| 7 | `results/acceptance/20261126T180008Z` | **Latest; run by the lead** on the final tree, `FRESH_TOPOLOGY=1`: **52 PASS, 0 FAIL, 1 UNTESTED (Tailscale)** |
-| 8 | `results/acceptance/20261127T042942Z` | **First run on the OpenPGP tree** (ADR 0004: RFC 9580 via Sequoia 2.5.0 + OpenSSL 3; local branch `adr-0004-openpgp`), run by the lead, `FRESH_TOPOLOGY=1`: **52 PASS, 0 FAIL, 1 UNTESTED (Tailscale CLI check)**. Runs 1 to 7 used the retired ADR 0002 scheme |
-| 9 | `results/acceptance/20261127T164601Z` | **After the crypto-review fixes** (main at `b3362cc` plus the script change below), run by the lead on a **native Linux x86_64 cloud VM** (the node is not emulated there), `FRESH_TOPOLOGY=1`: **51 PASS, 0 FAIL, 2 UNTESTED** (Tailscale CLI check; `5.host_connections`, whose once-a-second per-process socket snapshot only works on macOS and is recorded as untested on Linux with the reason). A first run on that host failed that one check for the same reason. Not run on macOS for this tree: the Mac had no disk space left to build |
+| 7 | `results/acceptance/20261126T180008Z` | Last ADR 0002 run by the lead, `FRESH_TOPOLOGY=1`: **52 PASS, 0 FAIL, 1 UNTESTED (Tailscale)** |
+| 8 | `results/acceptance/20261127T042942Z` | **First run on the OpenPGP tree** (ADR 0004: RFC 9580 via Sequoia 2.5.0 + OpenSSL 3; local branch `adr-0004-openpgp`), run by the lead on macOS arm64, `FRESH_TOPOLOGY=1`: **52 PASS, 0 FAIL, 1 UNTESTED (Tailscale CLI check)**. Runs 1 to 7 used the retired ADR 0002 scheme |
+| 9 | `results/acceptance/20261127T164601Z` | **Latest; after the crypto-review fixes** (main at `b3362cc` plus the script change below), run by the lead on a **native Linux x86_64 cloud VM** (the node is not emulated there), `FRESH_TOPOLOGY=1`: **51 PASS, 0 FAIL, 2 UNTESTED** (Tailscale CLI check; `5.host_connections`, whose once-a-second per-process socket snapshot only works on macOS and is recorded as untested on Linux with the reason). A first run on that host failed that one check for the same reason. Not run on macOS for this tree: the Mac had no disk space left to build |
 
-(Three runs rather than two: run 2 exposed a test-hygiene problem in my own script, fixed before run 3. The failing log of run 2 is kept.)
+(Three initial runs rather than two: run 2 exposed a test-hygiene problem in the script, fixed before run 3. The failing log of run 2 is kept.)
 
-## Results of the final run (run 3)
+## Detailed check breakdown (historical run 3 baseline; see run 8 / run 9 `SUMMARY.md` for OpenPGP runs)
 
 Step status: 1 PASS, 2 PASS, 3 PASS, 4 PASS, 5 PASS, **6 FAIL** (embed example flaky), extras PASS (all 6 extras checks PASS; `summary.json` of runs 1-3 labels step X UNTESTED only because all its checks are optional and a script quirk, since fixed in the jq, treated an all-optional step as untested; Tailscale, UNTESTED, is part of step 5 and
 marked optional). Totals: PASS 51, FAIL 1, UNTESTED 1. Details per check (full text, exact commands: `SUMMARY.md` and `summary.json` in the run directory):
@@ -213,11 +204,9 @@ tcp/60000 and the node REST port is never exposed; (4) each agent host runs a cl
 /ip4/<100.x>/tcp/60000/p2p/<R1 id>` (private mode accepts 100.64.0.0/10); (5) repeat steps 1, 2, 3 by hand. The script has **no** `RELAY_HOST` override (it hard-codes the local topology), so
 the instruction in the task to run the same script against a tailnet is not implemented. Tailscale provides encrypted transport and machine-level ACLs only; its coordination service sees metadata.
 
-## Step 6: why the node cannot be embedded
+## Step 6: embedding status (`logos_rest` sidecar vs. ADR 0005 `backend = "native"`)
 
-The selected transport is an adapter to a separately running Logos Delivery (nwaku) node over its REST API (ADR 0001): a Nim program that must run as a sidecar next to the harness.
-The Rust engine (identity, envelopes, SQLite inbox/outbox, retries, triggers, events, `AgentApi`) can be embedded, which the `embed` example does on the in-memory `MockNetwork`;
-swapping in `LogosRestTransport` is a two-line change but still needs the sidecar. Embedding the node itself needs native FFI bindings, which remain a future option behind the same `Transport` trait.
+When this acceptance script was written under ADR 0001, the only real transport was `LogosRestTransport`, an adapter to a separately running Logos Delivery (`nwaku`) Nim sidecar over REST, so the `embed` example used `MockNetwork` in-process while swapping in `LogosRestTransport` still needed the external sidecar. **ADR 0005 later added `NativeWakuTransport` (`backend = "native"`), an embedded pure-Rust libp2p Waku v2 implementation of the same `Transport` trait** (see [docs/native-transport.md](native-transport.md) and `crates/daemon/examples/bench_native.rs`), allowing callers to embed the full engine + Waku v2 transport in a single Rust process without Docker or FFI.
 
 ## FAIL, UNTESTED and flakiness (candid)
 
@@ -238,4 +227,4 @@ swapping in `LogosRestTransport` is a two-line change but still needs the sideca
   Daemons only prove their own sockets; the node containers' egress is covered by the bridge capture (0 packets outside 172.28.66.0/24, 0 DNS queries, with `DNS_NS=127.0.0.1`).
 * **Capture limits.** tcpdump runs on the docker bridge inside the colima VM; it cannot see traffic that leaves the VM by another interface. Snaplen 128. The "0 packets" claim is about that bridge only.
 * Step 3 recovery time ranges from 0.6 s to 66 s for the same action across runs (node start-up and connection to R1 under qemu); do not read one value as typical.
-* Not tested at all: public network, public mode, Tailscale, a second service node, cross-machine/NAT, Linux or Windows hosts, third-party MCP hosts (rmcp client only), Streamable HTTP MCP (not part of this script).
+* Not tested by `scripts/acceptance.sh` (though several were exercised separately in `docs/compatibility-matrix.md` and `docs/native-transport.md`): shared public multi-shard Waku network, public mode (tested separately in `results/public-ip-relay/`, `results/public-relay/`, `results/instabox-e2e/`), Tailscale (tested separately in `results/tailscale-cross-machine/`, `results/tailnet-acl/`), a second service node (tested in E9 and `multi_relay_ha_failover_live_and_store`), cross-machine/NAT (tested separately), Windows hosts (unsupported), third-party MCP hosts beyond `rmcp` (UNTESTED), and Streamable HTTP MCP (tested in `agentnet-mcp` unit tests, not in this script). Note that Run 9 ran on native Linux `x86_64`.

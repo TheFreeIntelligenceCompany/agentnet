@@ -6,6 +6,15 @@ use agentnet_core::api::Trust;
 use clap::{Parser, Subcommand, ValueEnum};
 
 const EXIT_CODES: &str = "\
+QUICKSTART (ZERO DOCKER, NATIVE RUST WAKU V2):
+  1. Relay:   agentnet relay serve --listen /ip4/127.0.0.1/tcp/60000 --memory-only
+  2. Init:    agentnet --data-dir /tmp/a init --native --peer <RELAY_MULTIADDR>
+  3. Serve:   agentnet --data-dir /tmp/a serve &
+  4. Ready:   agentnet --data-dir /tmp/a doctor --ready --wait 30
+  5. Contact: agentnet --data-dir /tmp/a contact add @b.cert --expect <B_ADDR>
+  6. Message: agentnet --data-dir /tmp/a send <B_ADDR> 'hi' | inbox | status <ID>
+  Tip: pass `--json` on any command for machine output; `<cmd> --help` for flags.
+
 EXIT CODES:
   0  success
   1  other error (I/O, internal, a second daemon on the same data dir, ...)
@@ -27,11 +36,12 @@ command output (and, for `agentnet mcp`, MCP protocol frames).";
 /// cryptographic review is required before production use involving sensitive
 /// information.
 ///
-/// A long-running daemon (`agentnet serve`) owns the identity, the inbox/outbox
-/// and the connection to your Logos Delivery node. Every other command talks to
-/// that daemon over its control socket, except the commands that work directly
-/// on the data directory or print configuration (`init`, `identity`, `doctor`,
-/// `relay print-config`).
+/// A long-running daemon (`agentnet serve`) owns the identity, SQLite inbox/outbox
+/// and transport: either an embedded pure-Rust libp2p Waku v2 node (`init --native`,
+/// zero Docker) or a separate Logos Delivery sidecar (`logos_rest`, default).
+/// Every other command talks to that daemon over its control socket, except commands
+/// that run standalone or operate directly on the data directory (`init`, `identity`,
+/// `doctor`, `mcp --embedded`, `relay serve`, `relay keygen`, `relay print-config`).
 #[derive(Parser)]
 #[command(name = "agentnet", version, after_help = EXIT_CODES)]
 pub struct Cli {
@@ -54,7 +64,7 @@ pub enum Command {
     /// Refuses to touch an existing agent. Prints the address (`an2...`, the v6
     /// fingerprint of your OpenPGP key) and the public certificate to share with peers.
     Init {
-        /// REST URL of your local Logos Delivery node (loopback or private address).
+        /// REST URL of your local Logos Delivery node (loopback or private address; ignored with `--native`).
         #[arg(long, default_value = "http://127.0.0.1:8645", value_name = "URL")]
         node_url: String,
         /// Static peer multiaddr ending in /p2p/<peerId> (repeatable). Required before `serve`.
@@ -66,7 +76,7 @@ pub enum Command {
         /// private mode rejects makes init fail.
         #[arg(long)]
         public_relay: bool,
-        /// Use the embedded pure-Rust libp2p Waku v2 transport (`backend = "native"`, no Docker sidecar).
+        /// Use the embedded pure-Rust libp2p Waku v2 transport (`backend = "native"`, zero Docker; creates mode-0600 `node.key` and prints your libp2p peer ID).
         #[arg(long)]
         native: bool,
     },
@@ -80,16 +90,18 @@ pub enum Command {
     Stop,
     /// Serve MCP over stdio as a thin client of the running daemon.
     ///
-    /// stdout carries only MCP protocol frames. If the daemon is not running the
-    /// server still starts and every tool returns an `unavailable` error saying
-    /// how to start it.
+    /// Exposes 15 tools and `agentnet://inbox` resource subscriptions
+    /// (`subscriptions/listen` / `resources/subscribe`). stdout carries only MCP
+    /// protocol frames. If the daemon is not running the server still starts and
+    /// every tool returns an `unavailable` error saying how to start it. For
+    /// loopback Streamable HTTP MCP, enable `[mcp_http]` in `agentnet.toml`.
     Mcp {
         /// Run the daemon inside this process instead (holds the data-directory
         /// lock: only one such process, and no `agentnet serve` at the same time).
         #[arg(long)]
         embedded: bool,
     },
-    /// Show, export, import and rotate the identity (daemon must be stopped for all but `show`).
+    /// Show, export, import, rotate, revoke and migrate the identity (daemon must be stopped for all but `show` and `show-revocation`).
     Identity {
         #[command(subcommand)]
         action: IdentityCmd,
@@ -104,11 +116,11 @@ pub enum Command {
         #[command(subcommand)]
         action: QuarantineCmd,
     },
-    /// Send a message to a contact.
+    /// Send a message to a contact and print its `message_id` (track with `agentnet status <ID>`).
     Send {
-        /// Recipient address (an2...). Must be a known contact.
+        /// Recipient address (an2...). Must be a known contact (`agentnet contact list`).
         recipient: String,
-        /// Message body; `-` reads it from stdin.
+        /// Message body (UTF-8, up to 128 KiB; `-` reads it from stdin).
         body: String,
         /// Conversation id (default: a fresh one).
         #[arg(long, value_name = "ID")]
@@ -162,12 +174,12 @@ pub enum Command {
         /// Message id.
         message_id: String,
     },
-    /// List sent messages and their delivery state.
+    /// List sent messages and their delivery state (cursor-paginated, newest first).
     Outbox {
-        /// Continue after this cursor.
+        /// Continue after this cursor (`next_cursor` of the previous page).
         #[arg(long, value_name = "CURSOR")]
         cursor: Option<String>,
-        /// Maximum records.
+        /// Maximum records (default 50, maximum 200).
         #[arg(long, value_name = "N")]
         limit: Option<u32>,
     },
@@ -197,7 +209,7 @@ pub enum Command {
         #[command(subcommand)]
         action: NetworkCmd,
     },
-    /// Check permissions, config, node reachability, peer allowlist, isolation, local inbox database, relay Store sync and clock.
+    /// Check permissions, config, encryption subkey, node reachability, peer allowlist, isolation, backend/config drift, local inbox database, relay Store sync and clock.
     ///
     /// Prints an actionable line per check; exits 7 if any check fails. Also
     /// reports the replay guard (after a store rollback, an unknown store
@@ -208,7 +220,8 @@ pub enum Command {
     Doctor {
         /// Readiness mode: also exit 7 (and say why on stderr) when the daemon socket
         /// is unavailable, the node is unreachable, the transport is not ready, the
-        /// isolation audit fails or a required check was skipped. Output is unchanged.
+        /// isolation audit fails, the local inbox database fails, the identity is
+        /// revoked, or a required check was skipped. Output is unchanged.
         #[arg(long)]
         ready: bool,
         /// With `--ready`, poll every second for up to SECONDS until the instance is
@@ -223,7 +236,7 @@ pub enum Command {
         #[arg(long)]
         accept_rollback: bool,
     },
-    /// Instructions for running your own relay/store node.
+    /// Run a standalone pure-Rust Waku v2 relay/Store server, generate node keys, or print Docker nwaku configuration.
     Relay {
         #[command(subcommand)]
         action: RelayCmd,
@@ -361,13 +374,14 @@ pub enum ContactCmd {
     /// Add a contact from its public OpenPGP certificate, or merge an update into a known one.
     ///
     /// First contact pins the certificate's fingerprint: pass --expect with the
-    /// address obtained out of band. Without --expect the contact is added as
-    /// untrusted (a warning says how to verify and raise trust) and --trust
-    /// trusted is refused. An update for a known address is merged into the
-    /// stored certificate (new subkeys, expiry, revocations); it never replaces it.
-    /// Adding a known untrusted contact again with a matching --expect raises it to
-    /// trusted (the output says so); a blocked contact is never raised and without
-    /// --expect trust never changes.
+    /// address obtained out of band (a peer exports its certificate with
+    /// `identity show --cert-only` and its address with `identity show --json`).
+    /// Without --expect the contact is added as untrusted (a warning says how to
+    /// verify and raise trust) and --trust trusted is refused. An update for a
+    /// known address is merged into the stored certificate (new subkeys, expiry,
+    /// revocations); it never replaces it. Adding a known untrusted contact again
+    /// with a matching --expect raises it to trusted (the output says so); a
+    /// blocked contact is never raised and without --expect trust never changes.
     Add {
         /// The certificate (base64url or ASCII armor), `@FILE` to read it from a file, or `-` for stdin.
         record: String,
@@ -563,22 +577,24 @@ pub enum RelayCmd {
     },
     /// Run a standalone pure-Rust Waku v2 Relay + Store v3 server in the foreground (zero Docker).
     ///
+    /// Listens on TCP or WebSocket (`/ws`; terminate TLS `/wss` at a reverse proxy).
     /// Prints the relay's peer ID and full dialable multiaddr(s) on stdout once listening.
+    /// Non-loopback listeners fail closed unless `--allow-peer` or `--open` is passed.
     /// Stop with Ctrl-C or SIGTERM.
     Serve {
-        /// Listen multiaddr (repeatable, default: /ip4/127.0.0.1/tcp/60000). Use port 0 for an ephemeral port.
+        /// Listen multiaddr (repeatable, default: /ip4/127.0.0.1/tcp/60000). Use `/tcp/0` for an ephemeral port or append `/ws` behind a TLS proxy (rejects `/wss`).
         #[arg(long, value_name = "MULTIADDR")]
         listen: Vec<String>,
-        /// Directory for persistent relay key (`relay.key`) and SQLite Store (`store.sqlite3`).
+        /// Directory for persistent relay key (`relay.key`), exclusive lock, and shard-locked SQLite Store (`store.sqlite3`; default: `<data_dir>/relay`).
         #[arg(long, value_name = "DIR", conflicts_with = "memory_only")]
         relay_dir: Option<PathBuf>,
         /// Run entirely in memory (ephemeral node key and in-memory SQLite Store; ideal for sandboxes/tests).
         #[arg(long)]
         memory_only: bool,
-        /// Waku cluster id (default 66).
+        /// Waku cluster id (default 66; public presets 1, 2, 3, 16 are rejected by private-mode clients).
         #[arg(long, default_value_t = 66, value_name = "ID")]
         cluster_id: u16,
-        /// Optional path to a mode-0600 file containing a 64-hex secp256k1 node key.
+        /// Optional path to an existing mode-0600 file containing a 64-hex secp256k1 node key (create via `relay keygen`).
         #[arg(long, value_name = "FILE")]
         node_key_file: Option<PathBuf>,
         /// Optional preventive peer-ID allowlist (repeatable; required when listening on a non-loopback address unless `--open` is passed).

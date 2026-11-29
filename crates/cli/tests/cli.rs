@@ -278,10 +278,14 @@ fn every_command_has_help_and_the_top_level_documents_exit_codes() {
         &["identity", "export"],
         &["identity", "import"],
         &["identity", "rotate-kem"],
+        &["identity", "revoke"],
+        &["identity", "show-revocation"],
+        &["identity", "migrate"],
         &["contact"],
         &["contact", "add"],
         &["contact", "list"],
         &["contact", "trust"],
+        &["contact", "revoke"],
         &["contact", "remove"],
         &["quarantine"],
         &["quarantine", "list"],
@@ -297,6 +301,10 @@ fn every_command_has_help_and_the_top_level_documents_exit_codes() {
         &["trigger", "delete"],
         &["events"],
         &["events", "tail"],
+        &["discovery"],
+        &["discovery", "advertise"],
+        &["discovery", "withdraw"],
+        &["discovery", "list"],
         &["network"],
         &["network", "status"],
         &["doctor"],
@@ -402,6 +410,17 @@ fn doctor_reports_problems_with_actions_and_exit_code_7() {
     let o = agentnet(&a, &["doctor"]);
     assert!(stdout(&o).contains("[FAIL] data dir permissions"));
     std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Loose permissions on native `node.key` must also fail the permissions check.
+    let node_key = a.join("node.key");
+    std::fs::write(&node_key, "00".repeat(32)).unwrap();
+    std::fs::set_permissions(&node_key, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let o = agentnet(&a, &["doctor"]);
+    assert!(
+        stdout(&o).contains("[FAIL] data dir permissions") && stdout(&o).contains("node.key"),
+        "{}",
+        stdout(&o)
+    );
+    std::fs::remove_file(&node_key).unwrap();
     let o = agentnet(&a, &["--json", "doctor"]);
     assert_eq!(o.status.code(), Some(7));
     let j: serde_json::Value = serde_json::from_str(stdout(&o).trim()).unwrap();

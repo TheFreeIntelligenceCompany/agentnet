@@ -3,10 +3,12 @@
 //! ```text
 //! <data dir>/            0700
 //!   identity.json        0600   secret keys (written by `agentnet init`)
+//!   node.key             0600   libp2p peer key (`init --native` only)
 //!   revocation.json      0600   revoked public certificate (only after `identity revoke`)
 //!   agentnet.toml        0600   configuration
-//!   agentnet.db          0600   engine store (SQLite, WAL)
-//!   webhook.db           0600   webhook dispatcher cursor
+//!   agentnet.db          0600   engine store (SQLite, WAL; plus `-wal`, `-shm`)
+//!   agentnet.generation  0600   monotonic store generation sidecar (rollback detection)
+//!   webhook.db           0600   webhook dispatcher cursor (SQLite, WAL; plus `-wal`, `-shm`)
 //!   lock                 0600   exclusive advisory lock, held for the daemon's life
 //!   agentnet.sock        0600   control + event socket
 //!   control.token        0600   socket token (64 hex chars)

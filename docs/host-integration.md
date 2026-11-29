@@ -30,23 +30,22 @@ JSON: one JSON object per line, UTF-8, no embedded newlines.
 ### 1.1 Connection
 
 1. The first line the client sends must be the hello, within **5 seconds**, at most 4096 bytes:
-   `{"hello":{"token":"<contents of control.token>","client":"my-harness"}}`
+   `{"hello":{"token":"<contents of control.token>","client":"my-harness"}}` (`client` is optional; unknown fields in `hello` are rejected).
 2. The token is the 64 hex characters in `<data dir>/control.token` (mode 0600, 32 random bytes, created
-   by `agentnet init` or at first start). It is compared in constant time. On any failure (no hello,
-   wrong token, oversize or malformed hello, timeout) the server writes one error line and closes the
+   by `agentnet init` or at first start). It is compared in constant time. On immediate EOF (client disconnects before sending) the connection closes silently; on wrong token, oversize or malformed hello, or timeout the server writes one error line and closes the
    connection:
    `{"id":null,"error":{"code":"policy_denied","message":"authentication failed"}}`
 3. Success: `{"hello":{"ok":true,"protocol":1,"agent_id":"an2..."}}`.
 
-Limits: request lines are at most **1 MiB** (longer: an error line `too_large`, then close); at most **64**
-concurrent connections (the 65th gets `unavailable` and is closed); at most 32 requests in flight per
+Limits: request lines are at most **1 MiB** (longer: an error line `too_large`, then close); response lines over **64 MiB** (`MAX_RESPONSE_LINE`) are replaced by a `too_large` error instead of closing the connection; at most **64**
+concurrent connections (up to 16 concurrent over-capacity connections receive `unavailable` and close; additional overflow connections close immediately); at most 32 requests in flight per
 connection. A connection whose reader stalls for 30 s on a write is closed.
 
 ### 1.2 Requests and responses
 
-```
+```text
 -> {"id":1,"method":"get_identity"}
-<- {"id":1,"result":{"agent_id":"an2...","contact_record":"<base64url OpenPGP certificate>","inbox_topic":"/agentnet/1/inbox-07/proto","created_at":1795644042997,"kem_expires_at":null}}
+<- {"id":1,"result":{"agent_id":"an2...","contact_record":"<base64url OpenPGP certificate>","inbox_topic":"/agentnet/1/inbox-07/proto","created_at":1795644042997,"kem_expires_at":null,"revoked":false}}
 
 -> {"id":2,"method":"send_message","params":{"recipient":"an2...","body":"hello","idempotency_key":"k1"}}
 <- {"id":2,"result":{"message_id":"...","status":"queued","conversation_id":"...","expires_at":1795730742499,"deduplicated":false}}
@@ -89,11 +88,12 @@ Methods, with the parameters being exactly the fields of the Rust types in `agen
 | `changes.subscribe` | | `{"subscribed":true}`, then a stream (1.4) |
 | `contacts.set_trust` | `{address,trust}` (`trusted` / `untrusted` / `blocked`) | `ContactInfo` |
 | `contacts.remove` | `{address}` | `{"removed":bool}` |
-| `quarantine.list` | `{cursor?,limit?}` (default 50, maximum 200) | `{records:[InboxRecord],next_cursor,has_more}`; a page also stops at 8 MiB of serialized records (`MAX_QUARANTINE_PAGE_BYTES`), so a quarantine of heavily escaped bodies never exceeds the response line limit. A response line over 64 MiB is replaced by a `too_large` error instead of closing the connection. Changed from a bare array. |
+| `contacts.import_revocation` | `{document}` (revoked OpenPGP public certificate, base64url or ASCII armor) | `RevocationInfo` (blocks contact, fails pending outbox rows, purges adverts) |
+| `quarantine.list` | `{cursor?,limit?}` (default 50, maximum 200) | `{records:[InboxRecord],next_cursor,has_more}`; a page also stops at 8 MiB of serialized records (`MAX_QUARANTINE_PAGE_BYTES`), so a quarantine of heavily escaped bodies never exceeds the 64 MiB response line limit. |
 | `quarantine.release` | `{message_id}` | `{"released":n}` |
 | `metrics` | | `{"counters":{name:value}}` |
-| `daemon.status` | | version, uptime, mode, `mcp_http`, `webhook` counters |
-| `shutdown` | | `{"stopping":true}`, then the daemon shuts down gracefully |
+| `daemon.status` | | `{version, protocol, agent_id, mode, backend ("logos_rest" \| "native"), uptime_s, mcp_http:{enabled, addr}, webhook:{enabled, delivered, retries, parked, last_error, cursor}}` |
+| `shutdown` | | `{"stopping":true}`, flushed cleanly before the daemon shuts down gracefully |
 
 ### 1.3 The event stream: replay, live, acknowledge
 
@@ -144,10 +144,11 @@ reconnect because hints were missed meanwhile. This is what feeds MCP resource-u
 ### 1.5 Client library
 
 `agentnet_daemon::RemoteAgent` implements `agentnet_core::api::AgentApi` over the socket (one multiplexed
-connection, reconnects when the daemon restarts) and adds `set_contact_trust`, `remove_contact`,
+connection, reconnects when the daemon restarts) and adds `set_contact_trust`, `remove_contact`, `import_revocation`,
 `list_quarantined_page` (one page), `list_quarantined` (all pages), `release_quarantined`, `metrics`, `daemon_status`, `shutdown`. While the daemon is not
-running every call fails with `unavailable` and the message "the AgentNet daemon is not running (...);
-start it with `agentnet serve`". A rejected token is `policy_denied`.
+running every call fails with `unavailable` and the message `"the AgentNet daemon is not running (...); start it with \`agentnet --data-dir <dir> serve\`"`. A rejected token is `policy_denied`.
+
+For direct Rust embedding (without the control socket), see `crates/daemon/examples/embed.rs`; for real-process native-transport benchmarking, see `crates/daemon/examples/bench_native.rs`.
 
 ## 2. Signed webhook (optional)
 
@@ -157,9 +158,10 @@ event types (`["trigger.matched"]` unless you add `"message.received"`).
 
 Each event is POSTed once per attempt:
 
-```
+```http
 POST /hook HTTP/1.1
 Content-Type: application/json
+User-Agent: agentnet-webhook/1
 X-AgentNet-Event-Id: 2f0c...
 X-AgentNet-Timestamp: 1795644344
 X-AgentNet-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + body)>
@@ -169,7 +171,7 @@ X-AgentNet-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + body)>
 
 The body is exactly the JSON of an event record: no plaintext. The timestamp is fresh for every attempt.
 
-Receiver obligations (shown in `examples/mock_harness.rs`, webhook mode):
+Receiver obligations (shown in `crates/daemon/examples/mock_harness.rs`, webhook mode):
 
 1. Verify with `agentnet_daemon::webhook::verify_signature(secret, timestamp, body, signature, now,
    300)`: constant-time MAC comparison and a timestamp window of +-300 s.
@@ -180,27 +182,22 @@ Receiver obligations (shown in `examples/mock_harness.rs`, webhook mode):
 Sender behaviour:
 
 * Own cursor in `<data dir>/webhook.db` (separate from the engine's database), so a restart resumes
-  where it stopped and never resends events it delivered. On the first start with the webhook enabled
+  where it stopped and never resends events it delivered. If the daemon shuts down mid-delivery, the cursor does not advance and the event is retried on next start. On the first start with the webhook enabled
   the cursor begins at the current end of the event log (history is not replayed).
 * Retries with exponential backoff (`retry_base_ms` doubling up to `retry_max_ms`), at most `max_attempts`
-  attempts per event, then the event is **parked**: recorded in `webhook.db` (`parked` table), counted,
+  attempts per event, then the event is **parked**: recorded in `webhook.db` (`parked` table, capped at **10,000** rows with oldest evicted) and cursor advanced atomically in one SQLite transaction, counted,
   shown by `agentnet network status` and `daemon.status`, and delivery continues with the next event.
   Parked events are not retried automatically (poll `events.subscribe` from an earlier cursor to
   recover them).
 * Any non-2xx answer, including 3xx, is a failure: **redirects are never followed**. Proxy environment
   variables are ignored. Timeout per attempt: `timeout_ms` (default 5 s).
-* SSRF protection: the URL is parsed once from the local config; scheme http/https only; no credentials;
-  the host must be a literal loopback/private IP or `localhost` unless `allow_remote = true`. Link-local
-  and cloud-metadata (169.254.0.0/16, fe80::/10), multicast and unspecified addresses are blocked
-  **always**, also with `allow_remote`. When the host is a name, it is resolved for every attempt, every
-  resolved address is re-checked against the block list (and, without `allow_remote`, must be loopback or
-  private) and the connection is pinned to the checked address. Remote parties cannot influence any of
-  this: the URL is host configuration only.
+* SSRF protection: the URL is parsed once from the local config; scheme `http`/`https` only; no credentials; **no URL fragment (`#...`)**;
+  the host must be a literal loopback/private IP or `localhost` unless `allow_remote = true`. Always blocked (even with `allow_remote = true`): link-local and cloud-metadata (`169.254.0.0/16`, Alibaba `100.100.100.200`, `fe80::/10`, AWS IPv6 `fd00:ec2::254`), `0.0.0.0/8`, broadcast (`255.255.255.255`), multicast, unspecified, IPv4-compatible IPv6 (`::w.x.y.z`), NAT64 (`64:ff9b::/96`) wrapping blocked IPv4, and deprecated site-local (`fec0::/10`). When the host is a name, it is resolved for every attempt, every resolved address is re-checked against the blocklist, **non-`localhost` names resolving to loopback or private IPs are rejected even with `allow_remote = true` (DNS-rebinding protection)**, and the connection is pinned to the checked address. Remote parties cannot influence any of this: the URL is host configuration only.
 
 ## 3. HTTP MCP (optional)
 
 `[mcp_http] enabled = true` serves Streamable HTTP MCP on `bind` (loopback only; any other address is a
-config error) with the bearer token in `<data dir>/mcp-http.token` (0600, generated on first start).
+config error) with the bearer token in `<data dir>/mcp-http.token` (0600, created by `agentnet init` or on first start).
 This is a static token on loopback, not the MCP OAuth profile. For stdio use `agentnet mcp` (a thin client
 of the daemon); see `docs/examples/mcp-client-stdio.json`.
 

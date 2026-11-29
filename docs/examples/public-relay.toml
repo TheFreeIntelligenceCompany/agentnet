@@ -8,13 +8,13 @@
 
 [network]
 mode = "public"
-# REST endpoint of YOUR local Logos Delivery node (loopback / RFC1918 / 100.64.0.0/10 only).
+# REST endpoint of YOUR Logos Delivery node (plain http:// is loopback/private only; https:// allowed for any host).
 node_url = "http://127.0.0.1:8645"
 # Static peers: multiaddrs of your own relay/store node(s), ending in /p2p/<peerId>.
 peers = ["/dns4/relay.example.org/tcp/443/wss/p2p/16Uiu2HAm8fsfg223p9wnEDbuYEKrs2dMK4zSPzghoyfpJoCYesLV"]
 # Cluster ids 1, 2, 3 and 16 select public presets and are rejected.
 cluster_id = 66
-public_discovery = false   # true is a config error in private mode
+public_discovery = false   # true is a config error when enforce_peer_allowlist = true
 public_fallback = false    # true is always a config error
 i_understand_public = true     # you chose public mode (init --public-relay)
 enforce_peer_allowlist = true  # audit the node's peers against the ids in `peers`

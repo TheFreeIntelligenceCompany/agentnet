@@ -217,6 +217,7 @@ pub fn build(ip: &str, peer_id: &str, client_ip: &str) -> RelayConfig {
             "Cluster ids 1, 2, 3 and 16 select public presets (public bootstrap, RLN) and are rejected by agentnet. Cluster/shard separation is not access control: restrict who can reach tcp/60000 with firewall rules.".into(),
             "REST has no authentication: bind it to loopback only. In a bridge-network compose file the container-internal --rest-address=0.0.0.0 is safe only together with a \"127.0.0.1:<port>:8645\" port mapping; with `network_mode: host` keep --rest-address=127.0.0.1.".into(),
             "The node's REST server answers every request with `Connection: close`, so the agentnet adapter opens one short-lived loopback connection per request (many TIME_WAIT sockets on 127.0.0.1 are expected, not a leak).".into(),
+            "Zero-Docker alternative (ADR 0005): run `agentnet relay serve` (standalone pure-Rust Waku v2 Relay + SQLite Store v3, with preventive `--allow-peer`) and initialize agents with `agentnet init --native --peer <MULTIADDR>`; see docs/native-transport.md.".into(),
         ],
     }
 }

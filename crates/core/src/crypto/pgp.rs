@@ -814,14 +814,10 @@ impl VerificationHelper for Helper<'_> {
                 // certificate (the lookup is by address), so a signature by a subkey
                 // never reaches this point; it ends as `UnknownSender`, and a subkey that
                 // claims the primary as issuer fails verification (`BadSignature`). Both are
-                // tested with rPGP (tests/interop-rpgp, `rejection_subkey_signature`). An
-                // explicit "key != certificate" branch was removed because it was
-                // unreachable. A lookup by subkey fingerprint must not be added without
-                // restoring it.
+                // tested with rPGP (tests/interop-rpgp, `rejection_subkey_signature`).
                 let cert_fp = good.ka.cert().fingerprint();
-                // Kept as a runtime check even though no test input reaches it: if a
-                // lookup by subkey fingerprint were ever added, a subkey signature must
-                // still be refused here.
+                // Defense-in-depth runtime check: if a lookup by subkey fingerprint were
+                // ever added, a subkey signature must still be refused here.
                 if key.fingerprint() != cert_fp {
                     return Err(self.reject(OpenError::UnsupportedSignature));
                 }

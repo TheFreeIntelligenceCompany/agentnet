@@ -1,36 +1,49 @@
 # Running your own relay, Store node and client node
 
 Scope: how to run a user-owned Logos Delivery **service node** (relay + Store, optionally Filter and Light Push) and a
-**client node** that `agentnet serve` talks to, for private mode. (For the **zero-Docker pure-Rust relay** `agentnet relay serve` and embedded `backend = "native"` transport, see [docs/adr/0005-native-waku-transport.md](adr/0005-native-waku-transport.md) and `scripts/demo-native.sh`.) Every flag below is the set that was run in
+**client node** that `agentnet serve` talks to, for private mode (`backend = "logos_rest"`). (For the **zero-Docker pure-Rust relay** `agentnet relay serve` and embedded `backend = "native"` transport, see [docs/native-transport.md](native-transport.md), [docs/adr/0005-native-waku-transport.md](adr/0005-native-waku-transport.md), and `scripts/demo-native.sh`.) Every flag below is the set that was run in
 `spike/relay/docker-compose.yml` and that `agentnet relay print-config` prints (full output saved in
-`results/audit/relay-print-config.txt`). **All of it was run on one macOS arm64 host, with containers on a colima VM,
-the amd64 image under qemu.** The flag set was later also run across real hosts (SSH tunnel, tailnet, public IP, public wss edge; see "Your own relay on a public address" and `docs/spike-report.md` section 7). The OpenPGP tree was re-run on real hosts on 2026-11-27 (single runs; results cited in the sections below). **UNTESTED**: NAT hole punching between clients (not part of the architecture) and the shared public Waku/Logos network.
+`results/audit/relay-print-config.txt`). **The initial spike and acceptance baseline ran on one macOS arm64 host, with containers on a colima VM and the amd64 `nwaku` image under qemu.** The flag set was later run across real hosts (SSH tunnel, tailnet, public IP, public `wss` edge; see "Your own relay on a public address" and `docs/spike-report.md` section 7), re-run on the OpenPGP tree on 2026-11-27 (single runs; results cited below), and `backend = "native"` + `agentnet relay serve` was exercised across 4 Linux `x86_64` Instabox cloud VMs / 21 agents over `wss://` (`results/instabox-e2e/SUMMARY.md`). **UNTESTED**: direct client-to-client NAT hole punching (not part of the architecture), hostile bucket-topic flood DoS, and the shared public multi-shard Waku/Logos network.
 
 ## 0. Build prerequisite (OpenPGP backend)
 
-`agentnet` links OpenSSL 3 through its OpenPGP library (`docs/dependency-audit.md` section 0): building needs the OpenSSL 3 development files and `libclang`, with `OPENSSL_DIR` set where they are not in a default location (macOS Homebrew: `export OPENSSL_DIR=$(brew --prefix openssl@3)`; Debian/Ubuntu: `libssl-dev libclang-dev pkg-config`). Running a prebuilt binary needs the OpenSSL 3 shared libraries (UNTESTED on Linux). The relay and node images are unaffected.
+By default (`crypto-openssl`, per ADR 0004), `agentnet` links OpenSSL 3 through its OpenPGP library (`docs/dependency-audit.md` section 0): building needs the OpenSSL 3 development files and `libclang`, with `OPENSSL_DIR` set where they are not in a default location (macOS Homebrew: `export OPENSSL_DIR=$(brew --prefix openssl@3)`; Debian/Ubuntu: `libssl-dev libclang-dev pkg-config`). Running a `crypto-openssl` binary needs the OpenSSL 3 shared libraries (verified on macOS arm64, Linux arm64, and Linux x86_64; `results/final/`).
+
+For zero-OpenSSL or static Linux `musl` deployments, AgentNet also offers an opt-in pure-Rust OpenPGP backend (`--no-default-features --features crypto-rust`, verified in CI on `x86_64-unknown-linux-gnu` and static `x86_64-unknown-linux-musl`, and on bare `alpine:3.20` arm64); see [docs/crypto-requirements.md](crypto-requirements.md) and [docs/native-transport.md](native-transport.md) for its explicit `allow-experimental-crypto` / `allow-variable-time-crypto` caveat. The `nwaku` relay and node Docker images are unaffected.
 
 ## 1. Topology
 
-```
-  agentnet serve  --REST (loopback only, no auth)-->  client node  --libp2p tcp/60000-->  service node (relay+store)
-  (identity, SQLite)                                  (relay client, static peer = service node)
-```
+AgentNet supports two transport backends (`network.backend` in `agentnet.toml`):
 
-* The **client node** is a Logos Delivery node next to each `agentnet serve`. AgentNet is not a single static binary:
-  the node is a separate process (a container here). There is no embedded node (`docs/spike-report.md`, native FFI section).
-* The **service node** is reachable by all clients, relays frames between them and stores them for later retrieval.
-  Clients dial it; clients need no inbound port (verified in single cross-machine runs from an outbound-only Mac behind home NAT over SSH tunnel, hosted tailnet, public IPv4, and public `wss` edge; **NAT hole punching between clients is not part of the architecture and is UNTESTED**).
-* AgentNet talks only to the **client** node's REST API (`network.node_url`), never to the service node.
-* **Hard rule: one Logos Delivery client node per agent (one `agentnet serve` per node). Sharing a node between agents is unsupported.**
-  The node's REST receive path is a single in-memory cache per node and `GET` is destructive (returns *and deletes*). Two daemons
+* **Sidecar backend (`backend = "logos_rest"`, covered in this guide):**
+
+  ```
+    agentnet serve  --REST (loopback only, no auth)-->  client node  --libp2p tcp/60000-->  service node (relay+store)
+    (identity, SQLite)                                  (relay client, static peer = service node)
+  ```
+
+  The **client node** is a separate Logos Delivery (`nwaku`) process (a container here) next to each `agentnet serve`. AgentNet talks only to the **client** node's REST API (`network.node_url`), never to the service node.
+* **Embedded native Rust backend (`backend = "native"`, see [docs/native-transport.md](native-transport.md)):**
+
+  ```
+    agentnet serve (embedded libp2p Waku v2)  --libp2p TCP or wss://-->  agentnet relay serve (or nwaku relay)
+  ```
+
+  There is no sidecar container, no loopback REST hop, and no destructive REST receive cache. A single `agentnet` binary serves both agents and relays (`agentnet relay serve`), and is wire-compatible with `nwaku` relays (`waku_native_nwaku_interop.rs`).
+
+Common properties and `logos_rest` rules:
+
+* The **service node / relay** is reachable by all clients, relays frames between them and stores them for later retrieval.
+  Clients dial it; clients need no inbound port (verified in single cross-machine runs from an outbound-only Mac behind home NAT over SSH tunnel, hosted tailnet, public IPv4, and public `wss` edge, plus 4 Linux cloud VMs over `wss://`; **NAT hole punching between clients is not part of the architecture and is UNTESTED**).
+* **Hard rule for `backend = "logos_rest"`: one Logos Delivery client node per agent (one `agentnet serve` per node). Sharing a node between agents is unsupported.**
+  The `nwaku` node's REST receive path is a single in-memory cache per node and `GET` is destructive (returns *and deletes*). Two daemons
   polling one node therefore drain each other's frames: if their inbox buckets (16 by default, `docs/protocol.md` section 3) are
   the same, they poll the same content topic and each message is delivered to whichever daemon polls first, the other never sees
   it live; even with different buckets they share the 50-slot cache, the node's peer list and its subscriptions. What the user sees
   is **delayed delivery, not loss**: the starved recipient only gets the frame through the next history sync (up to
   `history_sync_interval_s` (default 15 s; 60 s when the measurements in this document were taken), from the service node's Store) or the sender's retry. The acceptance script
   (`scripts/acceptance.sh`, `new_agent`) had to re-draw identities until their buckets differed to keep two test agents on one node apart;
-  that is a test workaround, not a supported deployment. A wrongly configured daemon also leaves its peer in the shared node (section 4a).
+  that is a test workaround, not a supported deployment. A wrongly configured daemon also leaves its peer in the shared node (section 4a). *(With `backend = "native"`, each `agentnet serve` embeds its own isolated libp2p swarm, so this sidecar-sharing hazard does not apply.)*
 
 ## 2. Image
 
@@ -124,7 +137,7 @@ The measurements are in `results/fixups/burst-latency.md` (single host, amd64 no
 
 ## 4. Static peer identities (nodekey to peer ID)
 
-1. Generate one key per node: `openssl rand -hex 32` (`agentnet relay print-config` notes say the same). Keep it secret; anyone with it can run a
+1. Generate one key per node: `agentnet relay keygen` (prints both the 64-hex secp256k1 key and its derived `PeerId`) or `openssl rand -hex 32` (`agentnet relay print-config` notes say the same). Keep it secret; anyone with it can run a
    node with that peer id. Never reuse a key on two nodes (the second node stayed `CannotConnect` in E10 with no loud error).
 2. Start the node with `--nodekey=<hex>`. Its peer id is deterministic. Read it from the running node:
    `curl http://127.0.0.1:<rest port>/info` returns `{"listenAddresses":["/ip4/<ip>/tcp/60000/p2p/<peerId>"],...}`
@@ -204,15 +217,18 @@ With every discovery option disabled the node still resolves `one.one.one.one` v
 | tcp/60000 (libp2p) | service node | Allow **only from the known client addresses**. Cluster/shard ids are **not access control**: anyone who can reach this port and knows cluster 66 / shard 0 can join the mesh, subscribe to every bucket topic and publish (`docs/threat-model.md` T13). Verified in the WireGuard simulation: with the rule in place a key-less peer on the same network could not connect; with it removed the same peer joined the mesh and read ciphertext frames and Store history. |
 | tcp/60000 | client node | No inbound rule is needed for the design (clients dial out). The compose snippet publishes `60000` only for the service node. |
 | REST (8645 in container) | every node | **Never expose.** Publish only on host loopback (`127.0.0.1:<port>:8645`). No authentication; `--rest-admin=true` allows dialling arbitrary peers. |
-| udp (QUIC), 9000, 30303, websockets | all | Not used; `--quic-support=false`, discovery off. |
+| udp (QUIC), 9000, 30303 | all | Not used; `--quic-support=false`, discovery off. |
+| websockets (e.g. tcp/8000) | service node / TLS edge | Unused in plain TCP private mode. When exposing a relay over `wss://` behind a TLS reverse proxy, bind plain `/ws` to localhost or a private backend port (`--websocket-support=true` on `nwaku`, or `--listen /ip4/127.0.0.1/tcp/8000/ws` on `agentnet relay serve`) and terminate TLS on port 443 at the edge. |
 | Egress | client nodes | With `--dns-addrs-name-server=127.0.0.1` and static peers the only observed destination was the service node. A default-deny egress rule with an allow for the service node is a reasonable additional control; it was **tested only as an `internal: true` Docker network** (E8), not as a host firewall. |
 
 Also: if the compose snippet is used as printed, `ports: ["60000:60000", ...]` binds tcp/60000 on **all host interfaces**; restrict with the host firewall or bind to
 a specific address (`"<ip>:60000:60000"`).
 
-## 8a. Half-open sockets on the relay after a silent path loss (simulation, plus one real-host trial of the watchdog)
+## 8a. Half-open sockets on the `nwaku` relay after a silent path loss (simulation, plus one real-host trial of the watchdog)
 
-A client whose path dies silently (tunnel interrupted, NAT mapping lost, machine asleep) closes its connections after ~48 s but the close does not
+> **Backend difference (`backend = "native"`):** This section applies to **`nwaku` (`backend = "logos_rest"`)**. The pure-Rust `backend = "native"` transport and `agentnet relay serve` run bidirectional `libp2p-ping` (`10 s` interval, `5 s` timeout, 3 consecutive failures -> immediate disconnect) on both inbound and outbound connections. In a real Linux kernel `iptables DROP` blackhole test (`results/native-waku/blackhole-iptables-linux-arm64.txt`), both client and relay tore down the dead socket in **33 s** with zero stale sockets, zero `ss -K` watchdog, `<1 s` reconnect after restore, and `1 s` Store v3 catch-up (see [docs/native-transport.md](native-transport.md)).
+
+On `nwaku`, a client whose path dies silently (tunnel interrupted, NAT mapping lost, machine asleep) closes its connections after ~48 s but the close does not
 reach the relay. The service node only pings peers it dialled itself (`node_health_monitor.nim`, `keepAliveLoop`: `connectedPeers()[1]`, the
 outbound ones), so it keeps a half-open tcp socket to the client until its kernel's `tcp_retries2` (15 by default; 21.8 min measured once) is exhausted.
 While that socket exists the relay closes every new connection from the same client, and the client cannot reconnect, whatever it POSTs to
@@ -230,19 +246,23 @@ While that socket exists the relay closes every new connection from the same cli
 * Without either, expect recovery only when the relay's socket finally times out (see the measured time in the SUMMARY), or restart the **relay's** node.
 * The retransmission setting and the client-side reset rule were measured in the single-host WireGuard simulation only; real NAT mapping loss is UNTESTED.
 
-## 9. Two service nodes (E9): no automatic Store failover
+## 9. Two service nodes (E9): Store failover differs by backend
 
-`spike/relay/docker-compose.r2.yml` + `./scripts/up.sh r2` add R2. Clients list both service nodes as `--staticnode` (and AgentNet `peers`), R2 peers with R1.
-Measured (`results/a1-daemon/e9-two-service-nodes.txt`): with R1 stopped, live relay delivery continued through R2 and R2's Store held the messages; a Store query **without an explicit `peerAddr` uses the single configured
-`--storenode` (R1) and failed after a 5 s timeout**. AgentNet's `network.store_peer` can name one explicit Store peer (private IP + allowlisted id); it does not fail over either.
-After R1 returned its Store had only the pre-outage message (`R1=1, R2=4`): service nodes do not backfill each other unless `--store-sync/--store-resume` (UNTESTED).
-Plan for this: point `--storenode` at the more available node, accept that the second is relay redundancy rather than Store redundancy, and test your own failure
-drill. Not tested: more than two service nodes, partitions between them.
+* **`backend = "logos_rest"` (`nwaku`, no automatic Store failover):** `spike/relay/docker-compose.r2.yml` + `./scripts/up.sh r2` add R2. Clients list both service nodes as `--staticnode` (and AgentNet `peers`), R2 peers with R1.
+  Measured (`results/a1-daemon/e9-two-service-nodes.txt`): with R1 stopped, live relay delivery continued through R2 and R2's Store held the messages; a Store query **without an explicit `peerAddr` uses the single configured `--storenode` (R1) and failed after a 5 s timeout**. AgentNet's `network.store_peer` can name one explicit Store peer (private IP + allowlisted id); it does not fail over automatically.
+  After R1 returned its Store had only the pre-outage message (`R1=1, R2=4`): service nodes do not backfill each other unless `--store-sync/--store-resume` (UNTESTED).
+  Plan for this: point `--storenode` at the more available node, accept that the second is relay redundancy rather than Store redundancy, and test your own failure drill. Not tested: more than two service nodes, partitions between them.
+* **`backend = "native"` (automatic live + Store v3 failover):** When `network.peers` lists multiple relays and `network.store_peer` is omitted, `NativeWakuTransport` maintains live connections to all configured relays and fails Store v3 history queries over to the next connected relay if the first returns an error or times out (verified in `multi_relay_ha_failover_live_and_store`, `results/native-waku/scale-and-resilience-macos-arm64.txt`, [docs/native-transport.md](native-transport.md)). Independent `agentnet relay serve` instances still do not backfill each other's `store.sqlite3` archives after an outage.
 
 ## 10. Tailscale deployment (tested on a hosted tailnet once, direct path; ACL/grants syntax, key expiry and MagicDNS UNTESTED)
 
-**Re-run on the OpenPGP tree (2026-11-27, single runs): hosted tailnet, direct path, 17 PASS, 2 FAIL (both the watchdog start failure, since fixed; `results/tailscale-cross-machine/20261127T215730Z/`); tag policy on Headscale including a DERP-relayed phase, 20 PASS, 1 UNTESTED (hosted ACL syntax; `results/tailnet-acl/20261127T215142Z/`). Earlier run with the retired scheme: tested once on two real hosts over a real tailnet (`results/tailscale-cross-machine/20261126T192147Z/`): on a Linux host with docker, `ports: ["<tailnet-ip>:60000:60000"]` works and `--nat=extip:<tailnet-ip>` advertises it. Restrict the source in the raw table (`iptables -t raw -I PREROUTING -d <tailnet-ip> -p tcp --dport 60000 ...`): rules in `DOCKER-USER` are not consulted for tailnet traffic, because tailscaled's `ts-forward` chain accepts first (measured). The relay sees tailnet clients as the docker bridge gateway (tailscaled masquerades forwarded traffic), so it cannot attribute a connection to a tailnet device. A Mac with colima reaches tailnet addresses directly from containers. Hosted-Tailscale ACL/grants syntax, key expiry and MagicDNS are UNTESTED (DERP-relayed operation was exercised on Headscale only), and the steps below were not all run as written.** **Policy recipe (verified on Headscale, `results/tailnet-acl/20261126T215842Z/`):** tag the relay `tag:agentnet-relay` and each client `tag:agentnet-client`, publish libp2p only on the relay host's tailnet IPv4, and allow exactly `tag:agentnet-client` to `tag:agentnet-relay:60000`, default deny for everything else. Caveats measured there: a device with no rule is not even in the relay's network map; removing a rule cuts established connections within seconds, though the client's node still reports Connected for about a minute; the relay sees clients as the docker gateway, so per-client identity exists only on `tailscale0`; tailscaled's own peer API port stays reachable by tagged peers; a device that can reach tcp/60000 can read ciphertext frames and Store history (cluster and shard ids are not access control). The equivalent hosted-Tailscale policy snippet is still UNTESTED (the 2026-11-27 Headscale run repeated the tag policy on the OpenPGP tree). **Earlier note:** **Everything in this section was UNTESTED with Tailscale itself when written. A WireGuard-overlay simulation of the same firewall and static-peer configuration (one host, kernel WireGuard) passed 2 of 2 runs; see `docs/network-simulations.md`. A single-host run with the relay on a real tailnet address also passed (`spike/relay-tailscale`, `results/tailscale/20261126T142752Z`): it shows the `--nat=extip:<tailnet ip>` and `--staticnode=/ip4/<tailnet ip>/...` configuration working and the port bound to the tailnet address only, but no traffic crossed a tunnel to another machine. Under colima (macOS) docker cannot publish on the host's tailnet IP; bind it on the host (forwarder) or use a Linux host. The second-host kit (`remote-client.sh`, `remote-check.sh`) and the ACL snippet in `spike/relay-tailscale/README.md` are UNTESTED.** Status summary: the single-host run on a real tailnet address is **PASS**; cross-machine operation (a second host reaching the relay across the tailnet), ACLs and DERP are **UNTESTED**: no second host was available, so the reproducible steps below were not run across machines. The text below is
-what `agentnet relay print-config` prints, expanded with what the code accepts (`100.64.0.0/10` passes the private-address check: `docs/configuration.md`).
+**Current validation status:**
+* **Hosted Tailscale, cross-machine direct path (OpenPGP tree, 2026-11-27, single run):** 17 PASS, 2 FAIL (both the watchdog start failure, since fixed; `results/tailscale-cross-machine/20261127T215730Z/`). Earlier pre-OpenPGP cross-machine run (`results/tailscale-cross-machine/20261126T192147Z/`): on a Linux host with Docker, `ports: ["<tailnet-ip>:60000:60000"]` works and `--nat=extip:<tailnet-ip>` advertises it. Restrict the source in the raw table (`iptables -t raw -I PREROUTING -d <tailnet-ip> -p tcp --dport 60000 ...`): rules in `DOCKER-USER` are not consulted for tailnet traffic, because `tailscaled`'s `ts-forward` chain accepts first (measured). The relay sees tailnet clients as the Docker bridge gateway (`tailscaled` masquerades forwarded traffic), so it cannot attribute a connection to a tailnet device. A Mac with colima reaches tailnet addresses directly from containers.
+* **Headscale tag policy + DERP-relayed phase (OpenPGP tree, 2026-11-27, single run):** 20 PASS, 1 UNTESTED (hosted ACL syntax; `results/tailnet-acl/20261127T215142Z/`; earlier pre-OpenPGP run `results/tailnet-acl/20261126T215842Z/`). Verified policy recipe: tag the relay `tag:agentnet-relay` and each client `tag:agentnet-client`, publish libp2p only on the relay host's tailnet IPv4, and allow exactly `tag:agentnet-client` to `tag:agentnet-relay:60000`, default deny for everything else. Caveats measured there: a device with no rule is not even in the relay's network map; removing a rule cuts established connections within seconds, though the client's `nwaku` node still reports Connected for about a minute; the relay sees clients as the Docker gateway, so per-client identity exists only on `tailscale0`; `tailscaled`'s own peer API port stays reachable by tagged peers; a device that can reach tcp/60000 can read ciphertext frames and Store history (cluster and shard ids are not access control).
+* **Single-host baseline & WireGuard simulation:** WireGuard-overlay simulation passed on both pre-OpenPGP and OpenPGP trees (`docs/network-simulations.md`), and a single-host run on a real tailnet address passed (`spike/relay-tailscale`, `results/tailscale/20261126T142752Z`). Under colima (macOS), Docker cannot publish on the host's tailnet IP; bind on the host or use a Linux host.
+* **Still UNTESTED:** hosted-Tailscale ACL/grants JSON syntax, Tailscale key expiry, MagicDNS, the `network_mode: host` compose snippet printed by `agentnet relay print-config`, and the second-host helper kit (`spike/relay-tailscale/remote-client.sh`, `remote-check.sh`).
+
+The steps below expand what `agentnet relay print-config` prints with what the code accepts (`100.64.0.0/10` passes the private-address check: `docs/configuration.md`).
 
 What Tailscale does and does not provide:
 
@@ -268,7 +288,7 @@ Reproducible steps (to be executed and verified by whoever has the hosts):
 5. `agentnet.toml`: `node_url = "http://127.0.0.1:<client REST>"`, `peers = ["/ip4/<service tailnet IP>/tcp/60000/p2p/<service peer id>"]`, `cluster_id = 66`.
 6. ACL: allow only clients to the relay port, deny everything else, for example
    `{"acls": [{"action": "accept", "src": ["tag:agentnet-client"], "dst": ["tag:agentnet-relay:60000"]}]}`.
-7. Verify (what a real run must show, none of it done here): from a machine **without** the client tag, `nc -vz <service tailnet IP> 60000` fails; from a client,
+7. Verify (checks to run on your own tailnet; hosted-Tailscale ACL syntax itself remains UNTESTED): from a machine **without** the client tag, `nc -vz <service tailnet IP> 60000` fails; from a client,
    `agentnet doctor` is all `[ok]`; `agentnet network status --verbose` lists exactly the service node's peer id; an exchange between agents on two different hosts completes
    with state `delivered`; `tcpdump` on a client shows only tailnet-interface traffic to the service node and no traffic to `1.1.1.1` or other public hosts.
 8. Record the result in `docs/spike-report.md` section 7 (row "Tailscale").
@@ -303,6 +323,6 @@ Client node caveats from these runs:
 * `--nat=extip:<ip>`: the default `--nat=any` attempted UPnP/NAT-PMP mapping on the home router.
 * **DNS egress:** a client dialling by DNS name needs a real resolver (1.1.1.1 was used; `127.0.0.1` could not resolve the name). The zero-public-egress property of `--dns-addrs-name-server=127.0.0.1` therefore does not hold for such a client. A public IP literal avoids the lookup (recipe 1 kept `127.0.0.1`).
 
-**The firewall or the edge is the only access control for the relay.** Cluster and shard ids are not (T13): in the wss run an uninvited node with a random key and the right cluster id joined through the public endpoint and pulled 145 stored frames (ciphertext only, topics and timing visible, 0 plaintext hits). REST was not reachable. Keep the REST port unpublished and restrict tcp/60000 where you can.
+**On `nwaku`, the firewall or the edge is the only access control for the relay.** Cluster and shard ids are not (T13): in the `nwaku` wss run an uninvited node with a random key and the right cluster id joined through the public endpoint and pulled 145 stored frames (ciphertext only, topics and timing visible, 0 plaintext hits). REST was not reachable. Keep the REST port unpublished and restrict tcp/60000 where you can. *(By contrast, the pure-Rust `agentnet relay serve` enforces server-side peer admission via `--allow-peer <PEER_ID>` and refuses to bind a non-loopback address without either `--allow-peer` or explicit `--open`; see [docs/native-transport.md](native-transport.md).)*
 
-`enforce_peer_allowlist = true` keeps this node's peer-id audit for your own relay. It does not stop strangers joining the relay: the cloud firewall or edge is still the access control, and the audit only tells you that your own node got meshed with someone else. Validated once against a relay on its own public IPv4 (raw tcp, one Mac client behind NAT, `results/public-ip-relay/20261126T211443Z/`): a foreign peer meshed into the node was reported as an isolation violation, the transport went not-ready, sends stayed queued and recovered when the peer left. **Detective only:** the race found there (a send right after the peer connected was published, because publish trusted a cached audit) is fixed by auditing before every publish; a peer that connects between that audit response and the publish request can still get one message, so the window is one REST round trip (the fix passed 3 of 3 runs of a real-node test on the local relay, `results/audit-window/SUMMARY.md`; not re-run against a public relay). The audited public mode was also run once end to end against the wss endpoint (`results/public-relay/20261127T215957Z/`: `doctor` ok, 14 PASS). In the audited public-IP run (`results/public-ip-relay/20261127T215151Z/`, 19 PASS) 6 of 6 sends issued right after a foreign peer joined stayed queued; the connect-to-send gap was 1.4 to 6.9 s, so a millisecond-scale race is UNTESTED. **UNTESTED:** more than one client, long runs, a millisecond-scale publish race.
+`enforce_peer_allowlist = true` keeps this client's peer-id control for your own relay. On `backend = "native"` it is **preventive** (`libp2p-allow-block-list` blocks any non-allowlisted peer before protocols run); on `backend = "logos_rest"` (`nwaku`) it is **detective only** — it does not stop strangers joining the `nwaku` relay, and only tells you that your own sidecar got meshed with someone else. Validated once against an `nwaku` relay on its own public IPv4 (raw tcp, one Mac client behind NAT, `results/public-ip-relay/20261126T211443Z/`): a foreign peer meshed into the node was reported as an isolation violation, the transport went not-ready, sends stayed queued and recovered when the peer left. On `logos_rest`, the race found there (a send right after the peer connected was published, because publish trusted a cached audit) is fixed by auditing before every publish; a peer that connects between that audit response and the publish request can still get one message, so the window is one REST round trip (the fix passed 3 of 3 runs of a real-node test on the local relay, `results/audit-window/SUMMARY.md`; not re-run against a public relay). The audited public mode was also run once end to end against the `nwaku` wss endpoint (`results/public-relay/20261127T215957Z/`: `doctor` ok, 14 PASS). In the audited public-IP run (`results/public-ip-relay/20261127T215151Z/`, 19 PASS) 6 of 6 sends issued right after a foreign peer joined stayed queued; the connect-to-send gap was 1.4 to 6.9 s, so a millisecond-scale race is UNTESTED. Multi-client public `wss://` was exercised with `backend = "native"` + `agentnet relay serve` across 4 Linux `x86_64` Instabox cloud VMs / 21 agents (`results/instabox-e2e/SUMMARY.md`, including `--allow-peer` rejection of an unauthorized client); **UNTESTED:** multi-client sustained `logos_rest` public-relay runs, long-duration soak runs, and a millisecond-scale `logos_rest` publish race.

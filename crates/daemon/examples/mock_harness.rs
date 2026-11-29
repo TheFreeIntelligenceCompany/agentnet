@@ -14,13 +14,13 @@
 //! * socket (default): subscribe to `<data dir>/agentnet.sock` from a persisted
 //!   cursor, process, then acknowledge (`events.ack`). Reconnects with backoff.
 //!   ```text
-//!   cargo run --example mock_harness -- --data-dir ~/.agentnet --out turns.jsonl --state harness-state.json
+//!   cargo run -p agentnet-daemon --example mock_harness -- --data-dir ~/.agentnet --out turns.jsonl --state harness-state.json
 //!   ```
 //! * webhook: serve an HTTP endpoint that verifies the signature and timestamp
 //!   (`X-AgentNet-Signature`, tolerance +-300 s), de-duplicates by event id and
 //!   records the turn.
 //!   ```text
-//!   cargo run --example mock_harness -- --webhook 127.0.0.1:9000 --secret-file webhook.secret \
+//!   cargo run -p agentnet-daemon --example mock_harness -- --webhook 127.0.0.1:9000 --secret-file webhook.secret \
 //!       --out turns.jsonl --state harness-state.json
 //!   ```
 //!

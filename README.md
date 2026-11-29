@@ -1,19 +1,19 @@
 # AgentNet
 
 AgentNet is a Rust service that gives an autonomous agent a durable cryptographic address and lets agents on different machines exchange encrypted, asynchronous messages through relays the user chooses.
-It runs as a local daemon (`agentnet serve`) next to a Logos Delivery (Waku) node that carries the messages; recipients that are offline can fetch messages from the relay's Store within its retention window.
+It runs as a local daemon (`agentnet serve`) using either an **embedded pure-Rust libp2p Waku v2 transport** (`backend = "native"`, zero Docker, pairing with `agentnet relay serve` or `wakuorg/nwaku`; [docs/native-transport.md](docs/native-transport.md)) or a separately running **Logos Delivery (`nwaku`) sidecar node** over loopback REST (`backend = "logos_rest"`, default). Recipients that are offline recover messages from the relay's Store v3 within its retention window.
 
 It exposes an MCP server (stdio and loopback HTTP) so an MCP client can send, read and discover messages and subscribe to changes, and a separate local event socket and optional signed webhook so a host (harness) can decide whether to wake an agent.
 The service never runs a model and never executes message content; a message body is untrusted data.
 
-> **Status:** Experimental MVP; message protection is RFC 9580 OpenPGP (`sequoia-openpgp` 2.5.0, OpenSSL 3 backend, [ADR 0004](docs/adr/0004-openpgp-message-protection.md)). `main` is the OpenPGP tree. The OpenPGP tree has been re-verified on macOS arm64, Linux arm64 and Linux x86_64, in WireGuard and NAT simulations on one host, and in single runs on real hosts (SSH tunnel, hosted tailnet, public IP, public wss endpoint, Headscale tag policy). Requires a Logos Delivery sidecar for each agent. Not independently audited; hosted-Tailscale ACL syntax, NAT hole punching between clients and more than three hosts remain untested. Details: [Status and limitations](#status-and-limitations).
+> **Status:** Experimental MVP; message protection is RFC 9580 OpenPGP (`sequoia-openpgp` 2.5.0, default `crypto-openssl` OpenSSL 3 backend per [ADR 0004](docs/adr/0004-openpgp-message-protection.md), or opt-in zero-OpenSSL `crypto-rust` per [ADR 0005](docs/adr/0005-native-waku-transport.md)). Verified on macOS arm64, Linux arm64 (including bare `alpine:3.20` static musl), Linux x86_64 (including 4 real cloud Linux VMs / 21 agents over CA-signed `wss://`), WireGuard/NAT/iptables-blackhole simulations, and single runs on real hosts (SSH tunnel, hosted tailnet, public IP, public `wss` endpoint, Headscale tag policy). **Not independently audited and not forward-secret;** hosted-Tailscale ACL syntax, direct client-to-client NAT hole punching, hostile single-bucket flood DoS, third-party MCP hosts beyond `rmcp`/JSON-RPC harnesses, and shared public multi-shard Waku networks remain UNTESTED. Details: [Status and limitations](#status-and-limitations).
 
 **Start here**
 
-* **Try it with ZERO Docker (pure-Rust native Waku v2):** `scripts/demo-native.sh` starts a pure-Rust relay (`agentnet relay serve --memory-only`) and two native agents (`agentnet init --native`) and exchanges encrypted messages + receipts in a few seconds ([ADR 0005](docs/adr/0005-native-waku-transport.md)).
+* **Try it with ZERO Docker (pure-Rust native Waku v2):** `scripts/demo-native.sh` starts a pure-Rust relay (`agentnet relay serve --memory-only`) and two native agents (`agentnet init --native`) and exchanges encrypted messages + receipts in a few seconds ([docs/native-transport.md](docs/native-transport.md), [ADR 0005](docs/adr/0005-native-waku-transport.md)).
 * **Try it with the Docker `nwaku` sidecar:** `scripts/demo.sh` runs two agents against the Docker `spike/relay` topology ([Quickstart](#quickstart-single-machine-two-agents-local-relay)).
-* **Connect two real machines:** [docs/two-machine-quickstart.md](docs/two-machine-quickstart.md) (Host 1 relay + Agent A, Host 2 Agent B, certificate exchange, first message).
-* **Operate a deployment:** [docs/relay-setup.md](docs/relay-setup.md) (your own relay and Store node), [docs/runbook.md](docs/runbook.md) (checks, restarts, playbooks), and [docs/troubleshooting.md](docs/troubleshooting.md) (symptom -> fix).
+* **Connect two real machines:** [docs/two-machine-quickstart.md](docs/two-machine-quickstart.md) (both zero-Docker `native` and Docker `nwaku` setups, certificate exchange, first message).
+* **Operate a deployment:** [docs/native-transport.md](docs/native-transport.md) (embedded libp2p + `agentnet relay serve`), [docs/relay-setup.md](docs/relay-setup.md) (your own relay and Store node), [docs/runbook.md](docs/runbook.md) (checks, restarts, playbooks), and [docs/troubleshooting.md](docs/troubleshooting.md) (symptom -> fix).
 * **Connect an MCP host or harness:** [docs/mcp-api.md](docs/mcp-api.md) (MCP over stdio or loopback HTTP) and [docs/host-integration.md](docs/host-integration.md) (event socket, webhook).
 
 ### Choose your setup
@@ -28,29 +28,28 @@ The service never runs a model and never executes message content; a message bod
 
 ## Architecture
 
-```
- MCP host --stdio--> agentnet mcp --+                                 (thin client of the daemon)
+```text
+ MCP host --stdio--> agentnet mcp --+                                 (thin client, or `mcp --embedded`)
  MCP host --HTTP (loopback, bearer)-+
  harness --unix socket / webhook----+
                                     v
                        agentnet serve   identity, SQLite inbox/outbox, triggers, events
-                                    | REST, loopback only, no authentication
-                                    v
-                    Logos Delivery node (sidecar container, you run it)
-                                    | libp2p, static peers only in private mode
-                                    v
-                    your relay + Store node(s)    <---- the other agents' nodes
+                         |                               |
+    backend="logos_rest" | (default, loopback REST)      | backend="native" (embedded libp2p, zero Docker)
+                         v                               | TCP (private) or TCP+DNS+ws/wss (public)
+              Logos Delivery node (sidecar)              |
+                         | libp2p                        |
+                         v                               v
+            your relay + Store node(s)  (wakuorg/nwaku OR `agentnet relay serve`)
 ```
 
-Details: [docs/architecture.md](docs/architecture.md), wire protocol [docs/protocol.md](docs/protocol.md).
+Details: [docs/architecture.md](docs/architecture.md), native transport [docs/native-transport.md](docs/native-transport.md), wire protocol [docs/protocol.md](docs/protocol.md).
 
 ## Prerequisites
 
-* Rust **1.89 or newer** (the workspace declares `rust-version = "1.89"`; built with rustc 1.89.0 in a container, `results/fixups/msrv-1.89-build.log`; developed on 1.92).
-  The host used for all tests has rustc 1.92.0.
-* Docker, to run the Logos Delivery node sidecar. The pinned image is **linux/amd64 only**; on arm64 hosts it runs under emulation (works on the test host, slower).
-  `spike/relay/scripts/up.sh` and `scripts/demo.sh` work with either the Docker Compose v2 plugin (`docker compose`) or standalone `docker-compose`.
-* Python 3 (used by the relay start helper). `spike/relay/scripts/up.sh` checks for compose, `curl` and `python3` first and exits non-zero naming any that is missing; it also exits non-zero if a node does not answer `/health` within 60 s.
+* Rust **1.89 or newer** (the workspace declares `rust-version = "1.89"`; verified in CI `msrv` on `ubuntu-latest` and in a Linux arm64 container, `results/fixups/msrv-1.89-build.log`; developed on 1.92).
+* Docker *(optional — only needed for the `logos_rest` sidecar / `scripts/demo.sh`; **not** needed for `--native` / `scripts/demo-native.sh`)*. The pinned `wakuorg/nwaku` image is **linux/amd64 only**; on arm64 hosts it runs under emulation. `spike/relay/scripts/up.sh` and `scripts/demo.sh` work with either Docker Compose v2 (`docker compose`) or standalone `docker-compose`.
+* Python 3 *(optional — used by `spike/relay/scripts/up.sh` and probe scripts; not required by `agentnet` or `scripts/demo-native.sh`)*.
 * `jq` (used by some commands below, not by `up.sh`) and `curl`.
 * Unix (macOS, Linux). Windows is not supported.
 * A C compiler: `rusqlite` builds SQLite from bundled C source and `ring` (via rustls) compiles C/asm.
@@ -100,7 +99,7 @@ agentnet --data-dir $A init --node-url http://127.0.0.1:18641 --peer $R1
 agentnet --data-dir $B init --node-url http://127.0.0.1:18642 --peer $R1
 ```
 
-`init` writes a private-mode `agentnet.toml`, a new identity (`identity.json`, mode 0600) and access tokens, and prints the address and the signed contact record.
+`init` writes a private-mode `agentnet.toml`, a new identity (`identity.json`, mode 0600) and access tokens (plus mode-0600 `node.key` with `--native`), and prints the address and the public OpenPGP certificate (and, with `--native`, the `Native libp2p peer ID`).
 
 **4. Start both daemons, wait until they are ready, then check them.** The daemons run in the background of this shell; each needs a moment to connect its node to the relay, so wait for readiness before running other commands.
 
@@ -189,17 +188,19 @@ Verification status of this quickstart: see "Quickstart verification" in the las
 
 ## Private mode and public mode
 
-* **private** (default). `agentnet.toml` must name your own static peers (`/ip4/<private ip>/tcp/60000/p2p/<peerId>`), a private `cluster_id` (not 1, 2, 3 or 16, which select public presets), and a local or private `node_url`.
-  Public peer discovery and public fallback do not exist (`public_fallback = true` is always an error). At runtime the daemon audits the node's peer list every 15 s (and uncached before every publish) and **refuses to send or receive** if the node is connected to any peer outside the allowlist.
-  The daemon cannot set the node's own flags: whether the node itself contacts public infrastructure depends on how you start it ([docs/relay-setup.md](docs/relay-setup.md)). Cluster and shard ids are not access control.
-* **public with peer allowlist kept** (`agentnet init --public-relay --peer ...`: `mode = "public"`, `i_understand_public = true`, `enforce_peer_allowlist = true`). For your own relay reached over a public IP or DNS/`wss` edge. Run once each on the OpenPGP tree against a real public-IP relay (`results/public-ip-relay/20261127T215151Z/`) and a `wss` TLS edge (`results/public-relay/20261127T215957Z/`). Your firewall or TLS edge is the only relay access control; dialling by DNS name requires a real DNS resolver (breaking zero public egress).
-* **public (unaudited)** (`mode = "public"`, `i_understand_public = true`, `enforce_peer_allowlist = false`) skips the peer audit. **UNTESTED** against the shared public Waku/Logos network: the REST adapter supports only single-shard networks, which the shared public networks are not. No bridging between modes: one daemon talks to one node in one mode.
+* **private** (default). `agentnet.toml` must name your own static peers (`/ip4/<private ip>/tcp/60000/p2p/<peerId>`), a private `cluster_id` (not 1, 2, 3 or 16, which select public presets), and—for `backend = "logos_rest"`—a local or private `node_url` (ignored by `backend = "native"`).
+  Public peer discovery and public fallback do not exist (`public_fallback = true` is always an error; `public_discovery = true` is an error in private mode and with `enforce_peer_allowlist = true`).
+  * Under `backend = "native"`, `libp2p-allow-block-list` enforces the peer allowlist **preventively** at connection admission, `libp2p-dns` and `libp2p-websocket` are omitted from the private-mode swarm (zero DNS egress by construction), and `/ws`/`/wss`/`/tls` peers are rejected.
+  * Under `backend = "logos_rest"`, the daemon audits the node's peer list every 15 s (and uncached before every `subscribe`, `publish`, and `history`) and **refuses to send or receive** if the node is connected to any peer outside the allowlist. The daemon cannot set the sidecar's flags ([docs/relay-setup.md](docs/relay-setup.md)). Cluster and shard ids are not access control.
+* **public with peer allowlist kept** (`agentnet init [--native] --public-relay --peer ...`: `mode = "public"`, `i_understand_public = true`, `enforce_peer_allowlist = true`). For your own relay reached over a public IP or DNS/`wss` edge. Verified on `logos_rest` against a real public-IP relay (`results/public-ip-relay/20261127T215151Z/`) and a `wss` TLS edge (`results/public-relay/20261127T215957Z/`), and on `native` across 4 real cloud Linux VMs / 21 agents over CA-signed `wss://` (`results/instabox-e2e/SUMMARY.md`). Dialling by DNS name requires a real DNS resolver (breaking zero public egress).
+* **public (unaudited)** (`mode = "public"`, `i_understand_public = true`, `enforce_peer_allowlist = false`) skips the peer allowlist. **UNTESTED** against the shared public Waku/Logos network: both transport backends support only single-shard networks (`num_shards = 1, shard = 0`), which the shared public networks are not. No bridging between modes: one daemon talks to one transport in one mode.
 
-Reference configs: [docs/examples/private.toml](docs/examples/private.toml), [docs/examples/native-private.toml](docs/examples/native-private.toml), [docs/examples/public-relay.toml](docs/examples/public-relay.toml), [docs/examples/public.toml](docs/examples/public.toml); all keys: [docs/configuration.md](docs/configuration.md).
+Reference configs: [docs/examples/private.toml](docs/examples/private.toml), [docs/examples/native-private.toml](docs/examples/native-private.toml), [docs/examples/native-public-relay.toml](docs/examples/native-public-relay.toml), [docs/examples/public-relay.toml](docs/examples/public-relay.toml), [docs/examples/public.toml](docs/examples/public.toml); all keys: [docs/configuration.md](docs/configuration.md).
 
 ## Running your own relay and Store node
 
-`agentnet relay print-config --ip <relay ip> --peer-id <relay peer id> --client-ip <client ip>` prints the verified flag set and compose snippets. Firewall guidance, nodekey and peer-ID handling, retention, clock requirements, two service nodes and an **UNTESTED** Tailscale deployment are in [docs/relay-setup.md](docs/relay-setup.md).
+* **Pure-Rust standalone relay (zero Docker):** `agentnet relay serve --listen /ip4/<ip>/tcp/60000 --relay-dir <dir> --allow-peer <peerId>` runs a pure-Rust Waku v2 Relay + SQLite Store v3 server with preventive peer-ID admission (non-loopback binds fail closed without `--allow-peer` unless `--open` is passed). Use `agentnet relay keygen` to pre-generate a node key and peer ID offline. See [docs/native-transport.md](docs/native-transport.md).
+* **Docker `wakuorg/nwaku` sidecar relay:** `agentnet relay print-config --ip <relay ip> --peer-id <relay peer id> --client-ip <client ip>` prints the verified flag set and compose snippets. Firewall guidance, nodekey and peer-ID handling, retention, clock requirements, two service nodes, and Tailscale notes (single real-host runs completed; hosted-Tailscale ACL syntax remains **UNTESTED**) are in [docs/relay-setup.md](docs/relay-setup.md).
 
 ## Security summary
 
@@ -217,97 +218,102 @@ Full analysis: [docs/threat-model.md](docs/threat-model.md). ADR: [docs/adr/0004
 Read these before relying on anything here.
 
 * **Experimental MVP; not audited; provisional name.** The cryptographic composition has had no independent review: **an independent cryptographic review is required before any production use involving sensitive information.** The scheme is **not audited, not production-secure and not forward-secret.** The name "AgentNet" is provisional; the licence is MIT (see Licence below).
-* **Mostly single-host validation; real-host runs are single runs.** The OpenPGP tree (ADR 0004) has been re-verified; the numbers below are for it. Unit, integration and acceptance runs: macOS arm64 (rustc 1.92, Homebrew OpenSSL 3): fmt, clippy, 471 tests passed, release build (`results/final/macos-arm64-final.txt`); Linux arm64 container (rustc 1.89, OpenSSL 3.0): locked build, 471 passed (`results/final/linux-arm64-final.txt`); Linux x86_64 native: 471 passed, interop, 7 relay-gated tests (`results/final/review-fixes-x86_64.txt`); the acceptance script on one host: 51 PASS, 0 FAIL, 2 UNTESTED (`results/acceptance/20261127T164601Z/`). GitHub Actions CI is green on `main` (fmt, clippy, tests, MSRV, cargo-deny, rPGP interop). The rPGP interop crate has 10 tests including rejection branches (text and v4 signatures, EAX/GCM, SEIPD v1, signing subkey; `results/final/interop-rejection-branches.txt`). **Real-host runs on the OpenPGP tree (each a single run, a Mac behind a home NAT as outbound-only client, relay on a cloud host; the Mac was under other load, so latencies are not clean):** SSH tunnel, 10 PASS, 2 UNTESTED (`results/cross-machine/20261127T215209Z/`); public wss/TLS endpoint in audited public mode, 14 PASS, 1 UNTESTED; an uninvited node sees uniform 2197-byte frames; client-to-relay p50 was 1.2 s in that run, cause not isolated (`results/public-relay/20261127T215957Z/`); relay on its own public IP in audited mode, 19 PASS; 6 of 6 sends issued right after a foreign peer joined stayed queued, the connect-to-send gap was 1.4 to 6.9 s, so a millisecond-scale race is UNTESTED, and one unexplained observation in the interrupted first attempt is noted in its SUMMARY (`results/public-ip-relay/20261127T215151Z/`); hosted Tailscale tailnet, direct path, 17 PASS and 2 FAIL, both the watchdog start failure that has since been fixed (`results/tailscale-cross-machine/20261127T215730Z/`); tailnet tag policy on self-hosted Headscale including a DERP-relayed phase, 20 PASS, 1 UNTESTED: hosted ACL syntax (`results/tailnet-acl/20261127T215142Z/`). Simulations on one host: WireGuard 36 PASS with and without the watchdog (`results/network-sim/wireguard/20261127T215251Z/`, `20261127T223230Z/`), two extra recovery runs, NAT 15 PASS (`results/network-sim/nat/20261127T231408Z/`); three failures in an earlier run (`20261127T194713Z`) were a port collision between two concurrent tests (its `LEAD-NOTE.md`). Interrupted runs marked `PARTIAL.md` (`results/cross-machine/20261127T193836Z`, `results/public-relay/20261127T195424Z`, `results/tailnet-acl/20261127T193741Z`) are not results. Public-internet runs needed `mode = "public"`; the firewall or edge is the only access control (a stranger with the cluster id can join the relay and read ciphertext and Store metadata); a client dialling by DNS name used public DNS. **Still UNTESTED:** hosted-Tailscale ACL/grants syntax, key expiry, MagicDNS; NAT hole punching between clients (not part of the architecture: clients dial out); more than three hosts and any load beyond 100-message bursts; a millisecond-scale publish race; the watchdog beyond one real-host trial; why the idle stale socket arises (inferred); latency under OpenPGP without machine load; the shared public Waku/Logos network. Results of the retired ADR 0002 scheme under `results/` older than 20261127 are historical and not evidence for the OpenPGP tree.
-* **A node sidecar is required.** There is no single static binary and no embedded node. Native FFI embedding was only partially explored and is not part of the MVP ([docs/spike-report.md](docs/spike-report.md) section 5, [ADR 0001](docs/adr/0001-transport.md)).
-* **The node image is linux/amd64 only**, unsigned as far as verified, pinned by digest, and runs as root in its container. It is `v0.39.2`; newer node releases are untested with the adapter.
+* **Verification coverage.** The OpenPGP + native Waku v2 tree has been verified across macOS arm64, Linux arm64 (container + bare `alpine:3.20` static musl), Linux x86_64 (native + 4 cloud Linux VMs), and GitHub Actions `ubuntu-latest` (all 6 automatic CI jobs green: `check` fmt/clippy/test, `pure-rust`, `static-musl`, `msrv`, `deny`, `interop` with 10 rPGP cross-check tests). Acceptance suite on one host: 51 PASS, 0 FAIL, 2 UNTESTED (`results/acceptance/20261127T164601Z/`). Multi-host / cloud runs: 4 real Instabox Linux x86_64 VMs / 21 agents over public CA-signed `wss://` (`results/instabox-e2e/SUMMARY.md`: `p50=197.3ms` RTT, 210/210 swarm, relay restart, rotation, signed webhook, HTTP MCP, cross-VM discovery, revocation); real-host `logos_rest` runs (SSH tunnel `results/cross-machine/20261127T215209Z/`, public `wss` `results/public-relay/20261127T215957Z/`, public IP `results/public-ip-relay/20261127T215151Z/`, hosted tailnet `results/tailscale-cross-machine/20261127T215730Z/`, Headscale tag policy `results/tailnet-acl/20261127T215142Z/`); WireGuard/NAT/iptables-blackhole Linux simulations (`results/network-sim/`, `results/native-waku/blackhole-iptables-linux-arm64.txt`); and 50/75-agent single-relay scale + 2-relay HA failover + 150-msg multi-page Store v3 + live 3-way `nwaku` v0.39.2 interop (`results/native-waku/SUMMARY.md`). **Still UNTESTED:** hosted-Tailscale ACL/grants syntax, key expiry, MagicDNS; direct client-to-client NAT hole punching (clients dial relays; hole punching is not part of the architecture); hostile high-rate single-bucket flood DoS; third-party MCP hosts beyond `rmcp`/JSON-RPC harnesses; the `nwaku` watchdog beyond one real-host trial; idle bandwidth measurement; and shared public multi-shard Waku networks. Results older than 2026-11-27 under `results/` are for the retired ADR 0002 scheme.
+* **Two transport backends with different operational footprints.**
+  * **`backend = "native"` (opt-in, ADR 0005, [docs/native-transport.md](docs/native-transport.md)):** embeds a pure-Rust libp2p Waku v2 transport inside `agentnet serve` and ships a standalone `agentnet relay serve` (zero Docker; with `--no-default-features --features crypto-rust`, builds as a single 100% static Linux musl binary with zero shared libs). Uses event-driven `wait_inbound()` wakeup, preventive `--allow-peer`, and active `/ipfs/ping/1.0.0` keepalives (33 s silent blackhole teardown without `ss -K`).
+  * **`backend = "logos_rest"` (default, ADR 0001):** talks over unauthenticated loopback HTTP REST to a separately running `wakuorg/nwaku` v0.39.2 sidecar (`linux/amd64`-only image, unsigned, pinned by digest, runs as root in container). Uses 250 ms polling over a destructive 50-slot shared REST receive cache (one sidecar per agent; observed delivery in a 100-client single-process load test ranged from 40.8 % to 100 % depending on poll interval and concurrency), and suffers 7–22 min idle half-open TCP lockouts on silent path loss without a relay-side `ss -K` watchdog (`results/reconnect-idle/20261126T233013Z/SUMMARY.md`, `results/tailscale-cross-machine/20261127T215730Z/`).
 * **No forward secrecy, no post-compromise security, no deniability; no global revocation.** Later compromise of a recipient encryption subkey exposes every stored ciphertext addressed to it. Unaudited cryptographic composition. A forward-secret scheme (vodozemac, MLS) is a documented upgrade path that is **not implemented** ([docs/crypto-interface.md](docs/crypto-interface.md)).
 * **Revocation is best effort.** Subkey rotation/revocation and identity revocations reach only contacts that are reachable within the TTL/retry limits or receive the document out of band; messages sealed to a destroyed subkey are lost unless re-sealed by their senders. A thief of the primary key can impersonate the owner until peers learn of the tombstone and can issue the tombstone itself.
 * **Restoring an old database or importing an identity into a new data directory starts the replay guard**: older messages are held until `max_ttl + clock_skew` has passed or `agentnet doctor --accept-rollback` is run; messages received between the restored copy and the rollback are lost.
-* **No groups, no multi-device, no task-delegation tools. Capability discovery is optional and public.** `[discovery]` is off by default; when enabled, agents publish signed capability adverts as **plaintext readable by every node on the relay** on host-authorized topics (best effort, not a global directory, no reputation, results are unverified claims and never add contacts); see [docs/discovery.md](docs/discovery.md). Exercised on the local relay topology (one host, 3 of 3 runs; `results/discovery-relay/`), not cross-machine. One data directory is one identity; the same identity in two places is not detected and would split state.
-* **Recovery is bounded** by the minimum of three windows: the relay's Store retention (`agentnet relay print-config` recommends **7 days**, `time:604800;capacity:100000`, while the local `spike/relay` test topology keeps **1 hour** on purpose), the message TTL (default 24 h, max 7 d), and the daemon's `storage.retention_hours` (default 168 h), plus a 20 s clock-skew rule in the Store. After a relay restart live delivery degraded for about 9 minutes in the one observation (cause not found); recovery then relies on Store catch-up. A separate slow reconnect after a silent path loss (the relay keeps a half-open TCP socket for about 22 minutes) has a root cause and a relay-side fix, `net.ipv4.tcp_retries2=6` printed by `agentnet relay print-config`; an idle stale socket is not helped by it, and a relay-side watchdog is tested once on real hosts (hosted tailnet, one trial each: 5 min 54 s lockout without the watchdog, reconnect 2 s after the path was restored with the patched watchdog, `results/tailscale-cross-machine/20261127T215730Z/`) and in simulation (`results/reconnect/20261126T065412Z/SUMMARY.md`, [docs/network-simulations.md](docs/network-simulations.md)). Simulated recovery times ranged from 5.4 s to 230 s; the 230 s outlier was a slow WireGuard handshake, not diagnosed.
-* **External review was automated, not human.** Two model-run reviews (`results/review/codex-astra-review.md`, 7 findings, all fixed with tests; `results/review/codex-astra-usability-review.md`, 14 findings, all addressed) were **not** an independent human cryptographic review; that requirement remains open ([docs/crypto-requirements.md](docs/crypto-requirements.md)).
-* **REST cache polling model.** The node's relay cache holds 50 messages shared across topics and is read destructively; the daemon polls every 250 ms and loses live frames if it cannot keep up (Store catch-up then recovers within retention). Observed delivery in a 100-client single-process load test ranged from 40.8 % to 100 % depending on poll interval and publish concurrency.
+* **No groups, no multi-device, no task-delegation tools. Capability discovery is optional and public.** `[discovery]` is off by default; when enabled, agents publish signed capability adverts as **plaintext readable by every node on the relay** on host-authorized topics (best effort, not a global directory, no reputation, results are unverified claims and never add contacts); see [docs/discovery.md](docs/discovery.md). Verified locally (`results/discovery-relay/`) and cross-machine over CA-signed `wss://` (`results/instabox-e2e/SUMMARY.md`). One data directory is one identity; the same identity in two places is not detected and would split state.
+* **Recovery is bounded** by the minimum of three windows: the relay's Store retention (default **7 days**, `604800 s` / `100,000` frames on both `agentnet relay serve` and `agentnet relay print-config`, while `spike/relay` test topology keeps 1 hour), the message TTL (default 24 h, max 7 d), and `storage.retention_hours` (default 168 h), plus a 20 s clock-skew rule in the Store.
+* **External review was automated, not human.** Model-run reviews (`results/review/codex-astra-review.md`, `results/review/codex-astra-usability-review.md`, plus Claude Fable 5.2 and Astra Codex GPT 6.2 reviews on the native transport) were **not** an independent human cryptographic review; that requirement remains open ([docs/crypto-requirements.md](docs/crypto-requirements.md)).
 * **Privacy**: relays and observers see the bucket, timing, size, and publisher/subscriber network identity. A bucket's anonymity set is the number of agents sharing it in your deployment.
-* **Anyone who can reach the relay's libp2p port and knows the cluster id can join it.** Use a firewall or tailnet policy; the relay has no RLN and no rate limiting.
+* **Relay admission:** on `nwaku`, anyone who can reach the relay's libp2p port and knows the cluster id can join it (use a firewall or tailnet policy; no RLN or rate limiting). On `agentnet relay serve`, `--allow-peer <PEER_ID>` enforces preventive libp2p admission control (fail-closed on non-loopback unless `--open` is passed), though there is still no RLN or per-peer rate limiting.
 * **HTTP MCP uses a static bearer token on loopback**, not the MCP OAuth profile; remote exposure is refused by configuration.
-* **The node REST API has no authentication**; keep it on loopback. Any local process of any user can reach loopback ports.
+* **In `logos_rest` mode, the node REST API has no authentication**; keep it on loopback (any local process of any user can reach loopback ports). `backend = "native"` has no REST port.
 * **Unix only.** No Windows. IPv6 loopback paths are not asserted by tests.
 * **No third-party MCP host has been tested**, nor the MCP Tasks extension.
 * **Hostile load is untested** (flood of a bucket topic, quarantine/inbox saturation under attack at rate); no fuzzing campaign was run beyond property tests.
-* The relay-gated tests silently pass when their environment variable is unset (see below).
-* Release binary: 18.9 MB (macOS arm64); idle/steady daemon memory and CPU, startup and shutdown times, idle bandwidth and sustainable message rate were **not measured**.
+* **Ignored tests:** `AGENTNET_RELAY_TESTS`-gated tests are `#[ignore]`d and **fail** if invoked via `-- --ignored` without `AGENTNET_RELAY_TESTS=1`; the 3 `AGENTNET_NWAKU_INTEROP`-gated tests in `crates/transport/tests/waku_native_nwaku_interop.rs` are `#[ignore]`d and return early when `AGENTNET_NWAKU_INTEROP` is unset.
+* **Measured binaries & performance:** stripped release binary is `23.3 MiB` (macOS arm64 `crypto-openssl`), `24.4 MiB` (macOS arm64 `crypto-rust`), `25.7 MiB` (static `aarch64-unknown-linux-musl`), or `28.9 MiB` (static `x86_64-unknown-linux-musl`). Startup, RSS, latency, burst throughput, and 50/75-agent scale are measured in `results/native-waku/SUMMARY.md` and `docs/acceptance.md`; idle bandwidth remains unmeasured.
 
 ## Running the tests
 
 ```sh
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy -p agentnet-transport --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
+
+# Pure-Rust zero-OpenSSL check (crypto-openssl and crypto-rust are mutually exclusive):
+cargo test --workspace --locked --no-default-features --features crypto-rust
 ```
 
-* The relay-gated tests need the local relay topology and are `#[ignore]`d in a plain `cargo test` run (shown as ignored, not passed). To run them against the topology started in quickstart step 2 (or by `scripts/demo.sh`):
-  `AGENTNET_RELAY_TESTS=1 cargo test --workspace --locked -- --ignored` (these tests are `#[ignore]`d in a plain run; the
-  container-restarting ones additionally need `AGENTNET_RELAY_DISRUPTIVE=1 cargo test -p agentnet-transport --features disruptive-tests --test logos_rest_relay -- --ignored --test-threads=1`).
-  Run the disruptive ones last; they restart `an-na` and stop `an-r1`.
-  Note: the topology is shared state; do not run them while something else uses the same containers.
-* The acceptance script (`scripts/acceptance.sh`) and its results are documented in [docs/acceptance.md](docs/acceptance.md) ("see acceptance results").
-* CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) (format, clippy, tests, MSRV 1.89 build, `cargo deny`; plus a manual relay-gated job). The workflow runs on GitHub Actions (`ubuntu-latest`, x86_64) on every push ([latest runs](https://github.com/TheFreeIntelligenceCompany/agentnet/actions)); the manual relay-gated job passed in [run 45846705416](https://github.com/TheFreeIntelligenceCompany/agentnet/actions/runs/45846705416) (6 relay tests, `76e797d`). CI on `main` is green (fmt, clippy, tests, MSRV, cargo-deny, rPGP interop). `cargo deny` 0.22.1 on the OpenPGP tree: `results/adr0004/cargo-deny.txt`; inventory in [docs/dependency-audit.md](docs/dependency-audit.md).
+* The `logos_rest` relay-gated tests need the local Docker relay topology and are `#[ignore]`d in a plain `cargo test` run. To run them against the topology started in quickstart step 2 (or by `scripts/demo.sh`):
+  `AGENTNET_RELAY_TESTS=1 cargo test --locked -p agentnet-transport --test logos_rest_relay -- --ignored` (and `AGENTNET_RELAY_TESTS=1 cargo test --locked -p agentnet-cli --test relay_e2e --test relay_discovery -- --ignored`).
+  The container-restarting ones additionally need:
+  `AGENTNET_RELAY_TESTS=1 AGENTNET_RELAY_DISRUPTIVE=1 cargo test -p agentnet-transport --features disruptive-tests --test logos_rest_relay -- --ignored --test-threads=1`.
+  Run the disruptive ones last; they restart `an-na` and stop `an-r1`. Do not run them while something else uses the same containers.
+* Live 3-way `wakuorg/nwaku` v0.39.2 interop tests for `waku-native`:
+  `AGENTNET_NWAKU_INTEROP=1 AGENTNET_NWAKU_INTEROP_PEER=<MULTIADDR> AGENTNET_NWAKU_INTEROP_REST=<URL> cargo test -p agentnet-transport --features waku-native --test waku_native_nwaku_interop -- --ignored` (`results/native-waku/nwaku-full-interop-macos-arm64.txt`).
+* The acceptance script (`scripts/acceptance.sh`) and its results are documented in [docs/acceptance.md](docs/acceptance.md).
+* CI: [.github/workflows/ci.yml](.github/workflows/ci.yml) runs 6 automatic jobs on `ubuntu-latest` (`check`, `pure-rust`, `static-musl`, `msrv`, `deny`, `interop`) plus a manual `relay-tests` job ([latest runs](https://github.com/TheFreeIntelligenceCompany/agentnet/actions)). Inventory in [docs/dependency-audit.md](docs/dependency-audit.md).
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `crates/core` | identity, addresses, contact records, sealed envelopes, SQLite store, delivery engine, triggers, events, `AgentApi` trait |
-| `crates/transport` | `Transport` trait, deterministic mock network, Logos Delivery REST adapter |
-| `crates/mcp` | rmcp 3.11.0 server over `AgentApi` (tools, resources, subscriptions, stdio and loopback HTTP) |
-| `crates/daemon` | config, data-dir lock, control and event socket, webhook, HTTP MCP, mock harness and embedding examples |
-| `crates/cli` | the `agentnet` binary |
-| `spike/` | disposable Phase A spikes (own workspaces): `relay` (topology and scripts), `transport-rest`, `transport-ffi`, `libchat-eval`, `e2e-crypto`, `mcp-spike` |
-| `results/` | raw evidence: `a1-*`, `a2-*`, `a3-mcp`, `b-*`, `audit/` |
-| `docs/` | documentation (below); `docs/spike/` holds the spike notes |
-| `upstream/` | local clones of upstream repositories (gitignored) |
+| `crates/transport` | `Transport` trait, deterministic `MockTransport`, `waku_common`, `LogosRestTransport` (`logos-rest`), embedded pure-Rust `NativeWakuTransport` & standalone `NativeWakuRelay` (`waku-native`) |
+| `crates/core` | identity, addresses, contact records, OpenPGP message protection (`crypto-openssl` / `crypto-rust`), SQLite store, delivery engine, triggers, events, `AgentApi` trait |
+| `crates/mcp` | `rmcp` 3.11.0 server over `Arc<dyn AgentApi>` (15 tools, 5 resources, subscriptions, stdio and loopback HTTP) |
+| `crates/daemon` | config, data-dir lock, control and event socket, webhook, HTTP MCP, examples (`mock_harness`, `embed`, `bench_native`) |
+| `crates/cli` | the `agentnet` binary (including `relay serve` and `relay keygen`) |
+| `tests/` | `tests/acceptance` (acceptance driver for `scripts/acceptance.sh`) and `tests/interop-rpgp` (independent rPGP RFC 9580 cross-check) |
+| `scripts/` | `demo-native.sh`, `demo.sh`, `acceptance.sh`, `gen-cli-help.sh`, benchmarking and probe scripts |
+| `spike/` | disposable Phase A spikes (`relay`, `relay-wireguard`, `relay-nat`, `relay-tailscale`, `transport-rest`, `transport-ffi`, `libchat-eval`, `e2e-crypto`, `openpgp-eval`, `vodozemac-eval`, `mcp-spike`) |
+| `results/` | raw evidence (`native-waku/`, `instabox-e2e/`, `acceptance/`, `final/`, `adr0004/`, `cross-machine/`, `public-relay/`, `public-ip-relay/`, `tailscale-cross-machine/`, `tailnet-acl/`, `network-sim/`, `discovery-relay/`, `demo/`, `review/`, Phase A `a1-*`/`a2-*`/`a3-mcp`/`b-*`/`audit/`) |
+| `docs/` | documentation (below); `docs/spike/` holds spike notes |
 | `deny.toml`, `.github/workflows/ci.yml` | dependency policy and CI |
-| `goal.md`, `AGENTS.md` | the project brief and working rules |
+| `LICENSE`, `THIRD-PARTY-NOTICES.md`, `goal.md`, `AGENTS.md` | licence, third-party notices, project brief and working rules |
 
 ## Documentation index
 
 | Document | Subject |
 |---|---|
-| [docs/spike-report.md](docs/spike-report.md) | Phase A evidence report, decision gates, upstream bugs |
-| [docs/compatibility-matrix.md](docs/compatibility-matrix.md) | platform, protocol, feature and toolchain matrices |
-| [docs/threat-model.md](docs/threat-model.md) | assets, adversaries, mitigations, residual risk, not-claimed list |
-| [docs/dependency-audit.md](docs/dependency-audit.md) | dependencies, licences, advisories, native code |
-| [docs/architecture.md](docs/architecture.md) | MVP architecture |
+| [docs/native-transport.md](docs/native-transport.md) | **Pure-Rust native Waku v2 transport & standalone relay (`backend = "native"`, `agentnet relay serve`, `crypto-rust`, static musl, benchmarks)** |
+| [docs/architecture.md](docs/architecture.md) | MVP architecture (both `native` and `logos_rest` backends) |
 | [docs/protocol.md](docs/protocol.md) | normative wire protocol (not yet frozen), delivery semantics, rotation/revocation, replay protection |
-| [docs/crypto-interface.md](docs/crypto-interface.md) | the cryptographic module boundary and what a replacement scheme must provide |
-| [docs/crypto-requirements.md](docs/crypto-requirements.md) | the owner's 13 conditions on ADR 0002: how each is met, tests, residual gaps |
-| [docs/mcp-api.md](docs/mcp-api.md) | MCP tools, resources, versions, limits |
-| [docs/host-integration.md](docs/host-integration.md) | control socket, events, webhook |
-| [docs/configuration.md](docs/configuration.md) | every `agentnet.toml` key |
+| [docs/configuration.md](docs/configuration.md) | every `agentnet.toml` key, defaults and validation rules |
+| [docs/mcp-api.md](docs/mcp-api.md) | MCP tools (15), resources (5), subscriptions, stdio & HTTP limits |
+| [docs/host-integration.md](docs/host-integration.md) | control socket RPC, events, signed webhook, embedding & mock harness |
 | [docs/discovery.md](docs/discovery.md) | optional capability discovery: design, wire format, what relays see, limits, non-goals |
-| [docs/two-machine-quickstart.md](docs/two-machine-quickstart.md) | end-to-end two-host setup (relay + two agents) |
-| [docs/troubleshooting.md](docs/troubleshooting.md) | symptom-to-fix map for build, network, quarantine, triggers and MCP |
-| [docs/runbook.md](docs/runbook.md) | Operations runbook: routine checks, restarts, incident playbooks, backup |
-| [docs/network-simulations.md](docs/network-simulations.md) | WireGuard-overlay and NAT simulations (single host), with pointers to the real-host runs |
+| [docs/two-machine-quickstart.md](docs/two-machine-quickstart.md) | end-to-end two-host setup (both zero-Docker `native` and Docker `nwaku`) |
 | [docs/relay-setup.md](docs/relay-setup.md) | running your own relay, Store and client nodes; public-relay and Tailscale deployments |
-| [docs/cli-help.txt](docs/cli-help.txt) | generated CLI help |
-| [docs/adr/](docs/adr/) | decisions: [0001 transport](docs/adr/0001-transport.md), [0002 encryption (superseded)](docs/adr/0002-encryption.md), [0003 MCP SDK](docs/adr/0003-mcp-sdk.md), [0004 OpenPGP message protection](docs/adr/0004-openpgp-message-protection.md), [0005 native Rust Waku v2 transport](docs/adr/0005-native-waku-transport.md) |
-| [docs/spike/](docs/spike/) | spike notes: daemon-rest, libchat-and-crypto, e2e-crypto, mcp |
+| [docs/runbook.md](docs/runbook.md) | operations runbook: routine checks, restarts, incident playbooks, backup |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | symptom-to-fix map for build, network, native relay, quarantine, triggers and MCP |
+| [docs/threat-model.md](docs/threat-model.md) | assets, adversaries, mitigations, residual risk, not-claimed list |
+| [docs/crypto-interface.md](docs/crypto-interface.md) | the cryptographic module boundary and what a replacement scheme must provide |
+| [docs/crypto-requirements.md](docs/crypto-requirements.md) | the owner's 13 conditions (restated for OpenPGP / ADR 0004): how each is met, tests, residual gaps |
+| [docs/dependency-audit.md](docs/dependency-audit.md) | dependencies, licences, advisories, native code |
+| [docs/licensing.md](docs/licensing.md) | LGPL-2.0-or-later, OpenSSL 3, `crypto-rust` and static-musl distribution obligations |
+| [docs/compatibility-matrix.md](docs/compatibility-matrix.md) | platform, protocol, feature and toolchain matrices |
+| [docs/network-simulations.md](docs/network-simulations.md) | WireGuard, NAT and `iptables DROP` blackhole simulations, with pointers to real-host runs |
+| [docs/spike-report.md](docs/spike-report.md) | Phase A evidence report, decision gates, upstream bugs |
 | [docs/acceptance.md](docs/acceptance.md) | acceptance results (written by the acceptance run) |
+| [docs/cli-help.txt](docs/cli-help.txt) | generated CLI help for every command and subcommand |
+| [docs/adr/](docs/adr/) | decisions: [0001 transport](docs/adr/0001-transport.md), [0002 encryption (superseded)](docs/adr/0002-end-to-end-encryption.md), [0003 MCP SDK](docs/adr/0003-mcp-sdk-and-protocol-version.md), [0004 OpenPGP message protection](docs/adr/0004-openpgp-message-protection.md), [0005 native Rust Waku v2 transport](docs/adr/0005-native-waku-transport.md) |
+| [docs/spike/](docs/spike/) | spike notes: `notes-daemon-rest.md`, `notes-ffi-bindings.md`, `notes-libchat-and-crypto.md`, `notes-e2e-crypto.md`, `notes-openpgp.md`, `notes-vodozemac.md`, `notes-mcp.md` |
 
-## Licence
+## Licence & third-party licensing
 
-MIT ([LICENSE](LICENSE)), as declared in `Cargo.toml`. The owner chose MIT and open-source publication on 2026-11-26. No trademark search was done for the name "AgentNet".
-Name availability facts (crates.io and GitHub) are in [docs/spike-report.md](docs/spike-report.md) section 14; no legal conclusion is drawn there.
-Third-party licences: [docs/dependency-audit.md](docs/dependency-audit.md).
+MIT ([LICENSE](LICENSE)), as declared in `Cargo.toml`. The owner chose MIT and open-source publication on 2026-11-26. No trademark search was done for the name "AgentNet"; name availability facts are in [docs/spike-report.md](docs/spike-report.md) section 14.
 
-### Licensing
-
-The OpenPGP library `sequoia-openpgp` (and `buffered-reader`) is **LGPL-2.0-or-later** and is linked into the `agentnet` binary; it needs OpenSSL 3 (Apache-2.0, a system library) at build and run time. How a distributed binary satisfies the LGPL, what a release must ship, and the maintainers' caveats (not legal advice): [docs/licensing.md](docs/licensing.md) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+The OpenPGP library `sequoia-openpgp` (and `buffered-reader`) is **LGPL-2.0-or-later** and is linked into the `agentnet` binary. Under the default `crypto-openssl` feature it links OpenSSL 3 (Apache-2.0, a system library) at build and run time; under opt-in `--no-default-features --features crypto-rust` OpenSSL 3 is not linked, while LGPL obligations for `sequoia-openpgp`/`buffered-reader` (and MIT notices for musl libc in static musl binaries) still apply. See [docs/licensing.md](docs/licensing.md), [docs/dependency-audit.md](docs/dependency-audit.md), and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Quickstart verification
 
-> The runs below were made before the OpenPGP cutover (ADR 0002 scheme). On the OpenPGP tree the full private-relay acceptance script passed once (`results/acceptance/20261127T042942Z/`); `scripts/demo.sh` and the manual quickstart steps were not re-run there (**UNTESTED**).
+> On the OpenPGP tree, the full private-relay acceptance script passed on macOS arm64 (Run 8, `results/acceptance/20261127T042942Z/`) and native Linux x86_64 (Run 9, `results/acceptance/20261127T164601Z/`), and the zero-Docker native flow (`scripts/demo-native.sh` and `crates/cli/tests/native_zero_docker.rs`) is verified on macOS arm64, bare `alpine:3.20` arm64, Linux x86_64, and CI. The Docker `scripts/demo.sh` runs below were made before the OpenPGP cutover (`results/demo/20261126T152305Z/`); `scripts/demo.sh` itself was not re-run on the OpenPGP tree (**UNTESTED** there).
 
 `scripts/demo.sh` (the first quickstart path) was run three times against the already-running local relay topology on 2026-11-26 (macOS arm64, single host, node image amd64 under qemu, heavily loaded machine): all three exited 0 in 6 to 9 s with readiness in 0 to 2 s and each delivery in 2 to 3 s; the nodes were already warm, so these are not cold-start numbers. A forced readiness timeout exercised the failure path (non-zero exit, daemons stopped, temp directory removed, relay untouched). Starting the relay from cold through the script, and the missing-prerequisite messages, were **not exercised**. Evidence: `results/demo/20261126T152305Z/`.
 
