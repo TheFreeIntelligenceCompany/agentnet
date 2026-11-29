@@ -31,7 +31,7 @@ Message protection is RFC 9580 OpenPGP via `sequoia-openpgp` 2.5.0 with the **Op
 
 Run `results/network-sim/wireguard/20261127T194713Z` had 3 failures caused by a port collision between two concurrent tests (its `LEAD-NOTE.md`) and is superseded. Directories carrying `PARTIAL.md` (`results/cross-machine/20261127T193836Z`, `results/public-relay/20261127T195424Z`, `results/tailnet-acl/20261127T193741Z`) are interrupted runs, not results. Still **UNTESTED**: hosted-Tailscale ACL/grants syntax, key expiry, MagicDNS; direct client-to-client NAT hole punching (not part of the architecture: clients dial out); hostile bucket-topic flood DoS; third-party MCP hosts beyond `rmcp`/JSON-RPC harnesses; the shared public multi-shard Waku network; a millisecond-scale `logos_rest` publish race; the `nwaku` watchdog beyond one real-host trial; why the `nwaku` idle stale socket arises (inferred); long-duration multi-day soak tests.
 
-Neither OpenPGP backend is independently audited, production-secure, or forward-secret (a later compromise of a recipient encryption subkey exposes stored ciphertext); an independent human cryptographic review is still required before sensitive production use.
+Neither OpenPGP backend is independently audited, production-secure, or forward-secret (a later compromise of a recipient encryption subkey exposes stored ciphertext); **AgentNet is not intended for situations where cryptography is critical**, and an independent human cryptographic review is still required before sensitive production use.
 
 ## 1. Platform x component
 

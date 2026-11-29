@@ -11,7 +11,8 @@ which remain ours, which no longer apply. "Met" means the stated mechanism is
 implemented and tested, **not** that the design or the library has been reviewed.
 Nothing here has been independently audited; the implementation is **not audited,
 not production-secure and not forward-secret** (no forward secrecy against later
-compromise of a recipient encryption subkey).
+compromise of a recipient encryption subkey). **AgentNet is not intended for
+situations where cryptography is critical.**
 
 Test locations: `core/tests/crypto.rs`, `core/tests/vectors.rs`,
 `core/tests/engine_security.rs`, `core/tests/engine_openpgp_regressions.rs`,

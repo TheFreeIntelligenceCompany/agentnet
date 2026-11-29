@@ -298,8 +298,10 @@ protected memory and is never printed (`Debug` shows the address only; tested).
   subkey.** Rotation limits future exposure only; retired subkeys that are still
   held stay exposed until `retire_at` and pruning. No post-compromise security.
   No deniability (signatures are transferable).
-* Not audited at the pinned versions (neither Sequoia nor this glue); an
-  independent review is required (`docs/crypto-requirements.md`, condition 11).
+* Not audited at the pinned versions (neither Sequoia nor this glue); **not
+  intended for situations where cryptography is critical**, and an independent
+  review is required before sensitive production use (`docs/crypto-requirements.md`,
+  condition 11).
 * Metadata: relays see the content topic (inbox bucket), timing, the padded
   length class (which includes the sender certificate, so it reveals certificate
   growth from rotations), the number of PKESKs (the recipient's live encryption
