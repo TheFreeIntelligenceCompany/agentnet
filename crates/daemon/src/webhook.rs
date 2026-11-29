@@ -121,17 +121,21 @@ const AWS_IPV6_IMDS: std::net::Ipv6Addr =
 const ALIBABA_IPV4_IMDS: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
 
 fn is_blocked_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
     ip.is_link_local()  // 169.254.0.0/16, includes cloud metadata 169.254.169.254
         || ip == ALIBABA_IPV4_IMDS
         || ip.is_multicast()
         || ip.is_unspecified()
         || ip.is_broadcast()
-        || ip.octets()[0] == 0
+        || o[0] == 0
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24 IETF special-purpose
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // 198.18.0.0/15 benchmarking
+        || o[0] >= 240 // 240.0.0.0/4 reserved
 }
 
 /// Addresses that are never acceptable destinations (link-local/metadata,
-/// multicast, unspecified, deprecated IPv4-compatible/NAT64-blocked/site-local),
-/// even with `allow_remote`.
+/// multicast, unspecified, deprecated IPv4-compatible/NAT64/6to4/Teredo/
+/// discard/site-local), even with `allow_remote`.
 pub fn is_blocked_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_blocked_v4(v4),
@@ -144,7 +148,9 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
             if segs[0..6] == [0; 6] && !v6.is_unspecified() && !v6.is_loopback() {
                 return true;
             }
-            // NAT64 well-known prefix (64:ff9b::/96, RFC 6052): check embedded IPv4
+            // NAT64 well-known prefix (64:ff9b::/96, RFC 6052): block both
+            // blocked AND private/loopback embedded IPv4 (RFC 6052 §3.1 forbids
+            // translating private IPv4 and prevents DNS-rebinding SSRF bypass).
             if segs[0..6] == [0x0064, 0xff9b, 0, 0, 0, 0] {
                 let embedded = Ipv4Addr::new(
                     (segs[6] >> 8) as u8,
@@ -152,9 +158,22 @@ pub fn is_blocked_ip(ip: IpAddr) -> bool {
                     (segs[7] >> 8) as u8,
                     (segs[7] & 0xff) as u8,
                 );
-                if is_blocked_v4(embedded) {
+                if is_blocked_v4(embedded) || is_private_ipv4(embedded) {
                     return true;
                 }
+            }
+            // RFC 8215 local-use NAT64 (64:ff9b:1::/48)
+            if segs[0..3] == [0x0064, 0xff9b, 0x0001] {
+                return true;
+            }
+            // Deprecated 6to4 (2002::/16, embeds arbitrary IPv4 in segs[1..3])
+            // and Teredo (2001:0000::/32, XOR-embeds arbitrary IPv4)
+            if segs[0] == 0x2002 || (segs[0] == 0x2001 && segs[1] == 0x0000) {
+                return true;
+            }
+            // RFC 6666 discard-only prefix (100::/64)
+            if segs[0..4] == [0x0100, 0, 0, 0] {
+                return true;
             }
             v6 == AWS_IPV6_IMDS
                 || v6.is_unspecified()

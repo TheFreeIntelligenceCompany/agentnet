@@ -280,11 +280,15 @@ impl LogosRestTransport {
         loop {
             match resp.chunk().await {
                 Ok(Some(c)) => {
-                    read = read.saturating_add(c.len());
-                    if read > limit {
+                    let remaining = limit.saturating_sub(read);
+                    if c.len() > remaining {
+                        if remaining > 0 {
+                            parser.feed(&c[..remaining]);
+                        }
                         limit_err = Some(format!("relay poll response exceeds {limit} bytes"));
                         break;
                     }
+                    read = read.saturating_add(c.len());
                     parser.feed(&c);
                 }
                 Ok(None) => break,

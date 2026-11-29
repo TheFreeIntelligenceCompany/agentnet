@@ -4,7 +4,8 @@
 //! timestamp_ns, message_hash)`, enforces clock-skew and retention limits, and
 //! answers `/vac/waku/store-query/3.0.0` requests with cursor pagination.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::Path;
 
 use prost::Message;
@@ -15,12 +16,25 @@ use super::proto::{
     MAX_STORE_RESPONSE_BYTES,
 };
 use crate::waku_common::MAX_HISTORY_PAGE_SIZE;
-use crate::TransportError;
+use crate::{TransportError, MAX_CONTENT_TOPIC_LEN};
 
 const DEFAULT_STORE_PAGE_LIMIT: u64 = 20;
+/// Maximum accepted length of `StoreQueryRequest.request_id` (bytes).
+const MAX_STORE_REQUEST_ID_BYTES: usize = 256;
 /// Leave headroom below [`MAX_STORE_RESPONSE_BYTES`] for the response envelope
 /// and continuation cursor so every built page encodes cleanly.
 const STORE_PAGE_BYTE_BUDGET: usize = MAX_STORE_RESPONSE_BYTES - (512 * 1024);
+
+fn bounded_request_id(id: &str) -> String {
+    if id.len() <= MAX_STORE_REQUEST_ID_BYTES {
+        return id.to_owned();
+    }
+    let mut end = MAX_STORE_REQUEST_ID_BYTES;
+    while end > 0 && !id.is_char_boundary(end) {
+        end -= 1;
+    }
+    id[..end].to_owned()
+}
 
 type StoreQueryResult = Result<(Vec<WakuMessageKeyValue>, Option<Vec<u8>>), (u32, String)>;
 
@@ -52,6 +66,7 @@ pub struct StoreDb {
     limits: StoreDbLimits,
     pubsub_topic: String,
     row_count: Cell<usize>,
+    topic_counts: RefCell<HashMap<String, usize>>,
 }
 
 impl StoreDb {
@@ -148,15 +163,44 @@ impl StoreDb {
             }
         }
 
-        let initial_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM waku_messages", [], |r| r.get(0))
-            .map_err(|e| TransportError::Protocol(format!("initial store count: {e}")))?;
+        let (initial_count, topic_counts) = Self::load_topic_counts(&conn)?;
         Ok(Self {
             conn,
             limits,
             pubsub_topic,
-            row_count: Cell::new(usize::try_from(initial_count).unwrap_or(0)),
+            row_count: Cell::new(initial_count),
+            topic_counts: RefCell::new(topic_counts),
         })
+    }
+
+    fn load_topic_counts(
+        conn: &Connection,
+    ) -> Result<(usize, HashMap<String, usize>), TransportError> {
+        let mut st = conn
+            .prepare("SELECT content_topic, COUNT(*) FROM waku_messages GROUP BY content_topic")
+            .map_err(|e| TransportError::Protocol(format!("prepare topic counts: {e}")))?;
+        let rows = st
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(|e| TransportError::Protocol(format!("query topic counts: {e}")))?;
+        let mut map = HashMap::new();
+        let mut total = 0usize;
+        for row in rows {
+            let (topic, cnt) =
+                row.map_err(|e| TransportError::Protocol(format!("read topic count: {e}")))?;
+            let c = usize::try_from(cnt).unwrap_or(0);
+            if c > 0 {
+                total = total.saturating_add(c);
+                map.insert(topic, c);
+            }
+        }
+        Ok((total, map))
+    }
+
+    fn refresh_counts(&self) -> Result<(), TransportError> {
+        let (total, map) = Self::load_topic_counts(&self.conn)?;
+        self.row_count.set(total);
+        *self.topic_counts.borrow_mut() = map;
+        Ok(())
     }
 
     /// Archives a validated message unless it is ephemeral, for another shard,
@@ -179,11 +223,10 @@ impl StoreDb {
         if ts <= 0 {
             return Ok(false);
         }
-        let max_skew_ns = self
-            .limits
-            .max_clock_skew_seconds
+        let max_skew_ns = u64::try_from(self.limits.max_clock_skew_seconds.max(0))
+            .unwrap_or(0)
             .saturating_mul(1_000_000_000);
-        if (ts - now_ns).abs() > max_skew_ns {
+        if ts.abs_diff(now_ns) > max_skew_ns {
             return Ok(false);
         }
         let changed = self
@@ -204,6 +247,11 @@ impl StoreDb {
         if changed > 0 {
             self.row_count
                 .set(self.row_count.get().saturating_add(changed));
+            *self
+                .topic_counts
+                .borrow_mut()
+                .entry(msg.content_topic.clone())
+                .or_insert(0) += changed;
             self.enforce_capacity()?;
         }
         Ok(changed > 0)
@@ -223,33 +271,102 @@ impl StoreDb {
             )
             .map_err(|e| TransportError::Protocol(format!("store age prune: {e}")))?;
         if removed_age > 0 {
-            self.row_count
-                .set(self.row_count.get().saturating_sub(removed_age));
+            self.refresh_counts()?;
         }
         let removed_cap = self.enforce_capacity()?;
         Ok(removed_age + removed_cap)
     }
 
+    /// Enforces `retention_capacity` using max-min fair per-topic eviction:
+    /// excess rows are evicted oldest-first from whichever `content_topic`
+    /// currently holds the most rows so flooding one bucket or discovery topic
+    /// cannot wipe offline messages belonging to quieter buckets.
     fn enforce_capacity(&self) -> Result<usize, TransportError> {
-        let count = self.row_count.get();
-        if count <= self.limits.retention_capacity {
-            return Ok(0);
+        let mut total_removed = 0usize;
+        while self.row_count.get() > self.limits.retention_capacity {
+            let excess = self.row_count.get() - self.limits.retention_capacity;
+            let (max_topic, max_count, second_count) = {
+                let counts = self.topic_counts.borrow();
+                let mut best: Option<(&String, usize)> = None;
+                let mut second = 0usize;
+                for (t, &c) in counts.iter() {
+                    if c == 0 {
+                        continue;
+                    }
+                    match best {
+                        None => best = Some((t, c)),
+                        Some((bt, bc)) if c > bc || (c == bc && t < bt) => {
+                            second = bc;
+                            best = Some((t, c));
+                        }
+                        Some((_, _)) => {
+                            if c > second {
+                                second = c;
+                            }
+                        }
+                    }
+                }
+                match best {
+                    Some((t, c)) => (Some(t.clone()), c, second),
+                    None => (None, 0, 0),
+                }
+            };
+
+            let removed = if let (Some(topic), true) = (max_topic, max_count > 1) {
+                let to_delete = excess.min(max_count.saturating_sub(second_count).max(1));
+                let r = self
+                    .conn
+                    .execute(
+                        "DELETE FROM waku_messages WHERE rowid IN (
+                            SELECT rowid FROM waku_messages
+                            WHERE pubsub_topic = ?1 AND content_topic = ?2
+                            ORDER BY timestamp_ns ASC, message_hash ASC
+                            LIMIT ?3
+                         )",
+                        params![
+                            &self.pubsub_topic,
+                            &topic,
+                            i64::try_from(to_delete).unwrap_or(i64::MAX),
+                        ],
+                    )
+                    .map_err(|e| TransportError::Protocol(format!("store capacity prune: {e}")))?;
+                if r > 0 {
+                    let mut counts = self.topic_counts.borrow_mut();
+                    if let Some(entry) = counts.get_mut(&topic) {
+                        *entry = entry.saturating_sub(r);
+                        if *entry == 0 {
+                            counts.remove(&topic);
+                        }
+                    }
+                }
+                r
+            } else {
+                // Every topic holds at most 1 row: fall back to global oldest eviction.
+                let r = self
+                    .conn
+                    .execute(
+                        "DELETE FROM waku_messages WHERE rowid IN (
+                            SELECT rowid FROM waku_messages
+                            ORDER BY timestamp_ns ASC, message_hash ASC
+                            LIMIT ?1
+                         )",
+                        params![i64::try_from(excess).unwrap_or(i64::MAX)],
+                    )
+                    .map_err(|e| TransportError::Protocol(format!("store capacity prune: {e}")))?;
+                self.refresh_counts()?;
+                total_removed = total_removed.saturating_add(r);
+                break;
+            };
+
+            if removed == 0 {
+                self.refresh_counts()?;
+                break;
+            }
+            self.row_count
+                .set(self.row_count.get().saturating_sub(removed));
+            total_removed = total_removed.saturating_add(removed);
         }
-        let excess = i64::try_from(count - self.limits.retention_capacity).unwrap_or(i64::MAX);
-        let removed = self
-            .conn
-            .execute(
-                "DELETE FROM waku_messages WHERE rowid IN (
-                    SELECT rowid FROM waku_messages
-                    ORDER BY timestamp_ns ASC, message_hash ASC
-                    LIMIT ?1
-                 )",
-                params![excess],
-            )
-            .map_err(|e| TransportError::Protocol(format!("store capacity prune: {e}")))?;
-        self.row_count
-            .set(self.row_count.get().saturating_sub(removed));
-        Ok(removed)
+        Ok(total_removed)
     }
 
     /// Total number of messages currently stored.
@@ -265,16 +382,17 @@ impl StoreDb {
 
     /// Executes a Waku Store v3 query scoped to this archive's pubsub shard.
     pub fn query(&self, req: &StoreQueryRequest) -> StoreQueryResponse {
+        let safe_id = bounded_request_id(&req.request_id);
         match self.query_inner(req) {
             Ok((messages, cursor)) => StoreQueryResponse {
-                request_id: req.request_id.clone(),
+                request_id: safe_id,
                 status_code: Some(200),
                 status_desc: Some("OK".into()),
                 messages,
                 pagination_cursor: cursor,
             },
             Err((code, desc)) => StoreQueryResponse {
-                request_id: req.request_id.clone(),
+                request_id: safe_id,
                 status_code: Some(code),
                 status_desc: Some(desc),
                 messages: Vec::new(),
@@ -284,6 +402,12 @@ impl StoreDb {
     }
 
     fn query_inner(&self, req: &StoreQueryRequest) -> StoreQueryResult {
+        if req.request_id.len() > MAX_STORE_REQUEST_ID_BYTES {
+            return Err((
+                400,
+                format!("request_id exceeds {MAX_STORE_REQUEST_ID_BYTES} bytes"),
+            ));
+        }
         if let (Some(start), Some(end)) = (req.time_start, req.time_end) {
             if start > end {
                 return Err((400, "time_start must be <= time_end".into()));
@@ -339,6 +463,16 @@ impl StoreDb {
         if !req.content_topics.is_empty() {
             if req.content_topics.len() > 64 {
                 return Err((400, "too many content_topics (max 64)".into()));
+            }
+            if req
+                .content_topics
+                .iter()
+                .any(|ct| ct.len() > MAX_CONTENT_TOPIC_LEN)
+            {
+                return Err((
+                    400,
+                    format!("content_topic exceeds {MAX_CONTENT_TOPIC_LEN} bytes"),
+                ));
             }
             sql.push_str(" AND content_topic IN (");
             for (i, ct) in req.content_topics.iter().enumerate() {

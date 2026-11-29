@@ -360,6 +360,14 @@ impl MessageProtection for OpenPgpProtection {
         if env.expires_at.saturating_sub(env.created_at) > limits.max_ttl_ms {
             return Err(OpenError::TtlTooLong);
         }
+        // Bound `FromFuture` deferral to 24 hours (matching the OpenPGP signature
+        // future cap): frames claiming `created_at` far beyond that can never become
+        // valid in any plausible clock-skew window and must be rejected & cached so
+        // they cannot force repeated decryptions on every poll/history pass.
+        const MAX_DEFER_FUTURE_MS: i64 = 24 * 3_600_000;
+        if env.created_at > now_ms.saturating_add(MAX_DEFER_FUTURE_MS) {
+            return Err(OpenError::InvalidField("created_at"));
+        }
         if env.created_at > now_ms.saturating_add(limits.clock_skew_ms) {
             return Err(OpenError::FromFuture);
         }

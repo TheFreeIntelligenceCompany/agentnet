@@ -6,8 +6,10 @@
 //! SQLite worker thread (or RAM for `--memory-only`), and serves
 //! `/vac/waku/store-query/3.0.0`.
 
-use std::collections::HashSet;
-use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use libp2p::core::transport::ListenerId;
@@ -28,7 +30,46 @@ use super::proto::{
 };
 use super::store_db::{StoreDb, StoreDbLimits};
 use crate::waku_common::{next_timestamp_ns, waku_message_hash};
-use crate::TransportError;
+use crate::{ContentTopic, TransportError};
+
+/// Per-peer token bucket rate limiter for relay GossipSub publishes and Store v3 queries.
+const PEER_GOSSIP_BURST: f64 = 512.0;
+const PEER_GOSSIP_REFILL_PER_SEC: f64 = 256.0;
+const PEER_STORE_BURST: f64 = 64.0;
+const PEER_STORE_REFILL_PER_SEC: f64 = 32.0;
+/// Maximum Store v3 queries allowed in `db_tx` concurrently so query bursts
+/// cannot fill the 4096-slot archive queue and drop GossipSub inserts.
+const MAX_PENDING_STORE_QUERIES: usize = 128;
+
+struct TokenBucket {
+    tokens: f64,
+    burst: f64,
+    refill_per_sec: f64,
+    last: Instant,
+}
+
+impl TokenBucket {
+    fn new(burst: f64, refill_per_sec: f64, now: Instant) -> Self {
+        Self {
+            tokens: burst,
+            burst,
+            refill_per_sec,
+            last: now,
+        }
+    }
+
+    fn allow(&mut self, now: Instant) -> bool {
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.burst);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
 
 enum DbOp {
     Insert {
@@ -111,6 +152,7 @@ impl NativeWakuRelay {
         let behaviour = build_behaviour(
             &keypair,
             gate,
+            &pubsub_topic_str,
             cfg.max_message_bytes,
             Duration::from_secs(10),
             true,
@@ -141,6 +183,8 @@ impl NativeWakuRelay {
         let (db_tx, mut db_rx) = mpsc::channel::<DbOp>(4096);
         let (store_reply_tx, mut store_reply_rx) =
             mpsc::channel::<(ResponseChannel<StoreQueryResponse>, StoreQueryResponse)>(256);
+        let pending_queries = Arc::new(AtomicUsize::new(0));
+        let worker_pending_queries = pending_queries.clone();
         let db_worker = tokio::task::spawn_blocking(move || {
             while let Some(op) = db_rx.blocking_recv() {
                 match op {
@@ -162,7 +206,10 @@ impl NativeWakuRelay {
                     }
                     DbOp::Query { req, channel } => {
                         let resp = store_db.query(&req);
-                        let _ = store_reply_tx.blocking_send((channel, resp));
+                        worker_pending_queries.fetch_sub(1, Ordering::AcqRel);
+                        if store_reply_tx.blocking_send((channel, resp)).is_err() {
+                            break;
+                        }
                     }
                 }
             }
@@ -180,6 +227,8 @@ impl NativeWakuRelay {
             let mut bound: Vec<Multiaddr> = Vec::new();
             let mut ready_tx = Some(ready_tx);
             let mut verified_peers: HashSet<PeerId> = HashSet::new();
+            let mut gossip_limits: HashMap<PeerId, TokenBucket> = HashMap::new();
+            let mut store_limits: HashMap<PeerId, TokenBucket> = HashMap::new();
             let mut prune_tick = tokio::time::interval(Duration::from_secs(300));
             prune_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             prune_tick.tick().await; // skip immediate first tick (already pruned at startup)
@@ -236,6 +285,8 @@ impl NativeWakuRelay {
                             SwarmEvent::ConnectionClosed { peer_id: remote, num_established, .. } => {
                                 if num_established == 0 {
                                     verified_peers.remove(&remote);
+                                    gossip_limits.remove(&remote);
+                                    store_limits.remove(&remote);
                                 }
                             }
                             SwarmEvent::Behaviour(WakuBehaviourEvent::Ping(ping::Event {
@@ -315,6 +366,42 @@ impl NativeWakuRelay {
                                     message,
                                 }
                             )) => {
+                                // Ignore frames from peers that have not completed Waku metadata
+                                // verification or that exceed their per-peer publish rate budget.
+                                if !verified_peers.contains(&propagation_source) {
+                                    let _ = swarm
+                                        .behaviour_mut()
+                                        .gossipsub
+                                        .report_message_validation_result(
+                                            &message_id,
+                                            &propagation_source,
+                                            MessageAcceptance::Ignore,
+                                        );
+                                    continue;
+                                }
+                                let now_inst = Instant::now();
+                                let allowed = gossip_limits
+                                    .entry(propagation_source)
+                                    .or_insert_with(|| {
+                                        TokenBucket::new(
+                                            PEER_GOSSIP_BURST,
+                                            PEER_GOSSIP_REFILL_PER_SEC,
+                                            now_inst,
+                                        )
+                                    })
+                                    .allow(now_inst);
+                                if !allowed {
+                                    tracing::warn!(%propagation_source, "relay rate-limited GossipSub message from peer");
+                                    let _ = swarm
+                                        .behaviour_mut()
+                                        .gossipsub
+                                        .report_message_validation_result(
+                                            &message_id,
+                                            &propagation_source,
+                                            MessageAcceptance::Ignore,
+                                        );
+                                    continue;
+                                }
                                 let validated = if message.topic.as_str() != pubsub_topic_str
                                     || message.data.len() > max_msg_bytes
                                 {
@@ -323,7 +410,7 @@ impl NativeWakuRelay {
                                     WakuMessage::decode(message.data.as_slice())
                                         .ok()
                                         .filter(|w| {
-                                            !w.content_topic.is_empty()
+                                            ContentTopic::new(w.content_topic.clone()).is_ok()
                                                 && w.meta.as_deref().map_or(0, <[u8]>::len)
                                                     <= MAX_WAKU_META_BYTES
                                         })
@@ -378,9 +465,46 @@ impl NativeWakuRelay {
                             )) => {
                                 if !verified_peers.contains(&peer) {
                                     let resp = StoreQueryResponse {
-                                        request_id: request.request_id,
+                                        request_id: request.request_id.chars().take(256).collect(),
                                         status_code: Some(403),
                                         status_desc: Some("peer metadata not verified".into()),
+                                        messages: Vec::new(),
+                                        pagination_cursor: None,
+                                    };
+                                    let _ = swarm.behaviour_mut().store.send_response(channel, resp);
+                                    continue;
+                                }
+                                let now_inst = Instant::now();
+                                let allowed = store_limits
+                                    .entry(peer)
+                                    .or_insert_with(|| {
+                                        TokenBucket::new(
+                                            PEER_STORE_BURST,
+                                            PEER_STORE_REFILL_PER_SEC,
+                                            now_inst,
+                                        )
+                                    })
+                                    .allow(now_inst);
+                                if !allowed {
+                                    tracing::warn!(%peer, "relay rate-limited Store v3 query from peer");
+                                    let resp = StoreQueryResponse {
+                                        request_id: request.request_id.chars().take(256).collect(),
+                                        status_code: Some(429),
+                                        status_desc: Some("peer store query rate limit exceeded".into()),
+                                        messages: Vec::new(),
+                                        pagination_cursor: None,
+                                    };
+                                    let _ = swarm.behaviour_mut().store.send_response(channel, resp);
+                                    continue;
+                                }
+                                let prev_pending = pending_queries.fetch_add(1, Ordering::AcqRel);
+                                if prev_pending >= MAX_PENDING_STORE_QUERIES {
+                                    pending_queries.fetch_sub(1, Ordering::AcqRel);
+                                    tracing::warn!(%peer, "relay store pending query cap reached");
+                                    let resp = StoreQueryResponse {
+                                        request_id: request.request_id.chars().take(256).collect(),
+                                        status_code: Some(503),
+                                        status_desc: Some("relay store busy".into()),
                                         messages: Vec::new(),
                                         pagination_cursor: None,
                                     };
@@ -391,10 +515,11 @@ impl NativeWakuRelay {
                                     req: request,
                                     channel,
                                 }) {
+                                    pending_queries.fetch_sub(1, Ordering::AcqRel);
                                     tracing::warn!(%peer, "relay store query queue full");
                                     if let DbOp::Query { req, channel } = err.into_inner() {
                                         let resp = StoreQueryResponse {
-                                            request_id: req.request_id,
+                                            request_id: req.request_id.chars().take(256).collect(),
                                             status_code: Some(503),
                                             status_desc: Some("relay store busy".into()),
                                             messages: Vec::new(),
@@ -410,6 +535,10 @@ impl NativeWakuRelay {
                     }
                 }
             }
+            // Drop `store_reply_rx` BEFORE awaiting `db_worker` so any queued
+            // `blocking_send` in the SQLite worker unblocks immediately instead
+            // of deadlocking shutdown.
+            drop(store_reply_rx);
             drop(db_tx);
             let _ = db_worker.await;
         });

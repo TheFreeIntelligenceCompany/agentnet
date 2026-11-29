@@ -126,6 +126,11 @@ fn parse_query(query: Option<&str>) -> Result<PageParams, UriError> {
                 if page.limit.is_some() {
                     return Err(UriError::Invalid("duplicate `limit` parameter".into()));
                 }
+                if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(UriError::Invalid(
+                        "`limit` must be an unsigned integer".into(),
+                    ));
+                }
                 let n: u32 = value
                     .parse()
                     .map_err(|_| UriError::Invalid("`limit` must be an integer".into()))?;

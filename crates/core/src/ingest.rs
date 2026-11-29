@@ -3,8 +3,41 @@
 //! transaction that persists the message, events, trigger matches and the ack)
 //! -> only then `transport_seen` and change hints.
 
+use std::collections::{HashSet, VecDeque};
+
 use agentnet_transport::InboundFrame;
 use rusqlite::{params, OptionalExtension, Transaction};
+
+/// Bounded in-memory deduplication ring for unauthenticated / non-state-changing
+/// rejected transport IDs (`NotForUs`, `Malformed`, `TooLarge`, cross-topic
+/// noise, `AdvertInvalid`). Avoids synchronous SQLite write amplification under
+/// hostile bucket-topic floods while preserving in-session deduplication and
+/// keeping durable SQLite `transport_seen` reserved for authenticated traffic.
+pub(crate) const EPHEMERAL_SEEN_CAP: usize = 32_768;
+
+#[derive(Default)]
+pub(crate) struct EphemeralSeen {
+    set: HashSet<[u8; 32]>,
+    order: VecDeque<[u8; 32]>,
+}
+
+impl EphemeralSeen {
+    pub(crate) fn contains(&self, id: &[u8; 32]) -> bool {
+        self.set.contains(id)
+    }
+
+    pub(crate) fn insert(&mut self, id: [u8; 32]) {
+        if !self.set.insert(id) {
+            return;
+        }
+        self.order.push_back(id);
+        while self.order.len() > EPHEMERAL_SEEN_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.set.remove(&old);
+            }
+        }
+    }
+}
 
 use crate::api::{ChangeHint, Trust};
 use crate::config::UnknownSenders;
@@ -110,6 +143,14 @@ enum AckTx {
 }
 
 impl Node {
+    pub(crate) fn mark_ephemeral_seen(&self, frame: &InboundFrame) {
+        let mut g = self
+            .ephemeral_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        g.insert(frame.transport_id);
+    }
+
     pub(crate) fn mark_transport_seen(&self, frame: &InboundFrame) {
         let now = self.now();
         let r = self.store.tx(|tx| {
@@ -127,7 +168,17 @@ impl Node {
     /// Process one frame from the transport (live or history).
     pub fn ingest_frame(&self, frame: &InboundFrame) -> FrameOutcome {
         self.metrics.inc("frame.received");
-        // 1. transport-level dedupe
+        // 1. transport-level dedupe: check bounded in-memory ring first (O(1),
+        //    zero SQLite I/O for repeated unauthenticated flood noise), then SQLite.
+        if self
+            .ephemeral_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&frame.transport_id)
+        {
+            self.metrics.inc("frame.transport_seen");
+            return FrameOutcome::AlreadySeen;
+        }
         match self.store.read(|c| {
             Ok(c.query_row(
                 "SELECT 1 FROM transport_seen WHERE transport_id = ?1",
@@ -151,7 +202,7 @@ impl Node {
         }
         if crate::crypto::advert::has_advert_magic(&frame.payload) {
             self.metrics.inc("advert.cross_topic.advert_on_inbox");
-            self.mark_transport_seen(frame);
+            self.mark_ephemeral_seen(frame);
             return FrameOutcome::Dropped;
         }
         // 2. open
@@ -193,17 +244,23 @@ impl Node {
             }
             Err(OpenError::NotForUs) => {
                 self.metrics.inc("frame.not_for_us");
-                self.mark_transport_seen(frame);
+                self.mark_ephemeral_seen(frame);
                 return FrameOutcome::NotForUs;
             }
             Err(OpenError::FromFuture) => {
                 self.metrics.inc("open_error.from_future");
                 return FrameOutcome::Deferred;
             }
-            Err(e) => {
+            Err(e @ (OpenError::Expired | OpenError::TtlTooLong)) => {
                 self.metrics
                     .inc(&format!("open_error.{}", open_error_kind(&e)));
                 self.mark_transport_seen(frame);
+                return FrameOutcome::Invalid;
+            }
+            Err(e) => {
+                self.metrics
+                    .inc(&format!("open_error.{}", open_error_kind(&e)));
+                self.mark_ephemeral_seen(frame);
                 return FrameOutcome::Invalid;
             }
         };

@@ -79,6 +79,7 @@ enum Cmd {
 struct SharedQueues {
     subscribed: HashSet<ContentTopic>,
     queues: HashMap<ContentTopic, VecDeque<InboundFrame>>,
+    topic_bytes: HashMap<ContentTopic, usize>,
     total_bytes: usize,
 }
 
@@ -131,9 +132,11 @@ impl NativeWakuTransport {
         } else {
             None
         };
+        let pubsub = cfg.pubsub_topic();
         let behaviour = build_behaviour(
             &keypair,
             allowed_slice,
+            &pubsub,
             cfg.max_message_bytes,
             cfg.request_timeout,
             false,
@@ -143,7 +146,6 @@ impl NativeWakuTransport {
         let enable_dns = cfg.mode == NetworkMode::Public;
         let mut swarm = build_swarm(keypair, behaviour, enable_dns).await?;
 
-        let pubsub = cfg.pubsub_topic();
         let gs_topic = gossipsub::IdentTopic::new(pubsub.clone());
         swarm
             .behaviour_mut()
@@ -259,22 +261,38 @@ fn push_frame(
         } else {
             let incoming_bytes = frame.payload.len();
             // Enforce shared aggregate byte budget across all topic queues first.
+            // Evict from whichever non-empty topic currently consumes the most
+            // bytes (preferring non-inbox topics on tie) so a flooded discovery
+            // topic cannot wipe quiet inbox queues.
             while g.total_bytes.saturating_add(incoming_bytes) > MAX_TOTAL_QUEUE_BYTES {
                 let victim_topic = g
                     .queues
                     .iter()
-                    .find(|(_, q)| !q.is_empty())
+                    .filter(|(_, q)| !q.is_empty())
+                    .max_by(|(ta, _), (tb, _)| {
+                        let ba = g.topic_bytes.get(*ta).copied().unwrap_or(0);
+                        let bb = g.topic_bytes.get(*tb).copied().unwrap_or(0);
+                        let a_non_inbox = !ta.as_str().contains("/inbox-");
+                        let b_non_inbox = !tb.as_str().contains("/inbox-");
+                        ba.cmp(&bb)
+                            .then_with(|| a_non_inbox.cmp(&b_non_inbox))
+                            .then_with(|| ta.as_str().cmp(tb.as_str()))
+                    })
                     .map(|(t, _)| t.clone());
                 let Some(vt) = victim_topic else {
                     break;
                 };
                 if let Some(evicted) = g.queues.get_mut(&vt).and_then(VecDeque::pop_front) {
-                    g.total_bytes = g.total_bytes.saturating_sub(evicted.payload.len());
+                    let ev_len = evicted.payload.len();
+                    g.total_bytes = g.total_bytes.saturating_sub(ev_len);
+                    if let Some(tb) = g.topic_bytes.get_mut(&vt) {
+                        *tb = tb.saturating_sub(ev_len);
+                    }
                     dropped += 1;
                 }
             }
             let topic = frame.topic.clone();
-            let q = g.queues.entry(topic).or_default();
+            let q = g.queues.entry(topic.clone()).or_default();
             let mut evicted_bytes = 0usize;
             while q.len() >= max_queue {
                 if let Some(evicted) = q.pop_front() {
@@ -283,6 +301,10 @@ fn push_frame(
                 }
             }
             q.push_back(frame);
+            let tb = g.topic_bytes.entry(topic).or_insert(0);
+            *tb = tb
+                .saturating_sub(evicted_bytes)
+                .saturating_add(incoming_bytes);
             g.total_bytes = g
                 .total_bytes
                 .saturating_sub(evicted_bytes)
@@ -731,6 +753,9 @@ impl Transport for NativeWakuTransport {
             None => Vec::new(),
         };
         let drained_bytes: usize = out.iter().map(|f| f.payload.len()).sum();
+        if let Some(tb) = g.topic_bytes.get_mut(topic) {
+            *tb = tb.saturating_sub(drained_bytes);
+        }
         g.total_bytes = g.total_bytes.saturating_sub(drained_bytes);
         Ok(out)
     }
@@ -925,5 +950,76 @@ impl Transport for NativeWakuTransport {
 
     fn take_recovery_needed(&self) -> bool {
         self.recovery_needed.swap(false, Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    /// Verifies that when a flooded discovery topic exceeds the shared 16 MiB
+    /// client queue budget (`MAX_TOTAL_QUEUE_BYTES`), `push_frame` evicts from
+    /// the largest/flooding topic rather than wiping quiet inbox queues.
+    #[test]
+    fn push_frame_evicts_largest_topic_and_preserves_quiet_inbox() {
+        let shared = StdMutex::new(SharedQueues::default());
+        let notify = Notify::new();
+        let recovery = AtomicBool::new(false);
+        let counters = Counters::default();
+
+        let inbox = ContentTopic::new("/agentnet/1/inbox-07/proto").unwrap();
+        let disc = ContentTopic::new("/agentnet/1/discover-spam/proto").unwrap();
+        {
+            let mut g = shared.lock().unwrap();
+            g.subscribed.insert(inbox.clone());
+            g.subscribed.insert(disc.clone());
+        }
+
+        // Enqueue 5 legitimate inbox frames.
+        for i in 0..5u8 {
+            push_frame(
+                &shared,
+                &notify,
+                &recovery,
+                &counters,
+                1024,
+                InboundFrame {
+                    topic: inbox.clone(),
+                    payload: vec![i; 2048],
+                    timestamp_ns: i64::from(i),
+                    transport_id: [i; 32],
+                    source: FrameSource::Live,
+                },
+            );
+        }
+
+        // Flood discovery topic with 140 x 140 KiB = 19.6 MiB (> 16 MiB cap).
+        for i in 0..140u32 {
+            let mut tid = [0u8; 32];
+            tid[..4].copy_from_slice(&i.to_be_bytes());
+            push_frame(
+                &shared,
+                &notify,
+                &recovery,
+                &counters,
+                1024,
+                InboundFrame {
+                    topic: disc.clone(),
+                    payload: vec![0x42; 140 * 1024],
+                    timestamp_ns: 1000 + i64::from(i),
+                    transport_id: tid,
+                    source: FrameSource::Live,
+                },
+            );
+        }
+
+        let g = shared.lock().unwrap();
+        assert!(g.total_bytes <= MAX_TOTAL_QUEUE_BYTES);
+        assert!(counters.queue_dropped.load(Ordering::Relaxed) > 0);
+        assert_eq!(
+            g.queues.get(&inbox).map(VecDeque::len).unwrap_or(0),
+            5,
+            "discovery flood must not evict quiet inbox frames"
+        );
     }
 }

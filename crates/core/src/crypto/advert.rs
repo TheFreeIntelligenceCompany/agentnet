@@ -349,6 +349,10 @@ impl VerifiedAdvert {
         if r.expires_at <= now_ms {
             return Err(AdvertError::Expired);
         }
+        const MAX_DEFER_FUTURE_MS: i64 = 24 * 3_600_000;
+        if r.issued_at > now_ms.saturating_add(MAX_DEFER_FUTURE_MS) {
+            return Err(AdvertError::InvalidTimestamp);
+        }
         if r.issued_at > now_ms.saturating_add(limits.clock_skew_ms) {
             return Err(AdvertError::FromFuture);
         }

@@ -38,7 +38,8 @@ pub(crate) struct WakuBehaviour {
     pub limits: connection_limits::Behaviour,
     pub ping: ping::Behaviour,
     pub identify: identify::Behaviour,
-    pub gossipsub: gossipsub::Behaviour,
+    pub gossipsub:
+        gossipsub::Behaviour<gossipsub::IdentityTransform, gossipsub::WhitelistSubscriptionFilter>,
     pub metadata: request_response::Behaviour<MetadataCodec>,
     pub store: request_response::Behaviour<StoreCodec>,
 }
@@ -46,6 +47,7 @@ pub(crate) struct WakuBehaviour {
 pub(crate) fn build_behaviour(
     keypair: &Keypair,
     allowed_peers: Option<&[PeerId]>,
+    pubsub_topic: &str,
     max_message_bytes: usize,
     request_timeout: Duration,
     is_relay: bool,
@@ -134,8 +136,15 @@ pub(crate) fn build_behaviour(
         .build()
         .map_err(|e| TransportError::Protocol(format!("gossipsub config: {e}")))?;
 
-    let gossipsub = gossipsub::Behaviour::new(gossipsub::MessageAuthenticity::Anonymous, gs_cfg)
-        .map_err(|e| TransportError::Protocol(format!("gossipsub init: {e}")))?;
+    let allowed_topic = gossipsub::IdentTopic::new(pubsub_topic);
+    let sub_filter =
+        gossipsub::WhitelistSubscriptionFilter(iter::once(allowed_topic.hash()).collect());
+    let gossipsub = gossipsub::Behaviour::new_with_subscription_filter(
+        gossipsub::MessageAuthenticity::Anonymous,
+        gs_cfg,
+        sub_filter,
+    )
+    .map_err(|e| TransportError::Protocol(format!("gossipsub init: {e}")))?;
 
     let metadata = request_response::Behaviour::new(
         iter::once((

@@ -65,6 +65,8 @@ impl ContentTopic {
             && parts[0].is_empty()
             && parts[1..].iter().all(|p| {
                 !p.is_empty()
+                    && *p != "."
+                    && *p != ".."
                     && p.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
             });

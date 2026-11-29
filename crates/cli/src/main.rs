@@ -966,6 +966,43 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 peer_id,
                 client_ip,
             } => {
+                let check_addr = |flag: &str, v: &str| -> CliResult<()> {
+                    if v.is_empty()
+                        || v.len() > 64
+                        || !v.bytes().all(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'.' | b':' | b'-' | b'_')
+                        })
+                    {
+                        return Err(CliError::new(
+                            exit::INVALID,
+                            "invalid_argument",
+                            format!(
+                                "{flag} contains disallowed characters (expected an IP address)"
+                            ),
+                        ));
+                    }
+                    Ok(())
+                };
+                if let Some(ref v) = ip {
+                    check_addr("--ip", v)?;
+                }
+                if let Some(ref v) = client_ip {
+                    check_addr("--client-ip", v)?;
+                }
+                if let Some(ref v) = peer_id {
+                    if v.is_empty()
+                        || v.len() > 128
+                        || !v
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                    {
+                        return Err(CliError::new(
+                            exit::INVALID,
+                            "invalid_argument",
+                            "--peer-id contains disallowed characters (expected a libp2p peer ID)",
+                        ));
+                    }
+                }
                 let ip = ip.unwrap_or_else(|| "<RELAY_IP>".into());
                 let peer_id = peer_id.unwrap_or_else(|| "<RELAY_PEER_ID>".into());
                 let client_ip = client_ip.unwrap_or_else(|| "<CLIENT_IP>".into());

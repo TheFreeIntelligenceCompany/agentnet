@@ -37,6 +37,9 @@ pub(crate) const KV_HISTORY_WATERMARK: &str = "history_watermark_ms";
 pub(crate) const KV_EVENTS_ACK: &str = "events_ack_seq";
 const HISTORY_PAGE_LIMIT: u32 = 100;
 const MAX_HISTORY_PAGES: usize = 100_000;
+/// Cap consecutive empty history pages carrying a continuation cursor so a
+/// hostile Store peer cannot spin `step_history_sync` through 100k round trips.
+const MAX_CONSECUTIVE_EMPTY_HISTORY_PAGES: usize = 8;
 const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
 const TRANSPORT_SEEN_CAP: i64 = 200_000;
 const MAX_LAST_ERROR_LEN: usize = 120;
@@ -153,6 +156,7 @@ pub struct Node {
     /// `discovery.enabled`.
     pub(crate) disc_topics: Vec<(String, ContentTopic)>,
     pub(crate) advert_limits: AdvertLimits,
+    pub(crate) ephemeral_seen: Mutex<crate::ingest::EphemeralSeen>,
     disc_subscribed: Mutex<HashSet<ContentTopic>>,
     subscribed: AtomicBool,
     last_live_poll_at: AtomicI64,
@@ -361,6 +365,7 @@ impl Node {
             open_limits,
             disc_topics,
             advert_limits,
+            ephemeral_seen: Mutex::new(crate::ingest::EphemeralSeen::default()),
             disc_subscribed: Mutex::new(HashSet::new()),
             subscribed: AtomicBool::new(false),
             last_live_poll_at: AtomicI64::new(0),
@@ -845,6 +850,7 @@ impl Node {
                 let mut cursor: Option<String> = None;
                 let mut seen_cursors: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
+                let mut consecutive_empty: usize = 0;
                 loop {
                     pages += 1;
                     if pages > MAX_HISTORY_PAGES {
@@ -870,6 +876,11 @@ impl Node {
                             return Ok(rep);
                         }
                     };
+                    if page.frames.is_empty() {
+                        consecutive_empty += 1;
+                    } else {
+                        consecutive_empty = 0;
+                    }
                     for f in &page.frames {
                         rep.frames += 1;
                         if self.ingest_frame(f).is_store_failure() {
@@ -885,6 +896,12 @@ impl Node {
                         Some(c) if !seen_cursors.insert(c.clone()) => {
                             self.metrics.inc("history.cursor_repeated");
                             rep.error = Some("history pagination cursor repeated".into());
+                            return Ok(rep);
+                        }
+                        Some(_) if consecutive_empty >= MAX_CONSECUTIVE_EMPTY_HISTORY_PAGES => {
+                            self.metrics.inc("history.empty_page_loop");
+                            rep.error =
+                                Some("history pagination returned too many empty pages".into());
                             return Ok(rep);
                         }
                         Some(c) => cursor = Some(c),

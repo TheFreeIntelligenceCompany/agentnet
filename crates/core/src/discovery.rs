@@ -449,7 +449,7 @@ impl Node {
         self.metrics.inc("advert.received");
         if has_sealed_magic(&frame.payload) {
             self.metrics.inc("advert.cross_topic.sealed_on_discovery");
-            self.mark_transport_seen(frame);
+            self.mark_ephemeral_seen(frame);
             return FrameOutcome::Dropped;
         }
         let now = self.now();
@@ -470,7 +470,7 @@ impl Node {
             Err(e) => {
                 self.metrics
                     .inc(&format!("advert.invalid.{}", error_kind(&e)));
-                self.mark_transport_seen(frame);
+                self.mark_ephemeral_seen(frame);
                 return FrameOutcome::AdvertInvalid;
             }
         };

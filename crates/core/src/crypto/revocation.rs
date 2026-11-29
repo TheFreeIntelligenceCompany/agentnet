@@ -92,17 +92,14 @@ impl VerifiedRevocation {
         })?;
         let cert = pgp::parse_public(&bytes)
             .map_err(|_| RevocationError::Malformed("not a public OpenPGP certificate"))?;
-        let cert = pgp::normalize_at(
-            cert,
-            now_ms.saturating_add(MAX_REVOKED_AT_FUTURE_MS),
-            now_ms,
-        )
-        .map_err(|_| RevocationError::Malformed("certificate is not valid"))?;
+        let eval_ms = now_ms.saturating_add(MAX_REVOKED_AT_FUTURE_MS);
+        let cert = pgp::normalize_at(cert, eval_ms, now_ms)
+            .map_err(|_| RevocationError::Malformed("certificate is not valid"))?;
         let address = pgp::cert_address(&cert)
             .map_err(|_| RevocationError::Malformed("not a v6 Ed25519 certificate"))?;
         let (revoked_at, reason) =
-            pgp::primary_revocation(&cert, now_ms).ok_or(RevocationError::NotRevoked)?;
-        if revoked_at < 0 || revoked_at > now_ms.saturating_add(MAX_REVOKED_AT_FUTURE_MS) {
+            pgp::primary_revocation(&cert, eval_ms).ok_or(RevocationError::NotRevoked)?;
+        if revoked_at < 0 || revoked_at > eval_ms {
             return Err(RevocationError::InvalidTimestamp);
         }
         let bin = cert

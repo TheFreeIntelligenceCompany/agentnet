@@ -67,10 +67,13 @@ pub fn is_valid_session(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_SESSION_LEN && s.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
-/// True if `s` is a syntactically valid id (see [`ID_PATTERN`]).
+/// True if `s` is a syntactically valid id (see [`ID_PATTERN`]). Rejects dot
+/// path-traversal segments `.` and `..`.
 pub fn is_valid_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_ID_LEN
+        && s != "."
+        && s != ".."
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
 }
