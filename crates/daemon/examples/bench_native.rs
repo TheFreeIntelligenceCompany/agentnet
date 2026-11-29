@@ -1,23 +1,23 @@
 //! Real-process benchmark & resource profiler for the zero-Docker native Rust
 //! Waku v2 transport and standalone relay.
 //!
-//! Spawns actual `agentnet` subprocesses (`relay serve` + `serve`) so OS RSS
+//! Spawns actual `elipsis` subprocesses (`relay serve` + `serve`) so OS RSS
 //! memory, cold-start time, OpenPGP + libp2p latency, burst throughput, and
 //! 10-agent concurrency reflect real sandbox deployment costs.
 //!
 //! Usage:
-//!   cargo run --release --locked -p agentnet-daemon --example bench_native -- \
-//!     --bin ./target/release/agentnet [--poll-ms 250]
+//!   cargo run --release --locked -p elipsis-daemon --example bench_native -- \
+//!     --bin ./target/release/elipsis [--poll-ms 250]
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use agentnet_core::api::{
+use elipsis_core::api::{
     AddContactRequest, AgentApi, DeliveryState, ReadInboxRequest, SendMessageRequest,
 };
-use agentnet_daemon::RemoteAgent;
+use elipsis_daemon::RemoteAgent;
 
 struct Args {
     bin: PathBuf,
@@ -28,7 +28,7 @@ struct Args {
 }
 
 fn parse_args() -> Args {
-    let mut bin = PathBuf::from("target/release/agentnet");
+    let mut bin = PathBuf::from("target/release/elipsis");
     let mut poll_ms = 250u64;
     let mut seq_count = 30usize;
     let mut burst_count = 100usize;
@@ -162,7 +162,7 @@ fn init_agent(bin: &Path, dir: &Path, relay_maddr: &str, poll_ms: u64) -> (Strin
     let addr = v["address"].as_str().unwrap().to_owned();
     let cert = v["contact_record"].as_str().unwrap().to_owned();
     if poll_ms != 250 {
-        let cfg_path = dir.join("agentnet.toml");
+        let cfg_path = dir.join("elipsis.toml");
         let mut text = std::fs::read_to_string(&cfg_path).unwrap();
         text.push_str(&format!("\n[delivery]\npoll_interval_ms = {poll_ms}\n"));
         std::fs::write(&cfg_path, text).unwrap();
@@ -200,7 +200,7 @@ async fn main() {
     let bin_bytes = std::fs::metadata(&args.bin)
         .expect("binary must exist")
         .len();
-    println!("=== AgentNet Native Rust Waku v2 Benchmark ===");
+    println!("=== Elipsis Native Rust Waku v2 Benchmark ===");
     println!(
         "binary: {} ({:.2} MiB / {} bytes)",
         args.bin.display(),

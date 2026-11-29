@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the destructive REST relay cache of a client node, independent of AgentNet.
+"""Measure the destructive REST relay cache of a client node, independent of Elipsis.
 
 Subscribes NB to a probe topic, publishes N messages through NA as fast as the
 REST API accepts them (or PACE_MS apart), lets them propagate, then performs ONE

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # How long after (re)creating the two client nodes does LIVE relay between them start to work?
-# (independent of AgentNet; uses scripts/relay-live-probe.py). Usage: mesh-warmup.sh [TRIALS=3]
+# (independent of Elipsis; uses scripts/relay-live-probe.py). Usage: mesh-warmup.sh [TRIALS=3]
 # For each trial: recreate an-na/an-nb, wait until both are healthy and connected to R1 (the point at which
-# `agentnet doctor` / `network status` call a node ready), then probe NA->NB every ~2 s (one frame, 2 s window)
+# `elipsis doctor` / `network status` call a node ready), then probe NA->NB every ~2 s (one frame, 2 s window)
 # until one arrives. Prints one JSON line per trial: seconds from "connected to R1" to first live frame.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,7 +12,7 @@ ok() { [ "$(curl -s -m 4 -o /dev/null -w '%{http_code}' "$1/health")" = 200 ] &&
 for t in $(seq 1 "$TRIALS"); do
   ( cd "$ROOT/spike/relay" && DNS_NS=127.0.0.1 docker-compose up -d --force-recreate na nb ) >/dev/null 2>&1
   # A freshly started node does not always dial its --staticnode by itself (observed: still disconnected after 12 min with no
-  # daemon running); the agentnet adapter fixes that by POSTing its static peer, so do the same, every 10 s, as the adapter does.
+  # daemon running); the elipsis adapter fixes that by POSTing its static peer, so do the same, every 10 s, as the adapter does.
   R1_PEER_ID="$(grep '^R1_PEER_ID=' "$ROOT/spike/relay/.env" | cut -d= -f2)"
   n=0
   until ok $NA && ok $NB; do

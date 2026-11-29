@@ -74,14 +74,14 @@ closed in private mode; sender-side retry until an authenticated receipt.
 
 ## Consequences
 
-* AgentNet is not a single binary: it requires a sidecar node (a container
+* Elipsis is not a single binary: it requires a sidecar node (a container
   today; amd64-only upstream image). This is a disclosed native dependency.
 * Recovery of missed messages is bounded by the relay's Store retention, the
   message TTL, and clock agreement within 20 s.
 * The node's REST API is unauthenticated: any local process that can reach it
   can publish and read ciphertext. It must stay on loopback/private interfaces.
 * Private isolation rests partly on operator-set node flags and firewalling;
-  AgentNet enforces what it can observe (peer allowlist) and refuses otherwise.
+  Elipsis enforces what it can observe (peer allowlist) and refuses otherwise.
 * Native embedding stays a future option behind the same trait. Minimum bar
   before adopting it: a published crate or stable pin, the arm64 build fixed
   upstream, stdout logging off by default, the lifecycle leak understood, Store

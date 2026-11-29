@@ -7,7 +7,7 @@
 #
 # What it does:
 #   1. checks prerequisites (docker with a reachable daemon, docker compose or docker-compose, curl, jq, python3, cargo)
-#   2. builds target/release/agentnet if it is missing
+#   2. builds target/release/elipsis if it is missing
 #   3. starts the relay topology ONLY if it is not already up (reuses a running one),
 #      and tears down only what it started itself
 #   4. creates two agents in a fresh temp directory, starts two daemons, exchanges signed contacts
@@ -15,7 +15,7 @@
 #   6. on exit (success, failure or Ctrl-C) stops its daemons and removes its temp directory
 #
 # Usage:   scripts/demo.sh
-# Env:     AGENTNET_BIN         use this agentnet binary instead of target/release/agentnet
+# Env:     ELIPSIS_BIN         use this elipsis binary instead of target/release/elipsis
 #          DEMO_READY_TIMEOUT   seconds to wait for each daemon to become ready (default 300)
 #          DEMO_DELIVERY_TIMEOUT seconds to wait for each delivery step (default 240)
 #          DEMO_KEEP=1          keep the temp directory (and print its path) on exit
@@ -24,7 +24,7 @@
 set -u
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RELAY_DIR="$ROOT/spike/relay"
-BIN="${AGENTNET_BIN:-$ROOT/target/release/agentnet}"
+BIN="${ELIPSIS_BIN:-$ROOT/target/release/elipsis}"
 READY_TIMEOUT="${DEMO_READY_TIMEOUT:-300}"
 DELIVERY_TIMEOUT="${DEMO_DELIVERY_TIMEOUT:-240}"
 # The service node's static address in the local topology (see spike/relay/.env).
@@ -153,7 +153,7 @@ docker info >/dev/null 2>&1 || die "the Docker daemon is not reachable: start Do
 case "$(uname -s)" in Darwin | Linux) ;; *) die "unsupported OS $(uname -s): macOS and Linux only" ;; esac
 
 # ---------------------------------------------------------------- 2. binary
-STAGE="building the agentnet binary"
+STAGE="building the elipsis binary"
 if [ ! -x "$BIN" ]; then
   need cargo "install Rust 1.89 or newer (https://rustup.rs) and a C compiler"
   if [ "$(uname -s)" = "Darwin" ] && [ -z "${OPENSSL_DIR:-}" ] && command -v brew >/dev/null 2>&1; then
@@ -163,8 +163,8 @@ if [ ! -x "$BIN" ]; then
       log "detected Homebrew OpenSSL 3 at $OPENSSL_DIR"
     fi
   fi
-  log "building the release binary (first build takes several minutes): cargo build --release --locked -p agentnet-cli"
-  (cd "$ROOT" && cargo build --release --locked -p agentnet-cli) || die "cargo build failed (on macOS, install OpenSSL 3 with 'brew install openssl@3' and set OPENSSL_DIR=\$(brew --prefix openssl@3); on Linux install libssl-dev libclang-dev clang pkg-config)"
+  log "building the release binary (first build takes several minutes): cargo build --release --locked -p elipsis-cli"
+  (cd "$ROOT" && cargo build --release --locked -p elipsis-cli) || die "cargo build failed (on macOS, install OpenSSL 3 with 'brew install openssl@3' and set OPENSSL_DIR=\$(brew --prefix openssl@3); on Linux install libssl-dev libclang-dev clang pkg-config)"
   [ -x "$BIN" ] || die "the build finished but $BIN does not exist"
 fi
 log "using $("$BIN" --version) at $BIN"
@@ -202,8 +202,8 @@ WORK="$(mktemp -d /tmp/an-demo.XXXXXX)" || die "cannot create a temp directory u
 A="$WORK/a"
 B="$WORK/b"
 log "temp directory: $WORK"
-ag "$A" init --node-url "$NODE_URL_A" --peer "$R1" >/dev/null || die "agentnet init failed for agent A"
-ag "$B" init --node-url "$NODE_URL_B" --peer "$R1" >/dev/null || die "agentnet init failed for agent B"
+ag "$A" init --node-url "$NODE_URL_A" --peer "$R1" >/dev/null || die "elipsis init failed for agent A"
+ag "$B" init --node-url "$NODE_URL_B" --peer "$R1" >/dev/null || die "elipsis init failed for agent B"
 A_ADDR=$(ag "$A" identity show --json | jq -r .agent_id)
 B_ADDR=$(ag "$B" identity show --json | jq -r .agent_id)
 [ -n "$A_ADDR" ] && [ "$A_ADDR" != null ] && [ -n "$B_ADDR" ] && [ "$B_ADDR" != null ] || die "could not read the agent addresses"
@@ -220,7 +220,7 @@ log "daemons started: A pid $PID_A, B pid $PID_B"
 
 STAGE="waiting for both daemons to become ready (node reachable, relay peer connected)"
 wait_for "daemon A ready" "$READY_TIMEOUT" ready "$A" ||
-  die "daemon A was not ready after ${READY_TIMEOUT} s. Run 'agentnet --data-dir <dir> network status' (use DEMO_KEEP=1 to keep the directory). A node that was just (re)created can take about a minute to reach the relay."
+  die "daemon A was not ready after ${READY_TIMEOUT} s. Run 'elipsis --data-dir <dir> network status' (use DEMO_KEEP=1 to keep the directory). A node that was just (re)created can take about a minute to reach the relay."
 wait_for "daemon B ready" "$READY_TIMEOUT" ready "$B" ||
   die "daemon B was not ready after ${READY_TIMEOUT} s (same checks as for A)"
 
@@ -242,7 +242,7 @@ MID1=$(ag "$A" send "$B_ADDR" 'hello from A' --json | jq -r .message_id) || die 
 log "A sent $MID1 (queued/sent is not receipt)"
 STAGE="waiting for B to receive the message"
 wait_for "message visible in B's inbox" "$DELIVERY_TIMEOUT" inbox_has "$B" "$MID1" ||
-  die "B's inbox did not show $MID1 within ${DELIVERY_TIMEOUT} s. Live delivery sometimes needs the next history sync (15 s) and can take minutes after a node restart; rerun, or inspect 'agentnet --data-dir <dir> status $MID1' with DEMO_KEEP=1."
+  die "B's inbox did not show $MID1 within ${DELIVERY_TIMEOUT} s. Live delivery sometimes needs the next history sync (15 s) and can take minutes after a node restart; rerun, or inspect 'elipsis --data-dir <dir> status $MID1' with DEMO_KEEP=1."
 STAGE="waiting for A's delivery receipt"
 wait_for "A has the authenticated receipt (state delivered)" "$DELIVERY_TIMEOUT" is_delivered "$A" "$MID1" ||
   die "A did not see state=delivered for $MID1 within ${DELIVERY_TIMEOUT} s (the message reached B, but B's acknowledgement has not come back yet)"

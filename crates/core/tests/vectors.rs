@@ -8,7 +8,7 @@
 //!   from the RFC text by the spike (`results/a2-openpgp/rfc9580-vectors/SOURCE.txt`
 //!   lists the line ranges); none was typed from memory. They are run through
 //!   the same library (Sequoia, OpenSSL 3 backend) and the same policy objects
-//!   the implementation uses, and through AgentNet's own parser for contacts.
+//!   the implementation uses, and through Elipsis's own parser for contacts.
 //! * `tests/data/rfc6234_sha256.json` and `rfc4648_base32.json` (SHA-256 and
 //!   base32, used only for the address checksum and text form) are as before.
 //!
@@ -25,7 +25,7 @@ use openpgp::policy::StandardPolicy;
 use openpgp::types::SymmetricAlgorithm;
 use openpgp::Cert;
 
-use agentnet_core::crypto::{Address, VerifiedContact};
+use elipsis_core::crypto::{Address, VerifiedContact};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -111,7 +111,7 @@ fn rfc9580_a3_and_a4_fingerprint_and_policy() {
     assert_eq!(public.primary_key().key().version(), 6);
 }
 
-/// The RFC's own certificate parses through AgentNet's contact parser, and its
+/// The RFC's own certificate parses through Elipsis's contact parser, and its
 /// address is its fingerprint.
 #[test]
 fn rfc9580_a3_is_accepted_as_a_contact_and_names_the_published_fingerprint() {

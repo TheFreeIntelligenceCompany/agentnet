@@ -1,4 +1,4 @@
-//! A tiny mock "harness": consumes AgentNet events and records a *simulated*
+//! A tiny mock "harness": consumes Elipsis events and records a *simulated*
 //! turn for each one. No LLM, no Pi, no inference of any kind.
 //!
 //! The service emits events; the harness decides what to do with them. This
@@ -11,16 +11,16 @@
 //!
 //! Two modes:
 //!
-//! * socket (default): subscribe to `<data dir>/agentnet.sock` from a persisted
+//! * socket (default): subscribe to `<data dir>/elipsis.sock` from a persisted
 //!   cursor, process, then acknowledge (`events.ack`). Reconnects with backoff.
 //!   ```text
-//!   cargo run -p agentnet-daemon --example mock_harness -- --data-dir ~/.agentnet --out turns.jsonl --state harness-state.json
+//!   cargo run -p elipsis-daemon --example mock_harness -- --data-dir ~/.elipsis --out turns.jsonl --state harness-state.json
 //!   ```
 //! * webhook: serve an HTTP endpoint that verifies the signature and timestamp
-//!   (`X-AgentNet-Signature`, tolerance +-300 s), de-duplicates by event id and
+//!   (`X-Elipsis-Signature`, tolerance +-300 s), de-duplicates by event id and
 //!   records the turn.
 //!   ```text
-//!   cargo run -p agentnet-daemon --example mock_harness -- --webhook 127.0.0.1:9000 --secret-file webhook.secret \
+//!   cargo run -p elipsis-daemon --example mock_harness -- --webhook 127.0.0.1:9000 --secret-file webhook.secret \
 //!       --out turns.jsonl --state harness-state.json
 //!   ```
 //!
@@ -50,16 +50,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agentnet_core::api::{AgentApi, EventRecord, EventType, GetMessageRequest};
-use agentnet_daemon::webhook::{
-    verify_signature, HEADER_SIGNATURE, HEADER_TIMESTAMP, SIGNATURE_TOLERANCE_S,
-};
-use agentnet_daemon::{EventStream, RemoteAgent};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::Router;
+use elipsis_core::api::{AgentApi, EventRecord, EventType, GetMessageRequest};
+use elipsis_daemon::webhook::{
+    verify_signature, HEADER_SIGNATURE, HEADER_TIMESTAMP, SIGNATURE_TOLERANCE_S,
+};
+use elipsis_daemon::{EventStream, RemoteAgent};
 use serde::{Deserialize, Serialize};
 
 #[derive(Default, Serialize, Deserialize)]
@@ -82,19 +82,20 @@ struct Opts {
 }
 
 fn parse_args() -> Result<Opts, String> {
-    let mut o = Opts {
-        data_dir: PathBuf::from(std::env::var("AGENTNET_HOME").unwrap_or_else(|_| {
-            format!("{}/.agentnet", std::env::var("HOME").unwrap_or_default())
-        })),
-        out: PathBuf::from("turns.jsonl"),
-        state: PathBuf::from("harness-state.json"),
-        include_received: false,
-        fetch: false,
-        max_events: None,
-        idle_exit: None,
-        webhook: None,
-        secret_file: None,
-    };
+    let mut o =
+        Opts {
+            data_dir: PathBuf::from(std::env::var("ELIPSIS_HOME").unwrap_or_else(|_| {
+                format!("{}/.elipsis", std::env::var("HOME").unwrap_or_default())
+            })),
+            out: PathBuf::from("turns.jsonl"),
+            state: PathBuf::from("harness-state.json"),
+            include_received: false,
+            fetch: false,
+            max_events: None,
+            idle_exit: None,
+            webhook: None,
+            secret_file: None,
+        };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         let mut val = |n: &str| it.next().ok_or_else(|| format!("{n} needs a value"));

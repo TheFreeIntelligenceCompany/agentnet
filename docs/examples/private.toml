@@ -1,4 +1,4 @@
-# agentnet.toml -- PRIVATE mode (the default). See docs/configuration.md.
+# elipsis.toml -- PRIVATE mode (the default). See docs/configuration.md.
 #
 # Private mode fails closed: the Logos Delivery node must be on a loopback or
 # private address, connected only to the peers listed here, and on a private

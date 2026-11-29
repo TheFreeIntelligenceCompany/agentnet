@@ -5,16 +5,16 @@
 
 mod common;
 
-use agentnet_core::api::*;
-use agentnet_core::crypto::envelope::{
+use common::*;
+use elipsis_core::api::*;
+use elipsis_core::crypto::envelope::{
     Envelope, MESSAGE_TYPE_CONTACT_UPDATE, MESSAGE_TYPE_IDENTITY_REVOKED, MESSAGE_TYPE_MESSAGE,
 };
-use agentnet_core::crypto::protection::seal;
-use agentnet_core::crypto::{Identity, VerifiedContact};
-use agentnet_core::guard;
-use agentnet_core::NodeOptions;
-use agentnet_transport::ContentTopic;
-use common::*;
+use elipsis_core::crypto::protection::seal;
+use elipsis_core::crypto::{Identity, VerifiedContact};
+use elipsis_core::guard;
+use elipsis_core::NodeOptions;
+use elipsis_transport::ContentTopic;
 
 const TTL: i64 = 3_600_000;
 
@@ -480,7 +480,7 @@ async fn tombstones_delivered_in_envelopes_are_applied_only_when_relevant() {
 // ---------------------------------------------------- replay protection
 
 /// The first frame `from` published (the message under test).
-fn captured(w: &World, from: &Agent) -> agentnet_transport::mock::PublishedFrame {
+fn captured(w: &World, from: &Agent) -> elipsis_transport::mock::PublishedFrame {
     w.net
         .published_frames()
         .into_iter()
@@ -659,7 +659,7 @@ async fn accept_rollback_releases_unexpired_held_messages() {
     assert_eq!(b.n("inbox"), 1, "held row stored");
     assert_eq!(b.inbox().await.len(), 0);
 
-    // operator: `agentnet doctor --accept-rollback` (daemon stopped)
+    // operator: `elipsis doctor --accept-rollback` (daemon stopped)
     b.node.close();
     assert!(guard::accept_rollback(&b.store_path).unwrap());
     let b = w.reopen(b, cfg());
@@ -735,7 +735,7 @@ async fn migration_guard_by_default_and_full_state_copy_keeps_history() {
             guard::mark_imported(&store).unwrap();
         }
         let id = Identity::load(&b.id_path).unwrap();
-        agentnet_core::Node::open(
+        elipsis_core::Node::open(
             id,
             &store,
             std::sync::Arc::new(w.net.endpoint()),
@@ -791,7 +791,7 @@ async fn migration_guard_by_default_and_full_state_copy_keeps_history() {
     for n in [&guarded, &open, &copy] {
         n.step_receive().await.unwrap();
     }
-    let inbox = |n: &std::sync::Arc<agentnet_core::Node>| n.debug_table_count("inbox");
+    let inbox = |n: &std::sync::Arc<elipsis_core::Node>| n.debug_table_count("inbox");
     assert_eq!(inbox(&guarded), 1, "stored, but held");
     assert_eq!(guarded.metrics().get("guard.held"), 1);
     assert_eq!(
@@ -826,7 +826,7 @@ async fn concurrent_identity_in_two_data_dirs_is_not_prevented() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&id2, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let node2 = agentnet_core::Node::open(
+    let node2 = elipsis_core::Node::open(
         Identity::load(&id2).unwrap(),
         &w.dir.path().join("b2.sqlite"),
         std::sync::Arc::new(w.net.endpoint()),

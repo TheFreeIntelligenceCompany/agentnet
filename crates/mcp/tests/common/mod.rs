@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use agentnet_mcp::{serve_http, AgentNetMcp, HttpOptions};
+use elipsis_mcp::{serve_http, ElipsisMcp, HttpOptions};
 use fake_agent::FakeAgent;
 use rmcp::{
     model::*,
@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio_util::sync::CancellationToken;
 
-pub const TOKEN: &str = "agentnet-test-token-0123456789abcdef";
+pub const TOKEN: &str = "elipsis-test-token-0123456789abcdef";
 pub const WAIT: Duration = Duration::from_secs(5);
 pub const QUIET: Duration = Duration::from_millis(500);
 
@@ -51,7 +51,7 @@ impl ClientHandler for Collector {
         if let Some(v) = &self.version {
             config.protocol_version = v.clone();
         }
-        config.client_info = Implementation::new("agentnet-mcp-test-client", "0.0.0");
+        config.client_info = Implementation::new("elipsis-mcp-test-client", "0.0.0");
         config
     }
 
@@ -94,7 +94,7 @@ pub struct Duplex {
     pub client: Client,
     pub updates: Updates,
     pub agent: Arc<FakeAgent>,
-    pub mcp: AgentNetMcp,
+    pub mcp: ElipsisMcp,
     pub shutdown: CancellationToken,
 }
 
@@ -105,7 +105,7 @@ impl Duplex {
 
     pub async fn start_with(agent: Arc<FakeAgent>, mode: Mode) -> Self {
         let shutdown = CancellationToken::new();
-        let mcp = AgentNetMcp::with_shutdown(agent.clone(), shutdown.clone());
+        let mcp = ElipsisMcp::with_shutdown(agent.clone(), shutdown.clone());
         let (c, s) = tokio::io::duplex(1 << 20);
         let server = mcp.session();
         tokio::spawn(async move {
@@ -138,7 +138,7 @@ pub struct DuplexIo {
     pub client: Client,
     pub updates: Updates,
     pub agent: Arc<FakeAgent>,
-    pub server: tokio::task::JoinHandle<Result<(), agentnet_mcp::ServeError>>,
+    pub server: tokio::task::JoinHandle<Result<(), elipsis_mcp::ServeError>>,
 }
 
 impl DuplexIo {
@@ -146,7 +146,7 @@ impl DuplexIo {
         let (c, s) = tokio::io::duplex(1 << 20);
         let (sr, sw) = tokio::io::split(s);
         let a = agent.clone();
-        let server = tokio::spawn(async move { agentnet_mcp::serve_io(a, sr, sw).await });
+        let server = tokio::spawn(async move { elipsis_mcp::serve_io(a, sr, sw).await });
         let (handler, updates, lifecycle) = collector(&mode);
         let client = handler
             .serve_with_lifecycle(c, lifecycle)
@@ -167,7 +167,7 @@ pub struct HttpServer {
     pub addr: std::net::SocketAddr,
     pub agent: Arc<FakeAgent>,
     pub shutdown: CancellationToken,
-    pub task: tokio::task::JoinHandle<Result<(), agentnet_mcp::ServeError>>,
+    pub task: tokio::task::JoinHandle<Result<(), elipsis_mcp::ServeError>>,
 }
 
 impl HttpServer {
@@ -231,7 +231,7 @@ pub fn fake_server_path() -> PathBuf {
         // example matches the library (a no-op when it is already fresh).
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let status = std::process::Command::new(cargo)
-            .args(["build", "-p", "agentnet-mcp", "--example", "fake_server"])
+            .args(["build", "-p", "elipsis-mcp", "--example", "fake_server"])
             .status()
             .expect("run cargo build --example fake_server");
         assert!(status.success(), "building fake_server example failed");
@@ -279,7 +279,7 @@ pub struct RawStdio {
 impl RawStdio {
     pub async fn spawn() -> Self {
         let stderr_path = std::env::temp_dir().join(format!(
-            "agentnet-mcp-stderr-{}-{}.log",
+            "elipsis-mcp-stderr-{}-{}.log",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

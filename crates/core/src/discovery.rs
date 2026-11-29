@@ -11,7 +11,7 @@
 //!   the `adverts` table. Receiving one never creates a contact, changes trust,
 //!   matches a trigger or emits a host event.
 
-use agentnet_transport::InboundFrame;
+use elipsis_transport::InboundFrame;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
@@ -92,10 +92,7 @@ fn ms(seconds: u64) -> i64 {
 
 impl Node {
     /// The discovery topic name of a content topic, if it is an authorised one.
-    pub(crate) fn discovery_name(
-        &self,
-        topic: &agentnet_transport::ContentTopic,
-    ) -> Option<String> {
+    pub(crate) fn discovery_name(&self, topic: &elipsis_transport::ContentTopic) -> Option<String> {
         self.disc_topics
             .iter()
             .find(|(_, t)| t == topic)
@@ -107,7 +104,7 @@ impl Node {
         let c = &self.config.discovery;
         if !c.enabled {
             return Err(ApiError::policy(
-                "discovery is disabled by host policy ([discovery] enabled = false in agentnet.toml)",
+                "discovery is disabled by host policy ([discovery] enabled = false in elipsis.toml)",
             ));
         }
         if !valid_discovery_topic_name(topic) {
@@ -339,7 +336,7 @@ impl Node {
                     Err(e) => {
                         self.metrics.inc("advert.publish_error");
                         let retry = Some(now.saturating_add(PUBLISH_RETRY_MS.min(interval)));
-                        if matches!(e, agentnet_transport::TransportError::Isolation(_)) {
+                        if matches!(e, elipsis_transport::TransportError::Isolation(_)) {
                             self.finish_publish(name, st.seq, retry)?;
                             break;
                         }

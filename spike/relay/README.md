@@ -8,7 +8,7 @@ Keys in `.env` are disposable test keys.
 Image: `wakuorg/nwaku@sha256:cb4d14a22b8c5dad6ebfd86316c4fe33c4be8d68d48f155429c59117fc7c6b73` (tag v0.39.2,
 binary `logosdeliverynode`, linux/amd64 only; runs under qemu on arm64 hosts).
 
-## Topology (docker network `agentnet-relay_relaynet`, 172.28.66.0/24)
+## Topology (docker network `elipsis-relay_relaynet`, 172.28.66.0/24)
 
 | node | role | ip | REST on host | notes |
 |---|---|---|---|---|
@@ -17,7 +17,7 @@ binary `logosdeliverynode`, linux/amd64 only; runs under qemu on arm64 hosts).
 | nb | client B | .22 | 127.0.0.1:18642 | `--staticnode` R1 only |
 | r2 (variant) | second service node | .11 | 127.0.0.1:18643 | `docker-compose.r2.yml` |
 
-Private cluster id 66, autosharding with 1 shard (`/waku/2/rs/66/0`), content topics like `/agentnet/1/<name>/proto`.
+Private cluster id 66, autosharding with 1 shard (`/waku/2/rs/66/0`), content topics like `/elipsis/1/<name>/proto`.
 All discovery off: `--discv5-discovery=false --peer-exchange=false --relay-peer-exchange=false --rendezvous=false
 --enable-kad-discovery=false --quic-support=false --mix=false`, no `--dns-discovery-url`, no `--entry-node`,
 `--nat=extip:<own ip>` (no UPnP/PMP probing).

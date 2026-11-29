@@ -6,17 +6,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use agentnet_core::api::*;
-use agentnet_daemon::webhook::{
-    verify_signature, HEADER_EVENT_ID, HEADER_SIGNATURE, HEADER_TIMESTAMP, SIGNATURE_TOLERANCE_S,
-};
-use agentnet_daemon::{DaemonConfig, EventStream};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use axum::Router;
 use common::*;
+use elipsis_core::api::*;
+use elipsis_daemon::webhook::{
+    verify_signature, HEADER_EVENT_ID, HEADER_SIGNATURE, HEADER_TIMESTAMP, SIGNATURE_TOLERANCE_S,
+};
+use elipsis_daemon::{DaemonConfig, EventStream};
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef-test-secret";
 
@@ -123,7 +123,7 @@ async fn setup(w: &World, addr: std::net::SocketAddr, path: &str, attempts: u32)
     let a = Agent::new(w, "a", cfg()).await;
     let daemon_b = w.start(&pb, wh_cfg(addr, path, attempts)).await;
     let b = Agent {
-        remote: agentnet_daemon::RemoteAgent::new(&pb),
+        remote: elipsis_daemon::RemoteAgent::new(&pb),
         path: pb,
         address: addr_b,
         record: rec_b,
@@ -398,7 +398,7 @@ async fn resumes_from_its_cursor_after_a_restart_without_loss_or_repeat() {
         a.remote
             .get_message_status(m2.clone())
             .await
-            .map(|s| s.state != agentnet_core::api::DeliveryState::Queued)
+            .map(|s| s.state != elipsis_core::api::DeliveryState::Queued)
             .unwrap_or(false)
     })
     .await;
@@ -434,7 +434,7 @@ async fn message_received_can_be_enabled_and_disabled_per_config() {
     c.webhook.events = vec!["message.received".into()];
     let d = w.start(&pb, c).await;
     let b = Agent {
-        remote: agentnet_daemon::RemoteAgent::new(&pb),
+        remote: elipsis_daemon::RemoteAgent::new(&pb),
         path: pb,
         address: addr_b,
         record: rec_b,
@@ -462,7 +462,7 @@ async fn startup_rejects_unsafe_webhook_setups() {
         let w = &w;
         let pb = pb.clone();
         async move {
-            let r = agentnet_daemon::Daemon::start_with_transport(
+            let r = elipsis_daemon::Daemon::start_with_transport(
                 &pb,
                 c,
                 Arc::new(w.net.endpoint()),
@@ -513,7 +513,7 @@ async fn one_shot_trigger_yields_exactly_one_event_despite_duplicate_deliveries(
     tb.set_duplicate_delivery(3);
     let d = w.start_on(&pb, cfg(), tb).await;
     let b = Agent {
-        remote: agentnet_daemon::RemoteAgent::new(&pb),
+        remote: elipsis_daemon::RemoteAgent::new(&pb),
         path: pb,
         address: addr_b,
         record: rec_b,

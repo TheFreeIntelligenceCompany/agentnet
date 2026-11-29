@@ -1,8 +1,8 @@
-//! AgentNet MCP server: exposes an [`AgentApi`](agentnet_core::api::AgentApi) as
+//! Elipsis MCP server: exposes an [`AgentApi`](elipsis_core::api::AgentApi) as
 //! MCP tools, resources and resource subscriptions using the official `rmcp` SDK
 //! (pinned `=3.11.0`, protocol 2026-07-28 with SDK-provided legacy negotiation).
 //!
-//! * [`AgentNetMcp`] is the `ServerHandler`.
+//! * [`ElipsisMcp`] is the `ServerHandler`.
 //! * [`serve_stdio`] / [`serve_io`] serve over stdio (stdout = protocol frames only).
 //! * [`http_router`] / [`serve_http`] serve Streamable HTTP with a static bearer
 //!   token on loopback (not the MCP OAuth profile).
@@ -29,7 +29,7 @@ pub use http::{
     bind_http, http_router, http_router_with_shutdown, serve_http, HttpOptions, MCP_PATH,
     MIN_TOKEN_LEN,
 };
-pub use server::{AgentNetMcp, McpStats, INSTRUCTIONS, MAX_SUBSCRIPTION_URIS};
+pub use server::{ElipsisMcp, McpStats, INSTRUCTIONS, MAX_SUBSCRIPTION_URIS};
 pub use stdio::{serve_io, serve_stdio};
 
 /// Failure to start or run a transport.

@@ -3,13 +3,13 @@
 
 mod common;
 
-use agentnet_core::api::*;
-use agentnet_core::config::NodeConfig;
-use agentnet_core::identity::Identity;
-use agentnet_core::{Node, NodeError};
-use agentnet_transport::mock::MockNetwork;
-use agentnet_transport::Transport;
 use common::*;
+use elipsis_core::api::*;
+use elipsis_core::config::NodeConfig;
+use elipsis_core::identity::Identity;
+use elipsis_core::{Node, NodeError};
+use elipsis_transport::mock::MockNetwork;
+use elipsis_transport::Transport;
 use std::sync::Arc;
 
 async fn pair(w: &World) -> (Agent, Agent) {

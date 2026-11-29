@@ -1,4 +1,4 @@
-//! `agentnet relay print-config`: the verified private flag set for a Logos
+//! `elipsis relay print-config`: the verified private flag set for a Logos
 //! Delivery node and compose snippets. Flags are taken from
 //! `spike/relay/docker-compose.yml` and `docs/spike/notes-daemon-rest.md`.
 
@@ -32,7 +32,7 @@ pub struct RelayConfig {
     pub client_compose: String,
     /// Service node with `network_mode: host` (Tailscale variant): REST bound to 127.0.0.1.
     pub relay_compose_host_network: String,
-    pub agentnet_toml_peer: String,
+    pub elipsis_toml_peer: String,
     pub tailscale_untested: String,
     pub notes: Vec<String>,
 }
@@ -188,12 +188,12 @@ pub fn build(ip: &str, peer_id: &str, client_ip: &str) -> RelayConfig {
             with host networking 0.0.0.0 would expose the unauthenticated REST API on every interface, tailnet included).\n\
          3. Client node: same flags as above with --staticnode/--storenode/--filternode/--lightpushnode =\n\
             /ip4/<relay tailnet IP>/tcp/60000/p2p/<relay peer id>, --nat=extip:<client tailnet IP>.\n\
-         4. agentnet.toml: node_url = \"http://127.0.0.1:8645\"; peers = [\"/ip4/<relay tailnet IP>/tcp/60000/p2p/<relay peer id>\"]\n\
+         4. elipsis.toml: node_url = \"http://127.0.0.1:8645\"; peers = [\"/ip4/<relay tailnet IP>/tcp/60000/p2p/<relay peer id>\"]\n\
             (100.64.0.0/10 passes the private-address check).\n\
          5. Tailnet ACL: allow only your client nodes (by tag) to reach tcp/60000 on the relay and deny everything else, e.g.\n\
-            {\"acls\": [{\"action\": \"accept\", \"src\": [\"tag:agentnet-client\"], \"dst\": [\"tag:agentnet-relay:60000\"]}]}\n\
+            {\"acls\": [{\"action\": \"accept\", \"src\": [\"tag:elipsis-client\"], \"dst\": [\"tag:elipsis-relay:60000\"]}]}\n\
          Tailscale gives encrypted connectivity and machine-level policy only. It is not application identity or message\n\
-         encryption (AgentNet does that end to end), and its coordination service sees connection metadata."
+         encryption (Elipsis does that end to end), and its coordination service sees connection metadata."
     );
 
     RelayConfig {
@@ -203,34 +203,34 @@ pub fn build(ip: &str, peer_id: &str, client_ip: &str) -> RelayConfig {
         relay_compose,
         client_compose,
         relay_compose_host_network,
-        agentnet_toml_peer: relay_maddr,
+        elipsis_toml_peer: relay_maddr,
         tailscale_untested: tailscale,
         notes: vec![
             "Flags are the set verified in spike/relay (docs/spike/notes-daemon-rest.md). Values that differ from what was run there are UNTESTED as such: the 7-day store retention and --rest-relay-cache-capacity=1000 (spike/relay's own test default is a 1-hour retention, time:3600;capacity:5000).".into(),
             format!("Store retention is set on the service node ({RETENTION_POLICY}: 7 days, 100000 frames; every message and every receipt is one frame, so 100000 frames is about 50000 delivered messages, a few tens of MB for small bodies; a stored frame can be up to --max-msg-size, so add a disk quota if bodies are large). The node applies the policy only at start and every 30 minutes. A daemon's recovery window is the MINIMUM of the relay's retention, the message TTL (default 24 h, max 7 days) and the daemon's own storage.retention_hours (default 168); raising one of them alone changes nothing."),
             "--rest-relay-cache-capacity / --rest-messaging-cache-capacity: the node's REST receive cache is volatile, destructive on read and silently drops the oldest entries when full (default 50 slots, shared by all topics). 1000 keeps a burst of several hundred frames between two polls; worst-case memory is 1000 x --max-msg-size.".into(),
-            "ONE Logos Delivery client node PER AGENT (one `agentnet serve` per node): two agents on one node drain each other's frames from the destructive REST cache (each GET returns and deletes), which delays delivery until history sync and is unsupported.".into(),
+            "ONE Logos Delivery client node PER AGENT (one `elipsis serve` per node): two agents on one node drain each other's frames from the destructive REST cache (each GET returns and deletes), which delays delivery until history sync and is unsupported.".into(),
             "Generate node keys with `openssl rand -hex 32` (one per node); the relay's peer id is printed in its log and by GET /info on its REST port.".into(),
-            "Start the relay first, then the client node, then `agentnet serve`.".into(),
+            "Start the relay first, then the client node, then `elipsis serve`.".into(),
             "Half-open connections after a silent path loss: a client whose path died silently (dropped tunnel, lost NAT mapping, laptop sleep) leaves a tcp socket on the relay that the relay's kernel only gives up after 15+ min (tcp_retries2=15); in the simulation the client's node could not reconnect meanwhile. The relay compose above lowers net.ipv4.tcp_retries2 to 6 (~25 s). Alternatively let the client machine's firewall answer stale relay segments with a tcp reset instead of dropping them silently. Measured on a single-host simulation only: results/reconnect/*/SUMMARY.md; the one-connection-per-peer rejection that may explain it is UNTESTED. tcp_retries2 does NOT help when the stale socket is idle (nothing in flight, the node sets no SO_KEEPALIVE and never pings inbound peers): the relay then refuses the client for 7 to 9+ min. Measured fix in the simulation: a relay-side watchdog that destroys established sockets on the libp2p port with no data received for 60 s (`ss -K`, needs CAP_NET_ADMIN in the relay's network namespace), spike/relay-wireguard/scripts/stale-watchdog.sh, results/reconnect-idle/*/SUMMARY.md; UNTESTED on real hosts.".into(),
             "--dns-addrs-name-server=127.0.0.1 stops the node's online-monitor from querying 1.1.1.1 every 5 s (the only external contact seen with discovery off). On a no-egress network the node may consider itself offline until its first peer connects.".into(),
-            "Cluster ids 1, 2, 3 and 16 select public presets (public bootstrap, RLN) and are rejected by agentnet. Cluster/shard separation is not access control: restrict who can reach tcp/60000 with firewall rules.".into(),
+            "Cluster ids 1, 2, 3 and 16 select public presets (public bootstrap, RLN) and are rejected by elipsis. Cluster/shard separation is not access control: restrict who can reach tcp/60000 with firewall rules.".into(),
             "REST has no authentication: bind it to loopback only. In a bridge-network compose file the container-internal --rest-address=0.0.0.0 is safe only together with a \"127.0.0.1:<port>:8645\" port mapping; with `network_mode: host` keep --rest-address=127.0.0.1.".into(),
-            "The node's REST server answers every request with `Connection: close`, so the agentnet adapter opens one short-lived loopback connection per request (many TIME_WAIT sockets on 127.0.0.1 are expected, not a leak).".into(),
-            "Zero-Docker alternative (ADR 0005): run `agentnet relay serve` (standalone pure-Rust Waku v2 Relay + SQLite Store v3, with preventive `--allow-peer`) and initialize agents with `agentnet init --native --peer <MULTIADDR>`; see docs/native-transport.md.".into(),
+            "The node's REST server answers every request with `Connection: close`, so the elipsis adapter opens one short-lived loopback connection per request (many TIME_WAIT sockets on 127.0.0.1 are expected, not a leak).".into(),
+            "Zero-Docker alternative (ADR 0005): run `elipsis relay serve` (standalone pure-Rust Waku v2 Relay + SQLite Store v3, with preventive `--allow-peer`) and initialize agents with `elipsis init --native --peer <MULTIADDR>`; see docs/native-transport.md.".into(),
         ],
     }
 }
 
 pub fn render_text(c: &RelayConfig) -> String {
     let mut s = String::new();
-    s.push_str("# AgentNet private relay configuration (verified flag set)\n\n");
+    s.push_str("# Elipsis private relay configuration (verified flag set)\n\n");
     s.push_str(&format!("Image: {}\n\n", c.image));
     s.push_str("## Relay / store node flags (user-owned service node)\n");
     for f in &c.relay_flags {
         s.push_str(&format!("  {f}\n"));
     }
-    s.push_str("\n## Client node flags (the node `agentnet serve` talks to)\n");
+    s.push_str("\n## Client node flags (the node `elipsis serve` talks to)\n");
     for f in &c.client_flags {
         s.push_str(&format!("  {f}\n"));
     }
@@ -240,8 +240,8 @@ pub fn render_text(c: &RelayConfig) -> String {
     s.push_str(&c.client_compose);
     s.push_str("\n## docker-compose: relay node, host network (Tailscale variant, UNTESTED; REST on 127.0.0.1)\n");
     s.push_str(&c.relay_compose_host_network);
-    s.push_str("\n## agentnet.toml\n");
-    s.push_str(&format!("peers = [\"{}\"]\n", c.agentnet_toml_peer));
+    s.push_str("\n## elipsis.toml\n");
+    s.push_str(&format!("peers = [\"{}\"]\n", c.elipsis_toml_peer));
     s.push_str("\n## Tailscale variant (UNTESTED)\n");
     s.push_str(&c.tailscale_untested);
     s.push_str("\n\n## Notes\n");

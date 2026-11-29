@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use agentnet_core::api::*;
-use agentnet_daemon::webhook::{sign, HEADER_EVENT_ID, HEADER_SIGNATURE, HEADER_TIMESTAMP};
 use common::*;
+use elipsis_core::api::*;
+use elipsis_daemon::webhook::{sign, HEADER_EVENT_ID, HEADER_SIGNATURE, HEADER_TIMESTAMP};
 
 const SECRET: &str = "0123456789abcdef0123456789abcdef-harness-secret";
 
@@ -23,7 +23,7 @@ fn example(name: &str) -> PathBuf {
         .join(name);
     assert!(
         p.exists(),
-        "{p:?} missing: build with `cargo build -p agentnet-daemon --examples`"
+        "{p:?} missing: build with `cargo build -p elipsis-daemon --examples`"
     );
     p
 }
@@ -63,7 +63,7 @@ async fn harness(
 
 async fn trigger_pair(
     w: &World,
-    cfg_b: agentnet_daemon::DaemonConfig,
+    cfg_b: elipsis_daemon::DaemonConfig,
 ) -> (Agent, Agent, TriggerInfo) {
     let (a, b) = pair(w, cfg(), cfg_b).await;
     let t = b
@@ -268,7 +268,7 @@ async fn webhook_mode_verifies_signatures_and_dedupes() {
     cb.webhook.retry_base_ms = 20;
     let d = w.start(&pb, cb).await;
     let b = Agent {
-        remote: agentnet_daemon::RemoteAgent::new(&pb),
+        remote: elipsis_daemon::RemoteAgent::new(&pb),
         path: pb,
         address: addr_b,
         record: rec_b,
@@ -320,29 +320,29 @@ async fn embed_example_runs() {
 fn documented_sample_configs_match_the_code() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples");
     let want = [
-        ("private.toml", agentnet_daemon::sample_private_config()),
+        ("private.toml", elipsis_daemon::sample_private_config()),
         (
             "public-relay.toml",
-            agentnet_daemon::sample_public_relay_config(),
+            elipsis_daemon::sample_public_relay_config(),
         ),
-        ("public.toml", agentnet_daemon::sample_public_config()),
+        ("public.toml", elipsis_daemon::sample_public_config()),
         (
             "native-private.toml",
-            agentnet_daemon::sample_native_config(),
+            elipsis_daemon::sample_native_config(),
         ),
         (
             "native-public-relay.toml",
-            agentnet_daemon::sample_native_public_relay_config(),
+            elipsis_daemon::sample_native_public_relay_config(),
         ),
     ];
     for (name, text) in want {
         let p = root.join(name);
-        if std::env::var("AGENTNET_REGEN_EXAMPLES").as_deref() == Ok("1") {
+        if std::env::var("ELIPSIS_REGEN_EXAMPLES").as_deref() == Ok("1") {
             std::fs::create_dir_all(&root).unwrap();
             std::fs::write(&p, &text).unwrap();
         }
         let have = std::fs::read_to_string(&p).unwrap_or_default();
-        assert_eq!(have, text, "{name} is stale; regenerate with AGENTNET_REGEN_EXAMPLES=1 cargo test -p agentnet-daemon --test harness documented_sample");
+        assert_eq!(have, text, "{name} is stale; regenerate with ELIPSIS_REGEN_EXAMPLES=1 cargo test -p elipsis-daemon --test harness documented_sample");
     }
 }
 
@@ -370,7 +370,7 @@ async fn fetch_mode_resolves_the_event_message_id_with_get_message_then_acknowle
     assert_eq!(l[0]["fetched"]["body_bytes"], "fetch me".len());
     let inbox = b
         .remote
-        .read_inbox(agentnet_core::api::ReadInboxRequest::default())
+        .read_inbox(elipsis_core::api::ReadInboxRequest::default())
         .await
         .unwrap();
     assert!(inbox.records[0].acknowledged, "acknowledged after handling");

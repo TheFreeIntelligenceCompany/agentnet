@@ -1,8 +1,8 @@
-//! The application-facing API of one AgentNet agent.
+//! The application-facing API of one Elipsis agent.
 //!
 //! [`AgentApi`] is the single seam between the engine and its front ends. The
 //! in-process engine implements it; the daemon's socket client implements it
-//! for thin clients such as `agentnet mcp`; the MCP server and embedders consume
+//! for thin clients such as `elipsis mcp`; the MCP server and embedders consume
 //! it as `Arc<dyn AgentApi>`. Every type here is plain serde data so it can
 //! cross a process boundary unchanged.
 //!

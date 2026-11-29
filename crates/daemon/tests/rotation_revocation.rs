@@ -3,9 +3,9 @@
 
 mod common;
 
-use agentnet_core::api::*;
-use agentnet_daemon::offline;
 use common::*;
+use elipsis_core::api::*;
+use elipsis_daemon::offline;
 
 async fn contact_of(a: &Agent, b: &Agent) -> ContactInfo {
     a.remote

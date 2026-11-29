@@ -2,8 +2,8 @@
 
 mod common;
 
-use agentnet_core::api::*;
 use common::*;
+use elipsis_core::api::*;
 
 fn req(b: &Agent, expect: bool, trust: Option<Trust>) -> AddContactRequest {
     AddContactRequest {

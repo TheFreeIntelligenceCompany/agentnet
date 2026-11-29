@@ -1,11 +1,11 @@
-//! `agentnet identity migrate` on a data directory written by the retired
+//! `elipsis identity migrate` on a data directory written by the retired
 //! HPKE format (fixture in `crates/core/tests/fixtures/legacy-v3`).
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-use agentnet_core::identity::Identity;
-use agentnet_daemon::offline;
+use elipsis_core::identity::Identity;
+use elipsis_daemon::offline;
 
 fn legacy_dir() -> (tempfile::TempDir, PathBuf) {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/legacy-v3");
@@ -13,7 +13,7 @@ fn legacy_dir() -> (tempfile::TempDir, PathBuf) {
     let root = t.path().join("home");
     std::fs::create_dir(&root).unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    for f in ["identity.json", "agentnet.db"] {
+    for f in ["identity.json", "elipsis.db"] {
         assert!(
             src.join(f).is_file(),
             "legacy-v3 fixture file {f} is missing from {}: commit it (the database needs `git add -f` \
@@ -23,11 +23,7 @@ fn legacy_dir() -> (tempfile::TempDir, PathBuf) {
         std::fs::copy(src.join(f), root.join(f)).unwrap();
         std::fs::set_permissions(root.join(f), std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    std::fs::write(
-        root.join("agentnet.toml"),
-        "[network]\nmode = \"private\"\n",
-    )
-    .unwrap();
+    std::fs::write(root.join("elipsis.toml"), "[network]\nmode = \"private\"\n").unwrap();
     (t, root)
 }
 
@@ -35,11 +31,11 @@ fn legacy_dir() -> (tempfile::TempDir, PathBuf) {
 fn an_unmigrated_data_directory_is_refused_with_the_command_to_run() {
     let (_t, root) = legacy_dir();
     let e = offline::show_identity(&root).unwrap_err().to_string();
-    assert!(e.contains("agentnet identity migrate"), "{e}");
+    assert!(e.contains("elipsis identity migrate"), "{e}");
     let e = Identity::load(&root.join("identity.json"))
         .unwrap_err()
         .to_string();
-    assert!(e.contains("agentnet identity migrate"), "{e}");
+    assert!(e.contains("elipsis identity migrate"), "{e}");
 }
 
 #[test]

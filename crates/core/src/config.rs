@@ -158,7 +158,7 @@ pub struct DiscoveryConfig {
     /// discovery tools return `policy_denied`.
     pub enabled: bool,
     /// The authorised discovery topic names (`[a-z0-9-]{1,32}`); each maps to
-    /// the content topic `/agentnet/1/discovery-<name>/proto`.
+    /// the content topic `/elipsis/1/discovery-<name>/proto`.
     pub topics: Vec<String>,
     /// Most stored advertisements across all topics.
     pub max_records: u64,
@@ -195,7 +195,7 @@ pub fn valid_discovery_topic_name(n: &str) -> bool {
 
 /// The content topic of a discovery topic name.
 pub fn discovery_content_topic(name: &str) -> String {
-    format!("/agentnet/1/discovery-{name}/proto")
+    format!("/elipsis/1/discovery-{name}/proto")
 }
 
 /// The complete engine configuration.
@@ -404,7 +404,7 @@ mod tests {
         assert!(b.validate().is_err());
         assert_eq!(
             discovery_content_topic("general"),
-            "/agentnet/1/discovery-general/proto"
+            "/elipsis/1/discovery-general/proto"
         );
         assert!(serde_json::from_str::<NodeConfig>(r#"{"discovery":{"nope":1}}"#).is_err());
     }

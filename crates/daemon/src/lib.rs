@@ -1,9 +1,9 @@
-//! AgentNet daemon: the persistent service around the engine.
+//! Elipsis daemon: the persistent service around the engine.
 //!
-//! * [`config`]: `agentnet.toml` (private by default, fail-closed validation).
+//! * [`config`]: `elipsis.toml` (private by default, fail-closed validation).
 //! * [`datadir`]: layout, permissions, exclusive lock, tokens.
 //! * [`daemon`]: [`Daemon::start`] / [`Daemon::start_with_transport`], graceful shutdown.
-//! * [`server`] + [`proto`]: the control and event socket (`agentnet.sock`).
+//! * [`server`] + [`proto`]: the control and event socket (`elipsis.sock`).
 //! * [`client`]: [`RemoteAgent`] (an `AgentApi` over the socket) and [`EventStream`].
 //! * [`webhook`]: optional signed outbound webhook and [`webhook::verify_signature`].
 //! * [`offline`]: init / identity export / import / rotation (daemon stopped).
@@ -11,7 +11,7 @@
 //! See `docs/host-integration.md` and `docs/configuration.md`.
 
 #[cfg(not(unix))]
-compile_error!("agentnet-daemon supports Unix only (Unix domain sockets, 0600/0700 permissions)");
+compile_error!("elipsis-daemon supports Unix only (Unix domain sockets, 0600/0700 permissions)");
 
 pub mod client;
 pub mod config;

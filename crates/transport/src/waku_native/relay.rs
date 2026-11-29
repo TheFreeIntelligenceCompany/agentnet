@@ -638,7 +638,7 @@ impl NativeWakuRelay {
     }
 
     /// Full dialable multiaddrs including `/p2p/<peer_id>` (ready for
-    /// `agentnet init --native --peer <MULTIADDR>`).
+    /// `elipsis init --native --peer <MULTIADDR>`).
     pub fn multiaddrs(&self) -> Vec<String> {
         self.listen_addrs
             .iter()

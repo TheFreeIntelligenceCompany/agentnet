@@ -1,4 +1,4 @@
-//! Tests of `agentnet_core::crypto` (ADR 0004): the OpenPGP profile, the
+//! Tests of `elipsis_core::crypto` (ADR 0004): the OpenPGP profile, the
 //! receiver policy with its distinct errors, certificate acceptance and merge
 //! rules, rotation, revocation, padding and identity files.
 //!
@@ -8,16 +8,16 @@
 
 use std::time::Duration;
 
-use agentnet_core::crypto::testing::{self as t, BuildOpts};
-use agentnet_core::crypto::{
+use elipsis_core::crypto::testing::{self as t, BuildOpts};
+use elipsis_core::crypto::{
     Address, Envelope, Identity, MessageProtection, NoSenders, OpenLimits, OpenPgpProtection,
     SenderAuth, SenderDirectory, VerifiedContact, VerifiedRevocation,
 };
-use agentnet_core::envelope::{
+use elipsis_core::envelope::{
     MESSAGE_TYPE_ACK_RECEIVED, MESSAGE_TYPE_CONTACT_UPDATE, MESSAGE_TYPE_IDENTITY_REVOKED,
     MESSAGE_TYPE_MESSAGE, MESSAGE_TYPE_TASK_REQUEST, MESSAGE_TYPE_TASK_RESULT,
 };
-use agentnet_core::error::{ContactError, OpenError, SealError};
+use elipsis_core::error::{ContactError, OpenError, SealError};
 use proptest::prelude::*;
 
 const NOW: i64 = 1_700_000_000_000;
@@ -77,7 +77,7 @@ fn open_at(
     frame: &[u8],
     dir: &dyn SenderDirectory,
     now: i64,
-) -> Result<agentnet_core::crypto::OpenedEnvelope, OpenError> {
+) -> Result<elipsis_core::crypto::OpenedEnvelope, OpenError> {
     OpenPgpProtection.open(to, frame, now, &lim(), dir)
 }
 
@@ -85,7 +85,7 @@ fn open_pinned(
     to: &Identity,
     frame: &[u8],
     from: &Identity,
-) -> Result<agentnet_core::crypto::OpenedEnvelope, OpenError> {
+) -> Result<elipsis_core::crypto::OpenedEnvelope, OpenError> {
     open_at(to, frame, &pinned(&[from]), NOW)
 }
 
@@ -390,7 +390,7 @@ fn the_payload_is_strict_json() {
         b"[]",
         b"{",
         b"\xff\xfe",
-        b"{\"agentnet\":2}",
+        b"{\"elipsis\":2}",
     ] {
         reject(g.to_vec(), OpenError::MalformedPayload);
     }
@@ -420,7 +420,7 @@ fn the_payload_is_strict_json() {
     reject(serde_json::to_vec(&u).unwrap(), OpenError::MalformedPayload);
     // unknown payload version
     let mut u = v.clone();
-    u["agentnet"] = 3.into();
+    u["elipsis"] = 3.into();
     reject(
         serde_json::to_vec(&u).unwrap(),
         OpenError::UnknownEnvelopeVersion(3),
@@ -460,7 +460,7 @@ fn open_time(
     created: i64,
     expires: i64,
     limits: &OpenLimits,
-) -> Result<agentnet_core::crypto::OpenedEnvelope, OpenError> {
+) -> Result<elipsis_core::crypto::OpenedEnvelope, OpenError> {
     let (a, b) = (ident(), ident());
     let e = time_env(&a, &b, created, expires);
     let f = frame_with_payload(&a, &b, &t::payload_for(&a, &e));
@@ -1004,7 +1004,7 @@ fn identity_file_roundtrip_permissions_and_atomic_writes() {
     // never overwrites without `overwrite`
     assert!(matches!(
         id.save(&path, false),
-        Err(agentnet_core::error::IdentityError::AlreadyExists(_))
+        Err(elipsis_core::error::IdentityError::AlreadyExists(_))
     ));
     // no temp files left behind
     let leftovers: Vec<_> = std::fs::read_dir(dir.path())
@@ -1023,7 +1023,7 @@ fn identity_file_roundtrip_permissions_and_atomic_writes() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(
         Identity::load(&path),
-        Err(agentnet_core::error::IdentityError::InsecurePermissions { .. })
+        Err(elipsis_core::error::IdentityError::InsecurePermissions { .. })
     ));
 }
 
@@ -1061,13 +1061,13 @@ fn constants_match_spec() {
     let s = id.address().to_string();
     assert_eq!(s.len(), 61);
     assert!(s.starts_with("an2"));
-    assert_eq!(agentnet_core::address::INBOX_BUCKETS, 16);
-    assert!(id.inbox_topic().as_str().starts_with("/agentnet/1/inbox-"));
+    assert_eq!(elipsis_core::address::INBOX_BUCKETS, 16);
+    assert!(id.inbox_topic().as_str().starts_with("/elipsis/1/inbox-"));
 }
 
 #[test]
 fn a_certificate_dated_ahead_of_the_clock_is_accepted_only_within_the_skew() {
-    use agentnet_core::crypto::contact::MAX_CREATED_AT_FUTURE_MS;
+    use elipsis_core::crypto::contact::MAX_CREATED_AT_FUTURE_MS;
     assert_eq!(MAX_CREATED_AT_FUTURE_MS, 120_000);
     // a peer whose clock runs 60 s ahead: its fresh certificate is accepted
     let near = Identity::generate_default(NOW + 60_000).unwrap();

@@ -1,4 +1,4 @@
-# agentnet.toml -- PUBLIC mode with the peer allowlist audit kept (own relay on a
+# elipsis.toml -- PUBLIC mode with the peer allowlist audit kept (own relay on a
 # public address or wss edge). See docs/configuration.md and docs/relay-setup.md.
 #
 # The peer allowlist audit is detective, not preventive; the relay's firewall or

@@ -11,15 +11,15 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::str::FromStr;
 
-use agentnet_transport::ContentTopic;
 use data_encoding::BASE32_NOPAD;
+use elipsis_transport::ContentTopic;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::error::AddressError;
 
 /// Domain separation for the address checksum (a typo guard, not a security mechanism).
-pub const ADDRESS_CHECKSUM_DOMAIN: &[u8] = b"agentnet/v2/address-checksum";
+pub const ADDRESS_CHECKSUM_DOMAIN: &[u8] = b"elipsis/v2/address-checksum";
 /// Human-readable prefix of every address of this format.
 pub const ADDRESS_PREFIX: &str = "an2";
 /// Length of the checksum in bytes.
@@ -66,11 +66,11 @@ impl Address {
         u16::from_be_bytes([self.fp[0], self.fp[1]]) % INBOX_BUCKETS
     }
 
-    /// Content topic of this address's inbox: `/agentnet/1/inbox-<hh>/proto`.
+    /// Content topic of this address's inbox: `/elipsis/1/inbox-<hh>/proto`.
     pub fn inbox_topic(&self) -> ContentTopic {
         let b = self.inbox_bucket();
         // The format is statically valid for every bucket value.
-        ContentTopic::new(format!("/agentnet/1/inbox-{b:02x}/proto"))
+        ContentTopic::new(format!("/elipsis/1/inbox-{b:02x}/proto"))
             .expect("inbox topic format is statically valid")
     }
 }
@@ -241,7 +241,7 @@ mod tests {
             let mut f = fp(0);
             f[1] = i;
             let t = Address::from_fingerprint(&f).inbox_topic();
-            assert_eq!(t.as_str().len(), "/agentnet/1/inbox-00/proto".len());
+            assert_eq!(t.as_str().len(), "/elipsis/1/inbox-00/proto".len());
             seen.insert(t.to_string());
         }
         assert_eq!(seen.len(), INBOX_BUCKETS as usize);
@@ -249,7 +249,7 @@ mod tests {
         f[1] = 0x35;
         assert_eq!(
             Address::from_fingerprint(&f).inbox_topic().as_str(),
-            "/agentnet/1/inbox-05/proto"
+            "/elipsis/1/inbox-05/proto"
         );
     }
 

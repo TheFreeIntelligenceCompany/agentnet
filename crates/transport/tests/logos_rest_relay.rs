@@ -4,22 +4,22 @@
 //!
 //! Gated: every topology test is `#[ignore]`d, so a plain `cargo test` reports
 //! them as ignored (never as passed). Run them with
-//! `AGENTNET_RELAY_TESTS=1 cargo test -p agentnet-transport --test logos_rest_relay -- --ignored`.
-//! Running them with `--ignored` but without `AGENTNET_RELAY_TESTS=1` FAILS with a
+//! `ELIPSIS_RELAY_TESTS=1 cargo test -p elipsis-transport --test logos_rest_relay -- --ignored`.
+//! Running them with `--ignored` but without `ELIPSIS_RELAY_TESTS=1` FAILS with a
 //! clear message instead of silently passing. Tests that disturb the topology
 //! (restart containers) are compiled only with the cargo feature `disruptive-tests`
-//! and additionally need `AGENTNET_RELAY_DISRUPTIVE=1`; the workspace-wide
+//! and additionally need `ELIPSIS_RELAY_DISRUPTIVE=1`; the workspace-wide
 //! `-- --ignored` run never includes them.
 #![cfg(feature = "logos-rest")]
 
 use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use agentnet_transport::logos_rest::{LogosRestConfig, LogosRestTransport, NetworkMode};
-use agentnet_transport::{
+use base64::Engine;
+use elipsis_transport::logos_rest::{LogosRestConfig, LogosRestTransport, NetworkMode};
+use elipsis_transport::{
     ContentTopic, FrameSource, HistoryQuery, InboundFrame, Transport, TransportError,
 };
-use base64::Engine;
 
 const NODE_A: &str = "http://127.0.0.1:18641";
 const NODE_B: &str = "http://127.0.0.1:18642";
@@ -32,14 +32,14 @@ static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// topology variable is an error, never a silent pass.
 fn require_relay_env() {
     assert!(
-        std::env::var("AGENTNET_RELAY_TESTS").as_deref() == Ok("1"),
+        std::env::var("ELIPSIS_RELAY_TESTS").as_deref() == Ok("1"),
         "this test needs the local relay topology (spike/relay, `DNS_NS=127.0.0.1 ./scripts/up.sh`): \
-         run with AGENTNET_RELAY_TESTS=1 cargo test ... -- --ignored"
+         run with ELIPSIS_RELAY_TESTS=1 cargo test ... -- --ignored"
     );
 }
 
 fn r1_peer_id() -> String {
-    if let Ok(v) = std::env::var("AGENTNET_R1_PEER_ID") {
+    if let Ok(v) = std::env::var("ELIPSIS_R1_PEER_ID") {
         return v;
     }
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../spike/relay/.env");
@@ -66,7 +66,7 @@ fn unique_topic() -> ContentTopic {
     static N: AtomicU32 = AtomicU32::new(0);
     let n = N.fetch_add(1, Ordering::SeqCst);
     ContentTopic::new(format!(
-        "/agentnet/1/ttest-{:x}{:02x}/proto",
+        "/elipsis/1/ttest-{:x}{:02x}/proto",
         (now_ns() / 1000) & 0xffff_ffff_ffff,
         n
     ))
@@ -190,7 +190,7 @@ async fn subscribe_both(a: &LogosRestTransport, b: &LogosRestTransport, topic: &
 }
 
 #[tokio::test]
-#[ignore = "needs the local relay topology: run with AGENTNET_RELAY_TESTS=1 -- --ignored"]
+#[ignore = "needs the local relay topology: run with ELIPSIS_RELAY_TESTS=1 -- --ignored"]
 async fn a_to_b_and_b_to_a_with_identical_ids_in_live_and_history() {
     require_relay_env();
     let _g = SERIAL.lock().await;
@@ -250,7 +250,7 @@ async fn a_to_b_and_b_to_a_with_identical_ids_in_live_and_history() {
 }
 
 #[tokio::test]
-#[ignore = "needs the local relay topology: run with AGENTNET_RELAY_TESTS=1 -- --ignored"]
+#[ignore = "needs the local relay topology: run with ELIPSIS_RELAY_TESTS=1 -- --ignored"]
 async fn history_paginates_across_pages_and_dedupes_against_live() {
     require_relay_env();
     let _g = SERIAL.lock().await;
@@ -315,7 +315,7 @@ fn payload_of(len: usize) -> Vec<u8> {
 }
 
 #[tokio::test]
-#[ignore = "needs the local relay topology: run with AGENTNET_RELAY_TESTS=1 -- --ignored"]
+#[ignore = "needs the local relay topology: run with ELIPSIS_RELAY_TESTS=1 -- --ignored"]
 async fn max_payload_len_is_accepted_and_delivered_and_one_more_is_rejected_locally() {
     require_relay_env();
     let _g = SERIAL.lock().await;
@@ -393,7 +393,7 @@ async fn max_payload_len_is_accepted_and_delivered_and_one_more_is_rejected_loca
 }
 
 #[tokio::test]
-#[ignore = "needs the local relay topology: run with AGENTNET_RELAY_TESTS=1 -- --ignored"]
+#[ignore = "needs the local relay topology: run with ELIPSIS_RELAY_TESTS=1 -- --ignored"]
 async fn isolation_audit_passes_with_right_allowlist_and_fails_closed_with_wrong_one() {
     require_relay_env();
     let _g = SERIAL.lock().await;
@@ -490,14 +490,14 @@ async fn private_mode_config_rejects_public_ip_and_hostnames() {
 }
 
 fn r1_peer_id_or_dummy() -> String {
-    std::env::var("AGENTNET_R1_PEER_ID").unwrap_or_else(|_| "16Uiu2HAmDummy".to_string())
+    std::env::var("ELIPSIS_R1_PEER_ID").unwrap_or_else(|_| "16Uiu2HAmDummy".to_string())
 }
 
 // ---------------------------------------------------------------------------
 // Disruptive tests: restart containers of the spike topology. Compiled only with
-// `--features disruptive-tests`, #[ignore]d, and they need AGENTNET_RELAY_DISRUPTIVE=1;
+// `--features disruptive-tests`, #[ignore]d, and they need ELIPSIS_RELAY_DISRUPTIVE=1;
 // run them last, only when nobody else is using the topology:
-//   AGENTNET_RELAY_TESTS=1 AGENTNET_RELAY_DISRUPTIVE=1 cargo test -p agentnet-transport \
+//   ELIPSIS_RELAY_TESTS=1 ELIPSIS_RELAY_DISRUPTIVE=1 cargo test -p elipsis-transport \
 //     --features disruptive-tests --test logos_rest_relay -- --ignored --test-threads=1
 // ---------------------------------------------------------------------------
 
@@ -518,8 +518,8 @@ fn docker(args: &[&str]) {
 fn require_disruptive_env() {
     require_relay_env();
     assert!(
-        std::env::var("AGENTNET_RELAY_DISRUPTIVE").as_deref() == Ok("1"),
-        "this test restarts or stops containers of the shared topology: also set AGENTNET_RELAY_DISRUPTIVE=1"
+        std::env::var("ELIPSIS_RELAY_DISRUPTIVE").as_deref() == Ok("1"),
+        "this test restarts or stops containers of the shared topology: also set ELIPSIS_RELAY_DISRUPTIVE=1"
     );
 }
 
@@ -547,7 +547,7 @@ async fn wait_ready(t: &LogosRestTransport) -> Duration {
 /// Not disruptive: if a client lost R1 (it never redials by itself), the adapter must
 /// restore the link through its own redial.
 #[tokio::test]
-#[ignore = "needs the local relay topology: run with AGENTNET_RELAY_TESTS=1 -- --ignored"]
+#[ignore = "needs the local relay topology: run with ELIPSIS_RELAY_TESTS=1 -- --ignored"]
 async fn adapter_redial_restores_a_disconnected_client() {
     require_relay_env();
     let _g = SERIAL.lock().await;
@@ -560,7 +560,7 @@ async fn adapter_redial_restores_a_disconnected_client() {
 
 #[tokio::test]
 #[cfg(feature = "disruptive-tests")]
-#[ignore = "restarts container an-na; needs AGENTNET_RELAY_TESTS=1 AGENTNET_RELAY_DISRUPTIVE=1 and --features disruptive-tests"]
+#[ignore = "restarts container an-na; needs ELIPSIS_RELAY_TESTS=1 ELIPSIS_RELAY_DISRUPTIVE=1 and --features disruptive-tests"]
 async fn node_restart_triggers_transparent_resubscribe() {
     require_disruptive_env();
     let _g = SERIAL.lock().await;
@@ -590,7 +590,7 @@ async fn node_restart_triggers_transparent_resubscribe() {
 
 #[tokio::test]
 #[cfg(feature = "disruptive-tests")]
-#[ignore = "stops container an-r1; needs AGENTNET_RELAY_TESTS=1 AGENTNET_RELAY_DISRUPTIVE=1 and --features disruptive-tests"]
+#[ignore = "stops container an-r1; needs ELIPSIS_RELAY_TESTS=1 ELIPSIS_RELAY_DISRUPTIVE=1 and --features disruptive-tests"]
 async fn r1_down_gives_unavailable_and_history_unavailable() {
     require_disruptive_env();
     let _g = SERIAL.lock().await;
@@ -636,7 +636,7 @@ async fn r1_down_gives_unavailable_and_history_unavailable() {
 // The node REST API has no way to drop a peer, so the foreign peer is a throwaway
 // node container owned by this test and removed (docker rm -f) by a drop guard.
 // an-na is never restarted. Run with the other disruptive tests:
-//   AGENTNET_RELAY_TESTS=1 AGENTNET_RELAY_DISRUPTIVE=1 cargo test -p agentnet-transport \
+//   ELIPSIS_RELAY_TESTS=1 ELIPSIS_RELAY_DISRUPTIVE=1 cargo test -p elipsis-transport \
 //     --features disruptive-tests --test logos_rest_relay -- --ignored
 // ---------------------------------------------------------------------------
 
@@ -649,7 +649,7 @@ mod audit_window {
     const NAME: &str = "an-throwaway";
     const IP: &str = "172.28.66.30";
     const REST: &str = "http://127.0.0.1:18650";
-    const NETWORK: &str = "agentnet-relay_relaynet";
+    const NETWORK: &str = "elipsis-relay_relaynet";
 
     struct Container;
     impl Container {
@@ -692,7 +692,7 @@ mod audit_window {
     }
 
     #[tokio::test]
-    #[ignore = "starts a throwaway node container; needs AGENTNET_RELAY_TESTS=1 AGENTNET_RELAY_DISRUPTIVE=1 and --features disruptive-tests"]
+    #[ignore = "starts a throwaway node container; needs ELIPSIS_RELAY_TESTS=1 ELIPSIS_RELAY_DISRUPTIVE=1 and --features disruptive-tests"]
     async fn publish_audits_peers_immediately_before_sending() {
         require_disruptive_env();
         let _g = SERIAL.lock().await;

@@ -89,9 +89,9 @@ pub(crate) fn build_behaviour(
     );
 
     let agent_version = if is_relay {
-        concat!("agentnet-native-relay/", env!("CARGO_PKG_VERSION"))
+        concat!("elipsis-native-relay/", env!("CARGO_PKG_VERSION"))
     } else {
-        concat!("agentnet-native-client/", env!("CARGO_PKG_VERSION"))
+        concat!("elipsis-native-client/", env!("CARGO_PKG_VERSION"))
     };
     // Disable Identify's address cache (`with_cache_size(0)`) so self-reported
     // peer addresses cannot steer private clients toward public IPs.

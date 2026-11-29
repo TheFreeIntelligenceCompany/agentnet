@@ -4,10 +4,10 @@
 
 use std::path::Path;
 
-use agentnet_core::api::IdentityInfo;
-use agentnet_core::crypto::VerifiedRevocation;
-use agentnet_core::identity::Identity;
-use agentnet_core::{guard, Clock, SystemClock};
+use elipsis_core::api::IdentityInfo;
+use elipsis_core::crypto::VerifiedRevocation;
+use elipsis_core::identity::Identity;
+use elipsis_core::{guard, Clock, SystemClock};
 
 use crate::config::{render_init_config_with_backend, DaemonConfig};
 use crate::datadir::{create_secret_file, ensure_token, DataDir, MAX_SOCKET_PATH};
@@ -113,7 +113,7 @@ pub fn init_data_dir_with_backend(
     let id = Identity::generate(SystemClock.now_ms()).map_err(ident_err)?;
     id.save(&dir.identity(), false).map_err(ident_err)?;
     let peer_id = if native {
-        let (key_hex, pid) = agentnet_transport::waku_native::generate_node_key();
+        let (key_hex, pid) = elipsis_transport::waku_native::generate_node_key();
         create_secret_file(
             &dir.root().join("node.key"),
             format!("{key_hex}\n").as_bytes(),
@@ -160,10 +160,10 @@ pub fn export_identity(
 /// With `replay_guard` (the CLI default) the new store starts in replay-guard
 /// mode: the new directory has no dedupe history, so messages created before the
 /// first start are held instead of delivered until `max_ttl + clock_skew` has
-/// passed or `agentnet doctor --accept-rollback` is run. Pass `false`
+/// passed or `elipsis doctor --accept-rollback` is run. Pass `false`
 /// (`--no-replay-guard`) to skip it, accepting that frames captured before the
-/// import can be accepted again within their TTL. Copying `agentnet.db` and
-/// `agentnet.generation` (daemon stopped) instead preserves the history.
+/// import can be accepted again within their TTL. Copying `elipsis.db` and
+/// `elipsis.generation` (daemon stopped) instead preserves the history.
 pub fn import_identity(
     root: &Path,
     encrypted: &[u8],
@@ -238,7 +238,7 @@ pub fn import_identity_with_options(
         return Err(e);
     }
     let peer_id = if native {
-        let (key_hex, pid) = agentnet_transport::waku_native::generate_node_key();
+        let (key_hex, pid) = elipsis_transport::waku_native::generate_node_key();
         if let Err(e) = create_secret_file(
             &dir.root().join("node.key"),
             format!("{key_hex}\n").as_bytes(),
@@ -295,7 +295,7 @@ pub fn rotate_kem(
         None => match std::fs::read_to_string(dir.config()) {
             Ok(text) => DaemonConfig::parse(&text)?.storage.retention_hours,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => 168,
-            Err(e) => return Err(DaemonError::io("reading agentnet.toml", e)),
+            Err(e) => return Err(DaemonError::io("reading elipsis.toml", e)),
         },
     };
     let mut id = Identity::load(&dir.identity()).map_err(ident_err)?;
@@ -307,7 +307,7 @@ pub fn rotate_kem(
             "this identity has been revoked; rotate-kem is pointless (use a new identity)".into(),
         ));
     }
-    let days = expires_in_days.unwrap_or(agentnet_core::identity::DEFAULT_KEM_VALIDITY_DAYS);
+    let days = expires_in_days.unwrap_or(elipsis_core::identity::DEFAULT_KEM_VALIDITY_DAYS);
     let expiry =
         now.saturating_add(i64::try_from(days.saturating_mul(86_400_000)).unwrap_or(i64::MAX / 2));
     id.rotate_kem_with(now, keep_until, Some(expiry), revoke_previous)
@@ -376,7 +376,7 @@ pub fn show_revocation(root: &Path) -> Result<Option<String>, DaemonError> {
     }
 }
 
-/// `agentnet doctor --accept-rollback`: accept a detected store rollback,
+/// `elipsis doctor --accept-rollback`: accept a detected store rollback,
 /// unknown store history or imported identity so the next start does not hold
 /// older messages (and releases the held ones). Requires the daemon to be
 /// stopped. Returns whether there was anything to accept.
@@ -393,20 +393,20 @@ pub struct MigrateReport {
     /// The new public identity (fresh OpenPGP certificate).
     pub identity: IdentityInfo,
     /// What happened to the store (None when the data directory had no store yet).
-    pub store: Option<agentnet_core::migrate::MigrationReport>,
+    pub store: Option<elipsis_core::migrate::MigrationReport>,
     /// Where the retired identity file was moved (kept for rollback; it holds secrets).
     pub legacy_identity_file: std::path::PathBuf,
 }
 
-/// `agentnet identity migrate` (ADR 0004, lead decision 2): explicit, never run
+/// `elipsis identity migrate` (ADR 0004, lead decision 2): explicit, never run
 /// by `serve`. Generates a fresh OpenPGP identity (an old Ed25519 key is never
 /// reused), moves the retired `identity.json` (and `revocation.json`) aside as
-/// `*.legacy-v1`, and migrates the store (see `agentnet_core::migrate`):
+/// `*.legacy-v1`, and migrates the store (see `elipsis_core::migrate`):
 /// pending old-format messages are failed and listed, old contacts become
 /// unverified legacy entries, inbox history and dedupe state are kept. Requires
 /// the daemon to be stopped. Refuses a data directory that is already migrated.
 pub fn migrate_data_dir(root: &Path) -> Result<MigrateReport, DaemonError> {
-    use agentnet_core::error::IdentityError;
+    use elipsis_core::error::IdentityError;
     let dir = DataDir::new(root);
     dir.check_dir_perms()?;
     let _lock = dir.acquire_lock()?;
@@ -439,7 +439,7 @@ pub fn migrate_data_dir(root: &Path) -> Result<MigrateReport, DaemonError> {
     let _ = std::fs::remove_file(&tmp);
     id.save(&tmp, false).map_err(ident_err)?;
     let store = if dir.db().exists() {
-        match agentnet_core::migrate::migrate_store(&dir.db(), &id.address().to_string(), now) {
+        match elipsis_core::migrate::migrate_store(&dir.db(), &id.address().to_string(), now) {
             Ok(rep) => Some(rep),
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);

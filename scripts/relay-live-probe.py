@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Is LIVE relay NA -> NB and NB -> NA working right now? (independent of AgentNet)
+"""Is LIVE relay NA -> NB and NB -> NA working right now? (independent of Elipsis)
 
 Publishes one probe frame on a throw-away content topic through one client node and polls the other node
 every 100 ms for up to MAX_S seconds. Prints one JSON line with the arrival time per direction (null = not seen).

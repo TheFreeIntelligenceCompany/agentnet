@@ -3,7 +3,7 @@
 import base64, json, time, urllib.parse, sys
 sys.path.insert(0, ".")
 exec(open("probes.py").read().split("out = {}")[0])  # reuse call/pub/poll helpers
-CT = "/agentnet/1/spike-a1-limits2/proto"
+CT = "/elipsis/1/spike-a1-limits2/proto"
 for n in (NA, NB): call("POST", n + "/relay/v1/auto/subscriptions", [CT])
 time.sleep(2)
 res = {}

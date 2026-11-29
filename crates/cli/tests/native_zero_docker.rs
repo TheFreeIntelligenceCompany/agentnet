@@ -1,6 +1,6 @@
 //! End-to-end zero-Docker integration test for the native pure-Rust Waku v2
-//! transport and standalone relay (`agentnet relay serve` + `agentnet init --native`
-//! + `agentnet serve` + full OpenPGP E2E messaging + offline Store v3 recovery).
+//! transport and standalone relay (`elipsis relay serve` + `elipsis init --native`
+//! + `elipsis serve` + full OpenPGP E2E messaging + offline Store v3 recovery).
 
 mod common;
 
@@ -29,7 +29,7 @@ fn zero_docker_native_relay_and_two_agents_end_to_end_with_offline_recovery() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawn agentnet relay serve");
+        .expect("spawn elipsis relay serve");
 
     let mut relay_stdout = BufReader::new(relay.stdout.take().unwrap());
     let mut first_line = String::new();
@@ -57,7 +57,7 @@ fn zero_docker_native_relay_and_two_agents_end_to_end_with_offline_recovery() {
     let addr_a = init_a["address"].as_str().unwrap().to_owned();
     let addr_b = init_b["address"].as_str().unwrap().to_owned();
 
-    // 3. Start both real `agentnet serve` daemons.
+    // 3. Start both real `elipsis serve` daemons.
     let mut serve_a = Command::new(BIN)
         .arg("--data-dir")
         .arg(&a)
@@ -76,7 +76,7 @@ fn zero_docker_native_relay_and_two_agents_end_to_end_with_offline_recovery() {
         .unwrap();
 
     // 4. Wait until both pass `doctor --ready --wait 20` (no sidecar node!).
-    let doc_a = agentnet(&a, &["doctor", "--ready", "--wait", "20"]);
+    let doc_a = elipsis(&a, &["doctor", "--ready", "--wait", "20"]);
     assert_eq!(
         doc_a.status.code(),
         Some(0),
@@ -89,7 +89,7 @@ fn zero_docker_native_relay_and_two_agents_end_to_end_with_offline_recovery() {
         "{}",
         stdout(&doc_a)
     );
-    let doc_b = agentnet(&b, &["doctor", "--ready", "--wait", "20"]);
+    let doc_b = elipsis(&b, &["doctor", "--ready", "--wait", "20"]);
     assert_eq!(
         doc_b.status.code(),
         Some(0),
@@ -193,7 +193,7 @@ fn zero_docker_native_relay_and_two_agents_end_to_end_with_offline_recovery() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let doc_b2 = agentnet(&b, &["doctor", "--ready", "--wait", "20"]);
+    let doc_b2 = elipsis(&b, &["doctor", "--ready", "--wait", "20"]);
     assert_eq!(doc_b2.status.code(), Some(0), "{}", stderr(&doc_b2));
 
     let start3 = Instant::now();

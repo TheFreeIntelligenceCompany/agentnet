@@ -12,7 +12,7 @@ mod fake_agent;
 
 use std::sync::Arc;
 
-use agentnet_mcp::{bind_http, serve_http, serve_stdio, HttpOptions};
+use elipsis_mcp::{bind_http, serve_http, serve_stdio, HttpOptions};
 use fake_agent::FakeAgent;
 use tokio_util::sync::CancellationToken;
 
@@ -38,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     for i in 0..seed {
         agent.push_inbox(fake_agent::BOB, &format!("seed-{i}"), Some("seeded"));
     }
-    let api: Arc<dyn agentnet_core::api::AgentApi> = agent;
+    let api: Arc<dyn elipsis_core::api::AgentApi> = agent;
     match mode.as_str() {
         "stdio" => {
             tracing::info!("starting stdio server");

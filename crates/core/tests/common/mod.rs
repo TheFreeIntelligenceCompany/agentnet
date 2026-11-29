@@ -5,19 +5,19 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agentnet_core::api::{
+use async_trait::async_trait;
+use elipsis_core::api::{
     AddContactRequest, AgentApi, ApiError, ErrorCode, ReadInboxRequest, SendMessageRequest,
     SendMessageResponse,
 };
-use agentnet_core::config::{NodeConfig, UnknownSenders};
-use agentnet_core::identity::Identity;
-use agentnet_core::{Clock, Node, NodeOptions};
-use agentnet_transport::mock::{MockClock, MockNetwork, MockTransport};
-use agentnet_transport::{
+use elipsis_core::config::{NodeConfig, UnknownSenders};
+use elipsis_core::identity::Identity;
+use elipsis_core::{Clock, Node, NodeOptions};
+use elipsis_transport::mock::{MockClock, MockNetwork, MockTransport};
+use elipsis_transport::{
     ContentTopic, HistoryPage, HistoryQuery, InboundFrame, PublishReceipt, Transport,
     TransportError, TransportStatus,
 };
-use async_trait::async_trait;
 use tokio::sync::Notify;
 
 pub const MS: i64 = 1_000;
@@ -230,7 +230,7 @@ impl Agent {
         self.node.send_message(req).await.unwrap_err()
     }
 
-    pub async fn inbox(&self) -> Vec<agentnet_core::api::InboxRecord> {
+    pub async fn inbox(&self) -> Vec<elipsis_core::api::InboxRecord> {
         self.node
             .read_inbox(ReadInboxRequest {
                 limit: Some(200),
@@ -241,7 +241,7 @@ impl Agent {
             .records
     }
 
-    pub async fn state(&self, id: &str) -> agentnet_core::api::DeliveryState {
+    pub async fn state(&self, id: &str) -> elipsis_core::api::DeliveryState {
         self.node.get_message_status(id.into()).await.unwrap().state
     }
 

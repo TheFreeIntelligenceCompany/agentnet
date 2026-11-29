@@ -1,4 +1,4 @@
-//! The `agentnet` command line.
+//! The `elipsis` command line.
 //!
 //! Logs go to stderr (never stdout). Human output is the default; `--json`
 //! prints one machine-readable JSON document per command (`events tail` prints
@@ -13,16 +13,16 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use agentnet_core::api::*;
-use agentnet_daemon::datadir::read_secret_file;
-use agentnet_daemon::error::DaemonError;
-use agentnet_daemon::{offline, Daemon, EventStream, RemoteAgent};
 use args::*;
 use clap::Parser;
+use elipsis_core::api::*;
+use elipsis_daemon::datadir::read_secret_file;
+use elipsis_daemon::error::DaemonError;
+use elipsis_daemon::{offline, Daemon, EventStream, RemoteAgent};
 use serde::Serialize;
 use serde_json::json;
 
-/// Exit codes (also printed in `agentnet --help`).
+/// Exit codes (also printed in `elipsis --help`).
 pub mod exit {
     pub const OK: i32 = 0;
     pub const ERROR: i32 = 1;
@@ -85,15 +85,15 @@ type CliResult<T> = Result<T, CliError>;
 
 fn default_data_dir() -> PathBuf {
     match std::env::var_os("HOME") {
-        Some(h) => PathBuf::from(h).join(".agentnet"),
-        None => PathBuf::from(".agentnet"),
+        Some(h) => PathBuf::from(h).join(".elipsis"),
+        None => PathBuf::from(".elipsis"),
     }
 }
 
 fn init_tracing() {
     use tracing_subscriber::EnvFilter;
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
-    // Logs go to stderr only: for `agentnet mcp`, stdout carries protocol frames.
+    // Logs go to stderr only: for `elipsis mcp`, stdout carries protocol frames.
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
@@ -264,9 +264,9 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 if rep.peers_missing {
                     s.push_str(&format!(
                         "\nWARNING: no peers configured. Private mode needs at least one static peer:\n\
-                         1. Add `peers = [\"/ip4/<ip>/tcp/60000/p2p/<peerId>\"]` to {} (see `agentnet relay print-config`).\n\
+                         1. Add `peers = [\"/ip4/<ip>/tcp/60000/p2p/<peerId>\"]` to {} (see `elipsis relay print-config`).\n\
                          2. Next: {}",
-                        dir.join("agentnet.toml").display(),
+                        dir.join("elipsis.toml").display(),
                         render::cmd(&dir, "serve")
                     ));
                 } else {
@@ -278,7 +278,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
         Command::Serve => {
             let d = Daemon::start(&dir).await?;
             eprintln!(
-                "agentnet daemon running for {} (socket {}); stop with Ctrl-C or SIGTERM",
+                "elipsis daemon running for {} (socket {}); stop with Ctrl-C or SIGTERM",
                 d.node().address(),
                 d.socket_path().display()
             );
@@ -302,7 +302,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 let d = Daemon::start(&dir).await?;
                 let api = d.api();
                 let r = tokio::select! {
-                    r = agentnet_mcp::serve_stdio(api) => Some(r),
+                    r = elipsis_mcp::serve_stdio(api) => Some(r),
                     _ = d.shutdown_requested() => None,
                 };
                 d.shutdown().await;
@@ -310,7 +310,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     r.map_err(|e| CliError::other(e.to_string()))?;
                 }
             } else {
-                agentnet_mcp::serve_stdio(Arc::new(remote()))
+                elipsis_mcp::serve_stdio(Arc::new(remote()))
                     .await
                     .map_err(|e| CliError::other(e.to_string()))?;
             }
@@ -377,12 +377,12 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     if no_replay_guard {
                         s.push_str("\nWARNING: --no-replay-guard: this directory has no dedupe history; frames captured before the import can be accepted again within their TTL.");
                     } else {
-                        s.push_str(&format!("\nReplay guard: messages created before the first start are held until max_ttl + clock_skew has passed (or `{}`). To keep dedupe history, copy agentnet.db and agentnet.generation instead.", render::cmd(&dir, "doctor --accept-rollback")));
+                        s.push_str(&format!("\nReplay guard: messages created before the first start are held until max_ttl + clock_skew has passed (or `{}`). To keep dedupe history, copy elipsis.db and elipsis.generation instead.", render::cmd(&dir, "doctor --accept-rollback")));
                     }
                     if rep.peers_missing {
                         s.push_str(&format!(
                             "\nNo peers configured: edit {} before `{}`.",
-                            dir.join("agentnet.toml").display(),
+                            dir.join("elipsis.toml").display(),
                             render::cmd(&dir, "serve")
                         ));
                     }
@@ -404,7 +404,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                             " The previous subkey was retired and keeps decrypting until the retention window ends.",
                         );
                     }
-                    s.push_str(&format!("\nAt the next `agentnet serve` every Trusted contact is sent the new certificate (they merge it); you can also give it to peers directly:\n{}", i.contact_record));
+                    s.push_str(&format!("\nAt the next `elipsis serve` every Trusted contact is sent the new certificate (they merge it); you can also give it to peers directly:\n{}", i.contact_record));
                     s
                 });
             }
@@ -473,7 +473,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 let v = json!({"address": r.identity.agent_id, "revocation": r.document});
                 emit(json, &v, |_| {
                     format!(
-                        "Revoked {}. This is irreversible for this address; the daemon now sends nothing except this revocation notice, which goes to every Trusted contact at the next `agentnet serve`.\nIt reaches only contacts that are reachable within the TTL/retry limits or that get it out of band; there is no global revocation list. Distribute it:\n{}",
+                        "Revoked {}. This is irreversible for this address; the daemon now sends nothing except this revocation notice, which goes to every Trusted contact at the next `elipsis serve`.\nIt reaches only contacts that are reachable within the TTL/retry limits or that get it out of band; there is no global revocation list. Distribute it:\n{}",
                         r.identity.agent_id, r.document
                     )
                 });
@@ -999,7 +999,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 emit(json, &cfg, relay::render_text);
             }
             RelayCmd::Keygen => {
-                let (hex_key, peer_id) = agentnet_transport::waku_native::generate_node_key();
+                let (hex_key, peer_id) = elipsis_transport::waku_native::generate_node_key();
                 let v = json!({"node_key_hex": hex_key, "peer_id": peer_id.to_string()});
                 emit(json, &v, |_| {
                     format!("Peer ID: {peer_id}\nNode key (keep secret, mode 0600):\n{hex_key}")
@@ -1024,13 +1024,13 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 // Fail closed on non-loopback listen addresses without --allow-peer
                 // unless the operator explicitly opted into --open.
                 let has_non_loopback = listen_addrs.iter().any(|a| {
-                    agentnet_transport::waku_native::multiaddr_str_is_loopback(a) == Some(false)
+                    elipsis_transport::waku_native::multiaddr_str_is_loopback(a) == Some(false)
                 });
                 if has_non_loopback && allow_peer.is_empty() && !open {
                     return Err(CliError::new(
                         exit::INVALID,
                         "invalid_argument",
-                        "refusing to listen on a non-loopback address without --allow-peer <PEER_ID> (fail-closed default); pass --allow-peer for each authorized agent peer ID (printed by `agentnet init --native`), or pass --open to explicitly admit any peer matching cluster/shard",
+                        "refusing to listen on a non-loopback address without --allow-peer <PEER_ID> (fail-closed default); pass --allow-peer for each authorized agent peer ID (printed by `elipsis init --native`), or pass --open to explicitly admit any peer matching cluster/shard",
                     ));
                 }
                 let (_relay_lock, node_key_hex, store_db_path) = if memory_only {
@@ -1055,7 +1055,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     (None, key, None)
                 } else {
                     let rdir = relay_dir.unwrap_or_else(|| dir.join("relay"));
-                    let dd = agentnet_daemon::DataDir::new(&rdir);
+                    let dd = elipsis_daemon::DataDir::new(&rdir);
                     dd.create_private()?;
                     let lock = dd.acquire_lock()?;
                     let key_hex = match node_key_file {
@@ -1089,8 +1089,8 @@ async fn run(cli: Cli) -> CliResult<i32> {
                                     .trim()
                                     .to_owned()
                             } else {
-                                let (k, _) = agentnet_transport::waku_native::generate_node_key();
-                                agentnet_daemon::datadir::create_secret_file(
+                                let (k, _) = elipsis_transport::waku_native::generate_node_key();
+                                elipsis_daemon::datadir::create_secret_file(
                                     &key_path,
                                     format!("{k}\n").as_bytes(),
                                 )?;
@@ -1101,7 +1101,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     (Some(lock), Some(key_hex), Some(rdir.join("store.sqlite3")))
                 };
 
-                let cfg = agentnet_transport::waku_native::NativeRelayConfig {
+                let cfg = elipsis_transport::waku_native::NativeRelayConfig {
                     listen_addrs,
                     cluster_id,
                     shard: 0,
@@ -1112,7 +1112,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     retention_capacity,
                     ..Default::default()
                 };
-                let relay = agentnet_transport::waku_native::NativeWakuRelay::start(cfg)
+                let relay = elipsis_transport::waku_native::NativeWakuRelay::start(cfg)
                     .await
                     .map_err(|e| CliError::new(exit::UNAVAILABLE, "unavailable", e.to_string()))?;
                 let addrs = relay.multiaddrs();

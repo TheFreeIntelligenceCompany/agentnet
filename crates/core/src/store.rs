@@ -200,7 +200,7 @@ CREATE INDEX adverts_address ON adverts (address);
 
 /// v3 -> v4 (ADR 0004, OpenPGP cutover): contacts of the retired `an1` format
 /// are kept as unverified legacy entries that cannot be sent to. They are
-/// filled by `agentnet identity migrate` (see `crate::migrate`); a fresh
+/// filled by `elipsis identity migrate` (see `crate::migrate`); a fresh
 /// database never has rows here.
 const SCHEMA_V4: &str = "
 CREATE TABLE legacy_contacts (

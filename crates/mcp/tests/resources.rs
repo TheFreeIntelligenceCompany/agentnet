@@ -1,11 +1,11 @@
 mod common;
 
-use agentnet_core::api::{ApiError, ErrorCode};
-use agentnet_mcp::{dto::*, uris::percent_encode};
 use common::{
     fake_agent::{BOB, ECHO_ADDRESS, SELF_ADDRESS},
     Duplex, Mode, *,
 };
+use elipsis_core::api::{ApiError, ErrorCode};
+use elipsis_mcp::{dto::*, uris::percent_encode};
 use rmcp::{model::*, service::ServiceError};
 use serde_json::{json, Value};
 
@@ -25,10 +25,10 @@ async fn lists_resources_and_templates() {
     assert_eq!(
         uris,
         [
-            "agentnet://identity",
-            "agentnet://inbox",
-            "agentnet://outbox",
-            "agentnet://triggers"
+            "elipsis://identity",
+            "elipsis://inbox",
+            "elipsis://outbox",
+            "elipsis://triggers"
         ]
     );
     for r in &resources {
@@ -38,11 +38,11 @@ async fn lists_resources_and_templates() {
     let templates = d.client.list_all_resource_templates().await.unwrap();
     let t: Vec<_> = templates.iter().map(|t| t.uri_template.as_str()).collect();
     assert!(
-        t.contains(&"agentnet://conversations/{id}{?cursor,limit}"),
+        t.contains(&"elipsis://conversations/{id}{?cursor,limit}"),
         "{t:?}"
     );
-    assert!(t.contains(&"agentnet://inbox{?cursor,limit}"));
-    assert!(t.contains(&"agentnet://outbox{?cursor,limit}"));
+    assert!(t.contains(&"elipsis://inbox{?cursor,limit}"));
+    assert!(t.contains(&"elipsis://outbox{?cursor,limit}"));
 }
 
 #[tokio::test]
@@ -50,11 +50,11 @@ async fn reads_are_uncacheable_json_documents() {
     let d = Duplex::start(Mode::Discover).await;
     d.agent.push_inbox(BOB, "hello", Some("c1"));
     for uri in [
-        "agentnet://identity",
-        "agentnet://inbox",
-        "agentnet://outbox",
-        "agentnet://triggers",
-        "agentnet://conversations/c1",
+        "elipsis://identity",
+        "elipsis://inbox",
+        "elipsis://outbox",
+        "elipsis://triggers",
+        "elipsis://conversations/c1",
     ] {
         let result = d
             .peer()
@@ -86,7 +86,7 @@ async fn resource_documents_have_the_documented_shape() {
     let d = Duplex::start(Mode::Discover).await;
     let peer = d.peer();
     let id: IdentityOutput =
-        serde_json::from_value(read_json(peer, "agentnet://identity").await.unwrap()).unwrap();
+        serde_json::from_value(read_json(peer, "elipsis://identity").await.unwrap()).unwrap();
     assert_eq!(id.agent_id, SELF_ADDRESS);
 
     d.agent.push_inbox(BOB, "in-1", Some("conv-x"));
@@ -98,19 +98,19 @@ async fn resource_documents_have_the_documented_shape() {
     .await;
 
     let inbox: ReadInboxOutput =
-        serde_json::from_value(read_json(peer, "agentnet://inbox").await.unwrap()).unwrap();
+        serde_json::from_value(read_json(peer, "elipsis://inbox").await.unwrap()).unwrap();
     assert_eq!(inbox.records.len(), 1);
     assert_eq!(inbox.records[0].body, "in-1");
     assert!(inbox.next_cursor.is_some());
 
     let outbox: OutboxPageOutput =
-        serde_json::from_value(read_json(peer, "agentnet://outbox").await.unwrap()).unwrap();
+        serde_json::from_value(read_json(peer, "elipsis://outbox").await.unwrap()).unwrap();
     assert_eq!(outbox.records.len(), 1);
     assert_eq!(outbox.records[0].status.message_id, sent.message_id);
     assert_eq!(outbox.records[0].body, "out-1");
 
     let conv: ConversationPageOutput = serde_json::from_value(
-        read_json(peer, "agentnet://conversations/conv-x")
+        read_json(peer, "elipsis://conversations/conv-x")
             .await
             .unwrap(),
     )
@@ -123,7 +123,7 @@ async fn resource_documents_have_the_documented_shape() {
 
     call_ok::<TriggerOutput>(peer, "create_trigger", json!({"target_session": "s1"})).await;
     let triggers: ListTriggersOutput =
-        serde_json::from_value(read_json(peer, "agentnet://triggers").await.unwrap()).unwrap();
+        serde_json::from_value(read_json(peer, "elipsis://triggers").await.unwrap()).unwrap();
     assert_eq!(triggers.triggers.len(), 1);
 }
 
@@ -138,8 +138,8 @@ async fn inbox_pagination_by_cursor_in_the_uri() {
     let mut pages = 0;
     loop {
         let uri = match &cursor {
-            None => "agentnet://inbox?limit=10".to_string(),
-            Some(c) => format!("agentnet://inbox?cursor={}&limit=10", percent_encode(c)),
+            None => "elipsis://inbox?limit=10".to_string(),
+            Some(c) => format!("elipsis://inbox?cursor={}&limit=10", percent_encode(c)),
         };
         let page: ReadInboxOutput =
             serde_json::from_value(read_json(d.peer(), &uri).await.unwrap()).unwrap();
@@ -162,14 +162,14 @@ async fn inbox_pagination_by_cursor_in_the_uri() {
     );
 
     // Resuming from the last cursor yields only newer records.
-    let last = read_json(d.peer(), "agentnet://inbox?limit=200")
+    let last = read_json(d.peer(), "elipsis://inbox?limit=200")
         .await
         .unwrap();
     let resume = last["next_cursor"].as_str().unwrap().to_string();
     d.agent.push_inbox(BOB, "late", None);
     let after = read_json(
         d.peer(),
-        &format!("agentnet://inbox?cursor={}", percent_encode(&resume)),
+        &format!("elipsis://inbox?cursor={}", percent_encode(&resume)),
     )
     .await
     .unwrap();
@@ -194,16 +194,16 @@ async fn outbox_and_conversation_pagination() {
         )
         .await;
     }
-    let p1 = read_json(peer, "agentnet://outbox?limit=2").await.unwrap();
+    let p1 = read_json(peer, "elipsis://outbox?limit=2").await.unwrap();
     assert_eq!(p1["records"].as_array().unwrap().len(), 2);
     assert_eq!(p1["has_more"], true);
     let c = percent_encode(p1["next_cursor"].as_str().unwrap());
-    let p2 = read_json(peer, &format!("agentnet://outbox?limit=2&cursor={c}"))
+    let p2 = read_json(peer, &format!("elipsis://outbox?limit=2&cursor={c}"))
         .await
         .unwrap();
     assert_eq!(p2["records"][0]["body"], "o2");
 
-    let p1 = read_json(peer, "agentnet://conversations/cv?limit=3")
+    let p1 = read_json(peer, "elipsis://conversations/cv?limit=3")
         .await
         .unwrap();
     assert_eq!(p1["entries"].as_array().unwrap().len(), 3);
@@ -211,7 +211,7 @@ async fn outbox_and_conversation_pagination() {
     let c = percent_encode(p1["next_cursor"].as_str().unwrap());
     let p2 = read_json(
         peer,
-        &format!("agentnet://conversations/cv?limit=3&cursor={c}"),
+        &format!("elipsis://conversations/cv?limit=3&cursor={c}"),
     )
     .await
     .unwrap();
@@ -223,11 +223,11 @@ async fn outbox_and_conversation_pagination() {
 async fn unknown_uri_is_the_standard_not_found_error() {
     let d = Duplex::start(Mode::Discover).await;
     for uri in [
-        "agentnet://nope",
-        "agentnet://inbox/",
-        "agentnet://conversations/",
-        "agentnet://conversations/a%20b",
-        "agentnet://conversations/a/b",
+        "elipsis://nope",
+        "elipsis://inbox/",
+        "elipsis://conversations/",
+        "elipsis://conversations/a%20b",
+        "elipsis://conversations/a/b",
         "file:///etc/passwd",
         "other://inbox",
     ] {
@@ -246,7 +246,7 @@ async fn unknown_uri_is_the_standard_not_found_error() {
     let err = d
         .peer()
         .read_resource(ReadResourceRequestParams::new(
-            "agentnet://conversations/ghost",
+            "elipsis://conversations/ghost",
         ))
         .await
         .unwrap_err();
@@ -259,7 +259,7 @@ async fn legacy_clients_get_the_legacy_not_found_code() {
     let d = Duplex::start(Mode::Initialize(ProtocolVersion::V_2025_11_25)).await;
     let err = d
         .peer()
-        .read_resource(ReadResourceRequestParams::new("agentnet://nope"))
+        .read_resource(ReadResourceRequestParams::new("elipsis://nope"))
         .await
         .unwrap_err();
     // Pre-2026-07-28 revisions defined resource-not-found as -32002.
@@ -270,18 +270,18 @@ async fn legacy_clients_get_the_legacy_not_found_code() {
 async fn invalid_query_arguments_are_invalid_params() {
     let d = Duplex::start(Mode::Discover).await;
     for uri in [
-        "agentnet://inbox?limit=0",
-        "agentnet://inbox?limit=201",
-        "agentnet://inbox?limit=ten",
-        "agentnet://inbox?cursor=",
-        "agentnet://inbox?cursor=a%ZZ",
-        "agentnet://inbox?cursor=a&cursor=b",
-        "agentnet://inbox?unknown=1",
-        "agentnet://identity?limit=1",
-        "agentnet://conversations/x?limit=0",
+        "elipsis://inbox?limit=0",
+        "elipsis://inbox?limit=201",
+        "elipsis://inbox?limit=ten",
+        "elipsis://inbox?cursor=",
+        "elipsis://inbox?cursor=a%ZZ",
+        "elipsis://inbox?cursor=a&cursor=b",
+        "elipsis://inbox?unknown=1",
+        "elipsis://identity?limit=1",
+        "elipsis://conversations/x?limit=0",
         // Engine-side cursor parse failure (fake: not `c<seq>`).
-        "agentnet://inbox?cursor=garbage",
-        "agentnet://outbox?cursor=garbage",
+        "elipsis://inbox?cursor=garbage",
+        "elipsis://outbox?cursor=garbage",
     ] {
         let err = d
             .peer()
@@ -310,7 +310,7 @@ async fn engine_errors_on_resource_reads_map_to_standard_codes() {
             .set_failure(Some(ApiError::new(code, "sanitized message")));
         let err = d
             .peer()
-            .read_resource(ReadResourceRequestParams::new("agentnet://inbox"))
+            .read_resource(ReadResourceRequestParams::new("elipsis://inbox"))
             .await
             .unwrap_err();
         let (rpc_code, data) = rpc(&err);
@@ -324,7 +324,7 @@ async fn capabilities_and_server_info() {
     let d = Duplex::start(Mode::Discover).await;
     let info = d.client.peer_info().expect("server info");
     let v = serde_json::to_value(&*info).unwrap();
-    assert_eq!(v["serverInfo"]["name"], "agentnet");
+    assert_eq!(v["serverInfo"]["name"], "elipsis");
     assert_eq!(v["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
     let caps = &v["capabilities"];
     assert!(caps["tools"].is_object(), "{caps}");

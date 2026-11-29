@@ -1,29 +1,29 @@
-//! `agentnet://` resource URIs: parsing, canonical forms and subscription rules.
+//! `elipsis://` resource URIs: parsing, canonical forms and subscription rules.
 //!
 //! ```text
-//! agentnet://identity
-//! agentnet://inbox{?cursor,limit}
-//! agentnet://outbox{?cursor,limit}
-//! agentnet://triggers
-//! agentnet://conversations/{id}{?cursor,limit}
+//! elipsis://identity
+//! elipsis://inbox{?cursor,limit}
+//! elipsis://outbox{?cursor,limit}
+//! elipsis://triggers
+//! elipsis://conversations/{id}{?cursor,limit}
 //! ```
 //!
 //! Query values are percent-decoded (`+` is a literal plus, not a space, because
 //! cursors may be base64). Unknown or duplicate query parameters are rejected.
 
-use agentnet_core::api::ChangeHint;
+use elipsis_core::api::ChangeHint;
 
 use crate::limits::{is_valid_cursor, is_valid_uri_id, MAX_LIMIT, MIN_LIMIT};
 
-pub const IDENTITY_URI: &str = "agentnet://identity";
-pub const INBOX_URI: &str = "agentnet://inbox";
-pub const OUTBOX_URI: &str = "agentnet://outbox";
-pub const TRIGGERS_URI: &str = "agentnet://triggers";
-pub const CONVERSATIONS_PREFIX: &str = "agentnet://conversations/";
+pub const IDENTITY_URI: &str = "elipsis://identity";
+pub const INBOX_URI: &str = "elipsis://inbox";
+pub const OUTBOX_URI: &str = "elipsis://outbox";
+pub const TRIGGERS_URI: &str = "elipsis://triggers";
+pub const CONVERSATIONS_PREFIX: &str = "elipsis://conversations/";
 
-pub const INBOX_TEMPLATE: &str = "agentnet://inbox{?cursor,limit}";
-pub const OUTBOX_TEMPLATE: &str = "agentnet://outbox{?cursor,limit}";
-pub const CONVERSATION_TEMPLATE: &str = "agentnet://conversations/{id}{?cursor,limit}";
+pub const INBOX_TEMPLATE: &str = "elipsis://inbox{?cursor,limit}";
+pub const OUTBOX_TEMPLATE: &str = "elipsis://outbox{?cursor,limit}";
+pub const CONVERSATION_TEMPLATE: &str = "elipsis://conversations/{id}{?cursor,limit}";
 
 /// Page parameters carried in a resource URI query.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -225,14 +225,14 @@ mod tests {
         assert_eq!(parse(IDENTITY_URI), Ok(ResourceRef::Identity));
         assert_eq!(parse(TRIGGERS_URI), Ok(ResourceRef::Triggers));
         assert_eq!(
-            parse("agentnet://inbox"),
+            parse("elipsis://inbox"),
             Ok(ResourceRef::Inbox(PageParams::default()))
         );
     }
 
     #[test]
     fn parses_query_and_decodes() {
-        let r = parse("agentnet://inbox?cursor=a%3Db%2Bc&limit=10").unwrap();
+        let r = parse("elipsis://inbox?cursor=a%3Db%2Bc&limit=10").unwrap();
         assert_eq!(
             r,
             ResourceRef::Inbox(PageParams {
@@ -245,14 +245,14 @@ mod tests {
     #[test]
     fn rejects_bad_queries() {
         for bad in [
-            "agentnet://inbox?limit=0",
-            "agentnet://inbox?limit=201",
-            "agentnet://inbox?limit=x",
-            "agentnet://inbox?cursor=",
-            "agentnet://inbox?cursor=%zz",
-            "agentnet://inbox?cursor=a&cursor=b",
-            "agentnet://inbox?bogus=1",
-            "agentnet://identity?limit=1",
+            "elipsis://inbox?limit=0",
+            "elipsis://inbox?limit=201",
+            "elipsis://inbox?limit=x",
+            "elipsis://inbox?cursor=",
+            "elipsis://inbox?cursor=%zz",
+            "elipsis://inbox?cursor=a&cursor=b",
+            "elipsis://inbox?bogus=1",
+            "elipsis://identity?limit=1",
         ] {
             assert!(matches!(parse(bad), Err(UriError::Invalid(_))), "{bad}");
         }
@@ -261,15 +261,15 @@ mod tests {
     #[test]
     fn unknown_uris_are_not_found() {
         for bad in [
-            "agentnet://",
-            "agentnet://nope",
-            "agentnet://inbox/",
-            "agentnet://conversations/",
-            "agentnet://conversations/a/b",
-            "agentnet://conversations/a b",
-            "agentnet://inbox#frag",
+            "elipsis://",
+            "elipsis://nope",
+            "elipsis://inbox/",
+            "elipsis://conversations/",
+            "elipsis://conversations/a/b",
+            "elipsis://conversations/a b",
+            "elipsis://inbox#frag",
             "file:///etc/passwd",
-            "agentnet://conversations/%2e%2e",
+            "elipsis://conversations/%2e%2e",
         ] {
             assert_eq!(parse(bad), Err(UriError::NotFound), "{bad}");
         }
@@ -278,10 +278,10 @@ mod tests {
     #[test]
     fn subscribable_rules() {
         assert!(is_subscribable(INBOX_URI));
-        assert!(is_subscribable("agentnet://conversations/abc-1"));
-        assert!(!is_subscribable("agentnet://inbox?cursor=x"));
-        assert!(!is_subscribable("agentnet://conversations/"));
-        assert!(!is_subscribable("agentnet://other"));
+        assert!(is_subscribable("elipsis://conversations/abc-1"));
+        assert!(!is_subscribable("elipsis://inbox?cursor=x"));
+        assert!(!is_subscribable("elipsis://conversations/"));
+        assert!(!is_subscribable("elipsis://other"));
     }
 
     #[test]
@@ -293,7 +293,7 @@ mod tests {
                 conversation_id: "c1".into()
             })
             .as_deref(),
-            Some("agentnet://conversations/c1")
+            Some("elipsis://conversations/c1")
         );
         assert_eq!(
             hint_uri(&ChangeHint::Conversation {

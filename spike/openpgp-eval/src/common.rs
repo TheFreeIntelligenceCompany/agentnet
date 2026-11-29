@@ -1,4 +1,4 @@
-//! Shared, library-independent glue: the AgentNet-like payload and a tiny argument parser.
+//! Shared, library-independent glue: the Elipsis-like payload and a tiny argument parser.
 //! Nothing here is cryptographic.
 #![allow(dead_code)]
 
@@ -7,7 +7,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// An AgentNet-like application payload. In the OpenPGP design this JSON is the *body* of the
+/// An Elipsis-like application payload. In the OpenPGP design this JSON is the *body* of the
 /// literal data packet; the sender and recipient fields are application-level claims that the
 /// receiver must check against the cryptographically verified signer / own certificate.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -68,7 +68,7 @@ pub fn make_payload(sender: &str, recipient: &str, body_len: usize) -> Vec<u8> {
     serde_json::to_vec(&p).unwrap()
 }
 
-/// Application-level checks that stay with AgentNet whatever the crypto layer is.
+/// Application-level checks that stay with Elipsis whatever the crypto layer is.
 pub fn check_payload(bytes: &[u8], signer: &str, me: &str, now: i64) -> Result<Payload> {
     let p: Payload =
         serde_json::from_slice(bytes).map_err(|e| anyhow!("payload not valid: {e}"))?;

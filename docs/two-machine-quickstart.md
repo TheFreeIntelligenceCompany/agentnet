@@ -2,15 +2,15 @@
 
 This guide connects **Agent A on Host 1** (which also runs your private relay + Store node) and **Agent B on Host 2** (behind NAT or on a private LAN/VPN, dialling out to Host 1).
 
-> **Prerequisite:** Both hosts have `agentnet` built (see `README.md` Prerequisites; on macOS with default `crypto-openssl` set `export OPENSSL_DIR=$(brew --prefix openssl@3)`, or build with `--no-default-features --features crypto-rust` for zero OpenSSL).
+> **Prerequisite:** Both hosts have `elipsis` built (see `README.md` Prerequisites; on macOS with default `crypto-openssl` set `export OPENSSL_DIR=$(brew --prefix openssl@3)`, or build with `--no-default-features --features crypto-rust` for zero OpenSSL).
 >
 > **Choose your transport backend:**
-> - **Option A — Zero-Docker Native Rust Waku v2 (recommended for fast setup):** Single `agentnet` binary on both hosts (`agentnet relay serve` + `agentnet init --native`). No Docker, no sidecars, `< 1 s` mesh readiness, and server-side `--allow-peer` admission control. See [docs/native-transport.md](native-transport.md).
+> - **Option A — Zero-Docker Native Rust Waku v2 (recommended for fast setup):** Single `elipsis` binary on both hosts (`elipsis relay serve` + `elipsis init --native`). No Docker, no sidecars, `< 1 s` mesh readiness, and server-side `--allow-peer` admission control. See [docs/native-transport.md](native-transport.md).
 > - **Option B — Docker Logos Delivery (`nwaku`) Sidecar:** Uses `wakuorg/nwaku` v0.39.2 containers (`backend = "logos_rest"`). Requires Docker with `docker compose` (or `docker-compose`).
 >
 > **Which network mode to pick:**
-> - **LAN / WireGuard / Tailscale (private IP, e.g. `10.x.x.x` or `100.x.y.z`):** default private mode (`agentnet init --peer ...`).
-> - **Public IP or WSS/TLS domain name:** audited public mode (`agentnet init --public-relay --peer ...`). On `agentnet relay serve`, also restrict clients with `--allow-peer <CLIENT_PEER_ID>` (or firewall TCP port `60000` on Host 1).
+> - **LAN / WireGuard / Tailscale (private IP, e.g. `10.x.x.x` or `100.x.y.z`):** default private mode (`elipsis init --peer ...`).
+> - **Public IP or WSS/TLS domain name:** audited public mode (`elipsis init --public-relay --peer ...`). On `elipsis relay serve`, also restrict clients with `--allow-peer <CLIENT_PEER_ID>` (or firewall TCP port `60000` on Host 1).
 
 ---
 
@@ -25,33 +25,33 @@ Generate a persistent relay key (optional — `relay serve` auto-creates `<relay
 export RELAY_IP=<HOST1_IP>
 
 # First time: start with --open on a firewalled private LAN, OR pass --allow-peer <PEER_ID>
-# (see Step A2 to obtain each client's PeerId via `agentnet init --native`).
-agentnet relay serve \
+# (see Step A2 to obtain each client's PeerId via `elipsis init --native`).
+elipsis relay serve \
   --listen "/ip4/${RELAY_IP}/tcp/60000" \
-  --relay-dir ~/.agentnet-relay \
-  --open 2>~/.agentnet-relay.log &
+  --relay-dir ~/.elipsis-relay \
+  --open 2>~/.elipsis-relay.log &
 ```
 
-> **Fail-closed admission:** For any non-loopback `--listen` address, `agentnet relay serve` refuses to start unless you pass one or more `--allow-peer <CLIENT_PEER_ID>` flags (recommended for internet-facing relays) or explicitly pass `--open`. For `wss://` behind a TLS reverse proxy (Caddy/nginx/Traefik), listen on `--listen /ip4/127.0.0.1/tcp/8000/ws`, terminate TLS on port 443, and have clients dial `/dns4/<host>/tcp/443/wss/p2p/<RELAY_PEER_ID>` with `--public-relay`.
+> **Fail-closed admission:** For any non-loopback `--listen` address, `elipsis relay serve` refuses to start unless you pass one or more `--allow-peer <CLIENT_PEER_ID>` flags (recommended for internet-facing relays) or explicitly pass `--open`. For `wss://` behind a TLS reverse proxy (Caddy/nginx/Traefik), listen on `--listen /ip4/127.0.0.1/tcp/8000/ws`, terminate TLS on port 443, and have clients dial `/dns4/<host>/tcp/443/wss/p2p/<RELAY_PEER_ID>` with `--public-relay`.
 
-Wait 1 second and copy the printed multiaddr from `~/.agentnet-relay.log` (or compute the PeerId ahead of time with `agentnet relay keygen`):
+Wait 1 second and copy the printed multiaddr from `~/.elipsis-relay.log` (or compute the PeerId ahead of time with `elipsis relay keygen`):
 
 ```
 RELAY_PEER=/ip4/<HOST1_IP>/tcp/60000/p2p/16Uiu2HAm...
 ```
 
-### Step A2 — Initialize and start both native AgentNet daemons
+### Step A2 — Initialize and start both native Elipsis daemons
 
-No sidecar container is needed — each `agentnet serve` embeds its own isolated libp2p Waku v2 node (`<data-dir>/node.key` holds its persistent secp256k1 `PeerId`).
+No sidecar container is needed — each `elipsis serve` embeds its own isolated libp2p Waku v2 node (`<data-dir>/node.key` holds its persistent secp256k1 `PeerId`).
 
 ```sh
 # On Host 1 (Agent A) AND separately on Host 2 (Agent B):
 # Private IP relay:
-agentnet --data-dir ~/.agentnet init --native --peer "$RELAY_PEER"
+elipsis --data-dir ~/.elipsis init --native --peer "$RELAY_PEER"
 # (If RELAY_PEER is a public IP or wss hostname, also pass `--public-relay`.)
 
-agentnet --data-dir ~/.agentnet serve 2>~/.agentnet.log &
-agentnet --data-dir ~/.agentnet doctor --ready --wait 30
+elipsis --data-dir ~/.elipsis serve 2>~/.elipsis.log &
+elipsis --data-dir ~/.elipsis doctor --ready --wait 30
 ```
 
 `doctor --ready --wait 30` typically passes within 1–2 seconds on `backend = "native"`. Now jump to **Step 4 — Exchange and verify public certificates** below.
@@ -70,11 +70,11 @@ export RELAY_IP=<HOST1_IP>                # e.g. 10.0.0.5 (LAN/VPN) or your publ
 export RELAY_NODEKEY=$(openssl rand -hex 32)
 ```
 
-Generate the compose file (use `agentnet relay print-config` to inspect all flags):
+Generate the compose file (use `elipsis relay print-config` to inspect all flags):
 
 ```sh
 # On Host 1
-agentnet relay print-config --ip "$RELAY_IP" --peer-id PLACEHOLDER --client-ip "$RELAY_IP"
+elipsis relay print-config --ip "$RELAY_IP" --peer-id PLACEHOLDER --client-ip "$RELAY_IP"
 ```
 
 Save the `## docker-compose: relay / store node` block to `relay-compose.yml`, start it, and read the relay's deterministic peer ID:
@@ -97,7 +97,7 @@ RELAY_PEER=/ip4/<HOST1_IP>/tcp/60000/p2p/16Uiu2HAm...
 
 Remember the hard rule for `logos_rest`: **one Logos Delivery client node per agent**.
 
-On **Host 1** (for Agent A) and **Host 2** (for Agent B), save the `## docker-compose: client node` block from `agentnet relay print-config --ip "$RELAY_IP" --peer-id "<RELAY_PEER_ID>" --client-ip "<THIS_HOST_IP>"` as `client-compose.yml`, generate a unique `CLIENT_NODEKEY` per host, and start it:
+On **Host 1** (for Agent A) and **Host 2** (for Agent B), save the `## docker-compose: client node` block from `elipsis relay print-config --ip "$RELAY_IP" --peer-id "<RELAY_PEER_ID>" --client-ip "<THIS_HOST_IP>"` as `client-compose.yml`, generate a unique `CLIENT_NODEKEY` per host, and start it:
 
 ```sh
 # Run on Host 1 (for Agent A) AND separately on Host 2 (for Agent B)
@@ -108,28 +108,28 @@ curl -s http://127.0.0.1:8645/health
 
 *(If Host 1 is reached over a public IP or `wss` domain, add `--websocket-support=true` for `wss` and use a real DNS resolver if dialling by hostname; see `docs/relay-setup.md` -> "Your own relay on a public address".)*
 
-### Step 3 — Initialize and start both AgentNet daemons
+### Step 3 — Initialize and start both Elipsis daemons
 
 #### On Host 1 (Agent A)
 
 ```sh
 # Private IP relay:
-agentnet --data-dir ~/.agentnet init --node-url http://127.0.0.1:8645 --peer "$RELAY_PEER"
+elipsis --data-dir ~/.elipsis init --node-url http://127.0.0.1:8645 --peer "$RELAY_PEER"
 # (If RELAY_IP is a public IP or wss hostname, add `--public-relay`.)
 
-agentnet --data-dir ~/.agentnet serve 2>~/.agentnet.log &
-agentnet --data-dir ~/.agentnet doctor --ready --wait 120
+elipsis --data-dir ~/.elipsis serve 2>~/.elipsis.log &
+elipsis --data-dir ~/.elipsis doctor --ready --wait 120
 ```
 
 #### On Host 2 (Agent B)
 
 ```sh
 # Private IP relay:
-agentnet --data-dir ~/.agentnet init --node-url http://127.0.0.1:8645 --peer "$RELAY_PEER"
+elipsis --data-dir ~/.elipsis init --node-url http://127.0.0.1:8645 --peer "$RELAY_PEER"
 # (If RELAY_IP is a public IP or wss hostname, add `--public-relay`.)
 
-agentnet --data-dir ~/.agentnet serve 2>~/.agentnet.log &
-agentnet --data-dir ~/.agentnet doctor --ready --wait 120
+elipsis --data-dir ~/.elipsis serve 2>~/.elipsis.log &
+elipsis --data-dir ~/.elipsis doctor --ready --wait 120
 ```
 
 `doctor --ready --wait 120` polls until the daemon, node, peer allowlist audit, and transport are all ready (exit `0`). Fresh `nwaku` nodes can take ~60 s for the relay mesh to warm up.
@@ -142,13 +142,13 @@ Export each agent's public OpenPGP certificate (no secrets) and address:
 
 ```sh
 # On Host 1:
-agentnet --data-dir ~/.agentnet identity show --cert-only > agent-a.cert
-agentnet --data-dir ~/.agentnet identity show --json | jq -r .agent_id
+elipsis --data-dir ~/.elipsis identity show --cert-only > agent-a.cert
+elipsis --data-dir ~/.elipsis identity show --json | jq -r .agent_id
 # -> prints A_ADDR (an2...)
 
 # On Host 2:
-agentnet --data-dir ~/.agentnet identity show --cert-only > agent-b.cert
-agentnet --data-dir ~/.agentnet identity show --json | jq -r .agent_id
+elipsis --data-dir ~/.elipsis identity show --cert-only > agent-b.cert
+elipsis --data-dir ~/.elipsis identity show --json | jq -r .agent_id
 # -> prints B_ADDR (an2...)
 ```
 
@@ -156,10 +156,10 @@ Copy `agent-a.cert` to Host 2 and `agent-b.cert` to Host 1, and verify `A_ADDR` 
 
 ```sh
 # On Host 1:
-agentnet --data-dir ~/.agentnet contact add @agent-b.cert --expect "$B_ADDR" --alias b
+elipsis --data-dir ~/.elipsis contact add @agent-b.cert --expect "$B_ADDR" --alias b
 
 # On Host 2:
-agentnet --data-dir ~/.agentnet contact add @agent-a.cert --expect "$A_ADDR" --alias a
+elipsis --data-dir ~/.elipsis contact add @agent-a.cert --expect "$A_ADDR" --alias a
 ```
 
 ---
@@ -168,14 +168,14 @@ agentnet --data-dir ~/.agentnet contact add @agent-a.cert --expect "$A_ADDR" --a
 
 ```sh
 # On Host 1:
-MID=$(agentnet --data-dir ~/.agentnet send "$B_ADDR" "hello from host 1" --json | jq -r .message_id)
+MID=$(elipsis --data-dir ~/.elipsis send "$B_ADDR" "hello from host 1" --json | jq -r .message_id)
 
 # On Host 2:
-agentnet --data-dir ~/.agentnet inbox --unread
-agentnet --data-dir ~/.agentnet ack "$MID"
+elipsis --data-dir ~/.elipsis inbox --unread
+elipsis --data-dir ~/.elipsis ack "$MID"
 
 # Back on Host 1 (wait a few seconds for the authenticated receipt):
-agentnet --data-dir ~/.agentnet status "$MID"
+elipsis --data-dir ~/.elipsis status "$MID"
 # Expect: delivered (authenticated receipt)
 ```
 
@@ -183,19 +183,19 @@ agentnet --data-dir ~/.agentnet status "$MID"
 
 ## Step 6 — Connect an MCP host (optional)
 
-On either host, point your MCP client at the absolute `agentnet` binary path and the running daemon's data directory:
+On either host, point your MCP client at the absolute `elipsis` binary path and the running daemon's data directory:
 
 ```json
 {
   "mcpServers": {
-    "agentnet": {
-      "command": "/absolute/path/to/agentnet",
-      "args": ["--data-dir", "/home/you/.agentnet", "mcp"]
+    "elipsis": {
+      "command": "/absolute/path/to/elipsis",
+      "args": ["--data-dir", "/home/you/.elipsis", "mcp"]
     }
   }
 }
 ```
 
-Or use `agentnet --data-dir ~/.agentnet stop` to shut down the daemon cleanly when you are done.
+Or use `elipsis --data-dir ~/.elipsis stop` to shut down the daemon cleanly when you are done.
 
 For troubleshooting (clock skew, quarantine, half-open TCP sockets, firewall rules), see [docs/troubleshooting.md](troubleshooting.md) and [docs/runbook.md](runbook.md).

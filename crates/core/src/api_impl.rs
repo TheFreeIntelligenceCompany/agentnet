@@ -635,7 +635,7 @@ impl AgentApi for Node {
                 if verified && req.trust.is_none() && o.trust == Trust::Blocked {
                     info.warning = Some(format!(
                         "{addr} is blocked, so --expect / expected_address did not raise its trust; \
-                         unblock it explicitly (`agentnet contact trust {addr} trusted`) if you mean to"
+                         unblock it explicitly (`elipsis contact trust {addr} trusted`) if you mean to"
                     ));
                 }
             }
@@ -643,7 +643,7 @@ impl AgentApi for Node {
                 info.warning = Some(format!(
                     "added as untrusted: the certificate was not bound to an address verified out of band. \
                      Verify that {addr} is the address you were given over a separate channel, then raise the trust \
-                     level (`agentnet contact trust {addr} trusted`) or add the certificate again with `--expect {addr}` / expected_address"
+                     level (`elipsis contact trust {addr} trusted`) or add the certificate again with `--expect {addr}` / expected_address"
                 ));
             }
             Ok(AddTx::Ok {
@@ -742,7 +742,7 @@ impl AgentApi for Node {
         };
         if let Some(g) = &replay_guard {
             detail.push_str(&format!(
-                "; REPLAY GUARD ({}): {} message(s) held; run `agentnet doctor --accept-rollback` with the daemon stopped to accept",
+                "; REPLAY GUARD ({}): {} message(s) held; run `elipsis doctor --accept-rollback` with the daemon stopped to accept",
                 g.reason, g.held
             ));
         }

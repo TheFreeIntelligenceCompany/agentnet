@@ -12,7 +12,7 @@ use std::{
     },
 };
 
-use agentnet_core::api::{AgentApi, ChangeHint};
+use elipsis_core::api::{AgentApi, ChangeHint};
 use rmcp::model::SubscriptionFilter;
 use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 use tokio_util::sync::CancellationToken;

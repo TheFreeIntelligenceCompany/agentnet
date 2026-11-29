@@ -1,21 +1,21 @@
-# AgentNet wire protocol, version 2 (RFC 9580 OpenPGP profile)
+# Elipsis wire protocol, version 2 (RFC 9580 OpenPGP profile)
 
 Status: normative for the MVP, **not yet frozen**. ADR 0004 (accepted by the
 repository owner) replaced the hand-rolled scheme of ADR 0002 (HPKE base mode,
-AgentNet's own envelope signature, key epochs, signed contact records) by a
+Elipsis's own envelope signature, key epochs, signed contact records) by a
 **profile of RFC 9580 OpenPGP**; ADR 0002's wire format no longer exists in the
-tree (hard cutover, `agentnet identity migrate`). There are no released peers,
+tree (hard cutover, `elipsis identity migrate`). There are no released peers,
 so the format may still change without a version bump. Nothing here has been
 independently reviewed: this is **not an audited, not a production-secure and
 not a forward-secret protocol** (section 7); an independent cryptographic review
 is required before any production use involving sensitive information.
 
-AgentNet defines **no cryptographic construction**: key agreement, encryption,
+Elipsis defines **no cryptographic construction**: key agreement, encryption,
 signatures, key binding, expiry, revocation, the hidden recipient and padding are
 RFC 9580 constructions implemented by `sequoia-openpgp` 2.5.0 (default `crypto-openssl`
 OpenSSL 3 backend; opt-in zero-OpenSSL `--no-default-features --features crypto-rust`
 produces the identical RFC 9580 wire format while opting into Sequoia's
-`allow-experimental-crypto` and `allow-variable-time-crypto`, ADR 0005). What AgentNet adds is policy and glue (which packets to accept, how
+`allow-experimental-crypto` and `allow-variable-time-crypto`, ADR 0005). What Elipsis adds is policy and glue (which packets to accept, how
 certificates are merged, payload schema, replay and trust), enumerated in
 `docs/crypto-requirements.md`. Implemented by `crates/core` behind the `crypto`
 module (`crypto::{address, contact, envelope, identity, revocation, advert, pgp,
@@ -41,21 +41,21 @@ RFC text fetched from rfc-editor.org (`results/a2-openpgp/versions.txt`).
 | Padding | standard Padding packet as the last packet of the SEIPD v2 payload | 5.14 |
 | Rotation | new encryption subkey; the old one retired by a standard subkey revocation ("key retired") | 5.2.3.31 |
 | Revocation | standard subkey or primary-key revocation signatures, distributed as the merged certificate | 5.2.1 |
-| Identity file export | `age` passphrase (scrypt) file around the secret certificate (an existing tool; no AgentNet construction) | n/a |
+| Identity file export | `age` passphrase (scrypt) file around the secret certificate (an existing tool; no Elipsis construction) | n/a |
 | Address checksum, ids | SHA-256 typo checksum, UUIDv4 message ids, JSON | RFC 6234, 4648 |
 
 Policy object: `StandardPolicy` plus the explicit receiver rules of section 5.
-There are no other algorithms in AgentNet's profile: no compression (compiled out),
+There are no other algorithms in Elipsis's profile: no compression (compiled out),
 no SKESK, no PKESK v3, no SEIPD v1, and no RSA or ECDSA keys (rejected at runtime
 even when `crypto-rust` pulls `rsa`/NIST-curve crates transitively).
 
 ## 2. Addresses
 
 `an2` + lowercase RFC 4648 base32 (no padding) of `fingerprint(32) ‖ checksum(4)`,
-61 characters; `checksum = SHA-256("agentnet/v2/address-checksum" ‖ fingerprint)[0..4]`
+61 characters; `checksum = SHA-256("elipsis/v2/address-checksum" ‖ fingerprint)[0..4]`
 (a typo guard, not a security mechanism). Parsing is strict (case, length, alphabet,
 trailing bits, checksum). `an1` addresses (retired format) fail with a message that
-names `agentnet identity migrate`. A fingerprint hashes the primary key packet
+names `elipsis identity migrate`. A fingerprint hashes the primary key packet
 (including its creation time), so it pins a certificate; it cannot verify
 anything by itself. Obtain the address over a channel separate from the
 certificate; `contact add --expect <address>` binds them.
@@ -120,7 +120,7 @@ first contact is a trust-bootstrap problem, as before.
 
 ### Inbox topic
 
-`/agentnet/1/inbox-<hh>/proto` with `hh` = two lowercase hex digits of
+`/elipsis/1/inbox-<hh>/proto` with `hh` = two lowercase hex digits of
 `u16_be(fingerprint[0..2]) mod 16`. The number of buckets (16) is a protocol
 constant: it is no longer a per-agent field. The fingerprint is already a hash
 output, so no extra hash or domain string is used. All agents with the same
@@ -133,12 +133,12 @@ Strict JSON (UTF-8, unknown and duplicate fields rejected) in the Literal Data
 packet (`crypto::protection::Wire`):
 
 ```
-{"agentnet":2,"message_id":"<uuid v4>","type":"message","sender":"an2…","recipient":"an2…",
+{"elipsis":2,"message_id":"<uuid v4>","type":"message","sender":"an2…","recipient":"an2…",
  "created_at":<ms>,"expires_at":<ms>,"conversation_id":"…"?,"correlation_id":"…"?,
  "body":"…","sender_cert":"<base64url certificate>"?}
 ```
 
-* `agentnet` is the payload version (2). Types: `message`, `task.request`,
+* `elipsis` is the payload version (2). Types: `message`, `task.request`,
   `task.result`, `ack.received`, and the reserved `contact.update` (body: the
   sender's current public certificate; applied as a MERGE) and `identity.revoked`
   (body: the sender's revoked public certificate). The remaining field rules are
@@ -155,9 +155,9 @@ packet (`crypto::protection::Wire`):
   the engine's dedupe, replay guard and rollback guard (sections 8 and 10) are
   unchanged and security-critical.
 * No notation data is used and the identity certificate is used for nothing but
-  AgentNet. **Domain separation is weaker than in ADR 0002**: an OpenPGP data
+  Elipsis. **Domain separation is weaker than in ADR 0002**: an OpenPGP data
   signature has no application context string, so the defence is the strict
-  payload schema (`agentnet`, `type`, both fingerprints) and the rule above,
+  payload schema (`elipsis`, `type`, both fingerprints) and the rule above,
   not a signature prefix (`docs/threat-model.md`).
 
 ### Time checks (at open)
@@ -175,7 +175,7 @@ verifies the signature at its claimed creation time `ct` and requires
 
 ## 5. Message (frame) and receiver policy
 
-A frame is **one OpenPGP message** (binary, no AgentNet header, no suite or
+A frame is **one OpenPGP message** (binary, no Elipsis header, no suite or
 version byte: the receiver recognises it by parsing the packet grammar):
 
 ```
@@ -209,7 +209,7 @@ variant and one `open_error.*` counter each):
    after decryption the inner sequence must be exactly one-pass signature,
    Literal Data, Signature and at most one Padding. Adverts are exactly one-pass
    signature, Literal Data, Signature (no armor, cleartext signature or
-   prefix-signature form). The accepted cipher is pinned to what AgentNet sends
+   prefix-signature form). The accepted cipher is pinned to what Elipsis sends
    (AES-256/OCB), which is also all that rPGP 0.21.1 emits (`tests/interop-rpgp`);
 1. size: empty (`Truncated`), longer than `max_payload_len` (`FrameTooLarge`);
 2. not an OpenPGP message / damaged (`Malformed`);
@@ -283,7 +283,7 @@ the same length; the smallest bucket is 1,024 B of inner packets.
 `--overwrite`-class operations): `{"v":2,"address","created_at","kem_expires_at",
 "certificate": base64url(transferable secret key), "retained_subkeys":
 [{"fingerprint","retire_at"}]}`. Version 1 (HPKE) files are refused with a message
-naming `agentnet identity migrate`. The export is an ASCII-armored `age` file
+naming `elipsis identity migrate`. The export is an ASCII-armored `age` file
 (scrypt passphrase) of the same JSON. Secret key material lives in Sequoia's
 protected memory and is never printed (`Debug` shows the address only; tested).
 
@@ -330,7 +330,7 @@ jitter) in `crates/core/tests/engine_*.rs`.
 | `queued` | Sealed once and stored (one transaction); not yet accepted by the local node. |
 | `sent` | The local node accepted a publish at least once. This is **not** receipt. |
 | `delivered` | An authenticated `ack.received` from the recipient arrived. |
-| `failed` | Permanent failure: transport `TooLarge`, recipient identity revoked, recipient encryption subkey expired past `kem_until` with no live subkey, permanent re-seal error after a `contact.update`, invalid stored topic, or legacy `an1` outbox rows marked failed by `agentnet identity migrate`. |
+| `failed` | Permanent failure: transport `TooLarge`, recipient identity revoked, recipient encryption subkey expired past `kem_until` with no live subkey, permanent re-seal error after a `contact.update`, invalid stored topic, or legacy `an1` outbox rows marked failed by `elipsis identity migrate`. |
 | `expired` | `expires_at` passed without an ack. |
 
 `send_message` validates (identity not revoked; known, non-blocked, non-revoked
@@ -537,7 +537,7 @@ certificate machinery does the work and the application merges.
 
 ### 9.1 Rotation
 
-`agentnet identity rotate-kem [--expires-in-days N] [--keep-hours H]`
+`elipsis identity rotate-kem [--expires-in-days N] [--keep-hours H]`
 (daemon stopped) adds a new X25519 encryption subkey (binding signature with an
 expiry, default 365 days) and **retires** the previous live subkey with a standard
 subkey revocation, reason "key retired" (soft: it is not used for new messages
@@ -578,7 +578,7 @@ to `state = 'failed'` with `next_attempt_at = NULL`.
 
 ### 9.5 Identity (primary key) revocation
 
-`agentnet identity revoke --reason TEXT` creates a standard key-revocation
+`elipsis identity revoke --reason TEXT` creates a standard key-revocation
 signature (stripping subkeys if needed to stay within the 8192 B certificate cap),
 writes the **revoked public certificate** to `revocation.json`, and marks
 the local identity revoked: the daemon sends nothing except `identity.revoked`
@@ -615,7 +615,7 @@ unless noted):
 | **Store rolled back** (older SQLite copy restored) | **guard mode**, below | `rollback_enters_the_replay_guard_and_holds_replayed_frames`, `accept_rollback_releases_unexpired_held_messages` |
 | **Sidecar missing next to a non-empty store** | unknown history: guard mode | `missing_sidecar_next_to_a_database_means_unknown_history` |
 | **Identity imported into a new data dir** | no dedupe history; guard mode by default, none with `--no-replay-guard` | `migration_guard_by_default_and_full_state_copy_keeps_history`, CLI `identity_import_starts_in_replay_guard_mode_unless_told_otherwise` |
-| Full-state migration (copy `agentnet.db` + `agentnet.generation`, daemon stopped) | history preserved, no guard | same engine test |
+| Full-state migration (copy `elipsis.db` + `elipsis.generation`, daemon stopped) | history preserved, no guard | same engine test |
 | **Same identity live in two data dirs** | **not preventable, not detected** | `concurrent_identity_in_two_data_dirs_is_not_prevented` |
 | Two daemons on one data dir | second refused by the lock | `daemon/tests/socket_api.rs::lock_exclusivity_and_graceful_shutdown_cleanup` |
 
@@ -624,7 +624,7 @@ unless noted):
 The store keeps a monotonically increasing `store_generation` in its `kv` table,
 incremented in every transaction that records a received message or ack
 (`seen` insert). After the commit the engine rewrites the sidecar
-`<store>.generation` (`agentnet.generation` next to `agentnet.db`; JSON
+`<store>.generation` (`elipsis.generation` next to `elipsis.db`; JSON
 `{"v":1,"generation":N,"guard":null}`; serialized under `sidecar_lock`, random
 8-byte nonce `0600` temp file, fsync, rename, directory fsync).
 On open:
@@ -646,12 +646,12 @@ far ahead of the local clock) and
 that would otherwise be delivered is *held*: stored in the inbox as quarantined
 with `hold_reason = replay_guard`, **not acknowledged, no event, no trigger**,
 counted (`guard.held`), and shown by `network status` (reason, held count,
-deadline) and `agentnet doctor` (`release_quarantined` strictly requires
+deadline) and `elipsis doctor` (`release_quarantined` strictly requires
 `hold_reason IS NULL` so an active replay guard cannot be bypassed). Messages created after that cutoff are
 delivered normally; a legitimate message created within `clock_skew` after the
 guard started is held too and is released only by accepting the rollback. The guard ends atomically in one transaction (`clear_guard`, which deletes the guard and releases/discards held rows together while honouring `max_inbox_records`) when `max_ttl + clock_skew` has elapsed (every
 held message has expired by then and is discarded) or when the operator runs
-`agentnet doctor --accept-rollback` (daemon stopped; a no-op on a healthy store so it never plants a flag that could disarm a future rollback); at the next start the held
+`elipsis doctor --accept-rollback` (daemon stopped; a no-op on a healthy store so it never plants a flag that could disarm a future rollback); at the next start the held
 messages that have not expired are released like quarantined ones, but only after
 the sender's *current* standing is re-checked as for a new frame (a sender blocked
 or revoked in the meantime has its held messages dropped; an untrusted or unknown
@@ -680,7 +680,7 @@ Observed behaviour: both instances receive and persist each message once each,
 both acknowledge, the sender marks the message delivered on the first ack and
 ignores the second (`ack.ignored_already_delivered`), each instance's replay
 state is independent (so a replay is accepted once per instance), and triggers
-may fire on both. `agentnet doctor` always prints this limitation. The data-dir
+may fire on both. `elipsis doctor` always prints this limitation. The data-dir
 lock covers only one directory on one host.
 
 ## 11. Advertisement frames (optional discovery)
@@ -689,7 +689,7 @@ Off by default; full description in `docs/discovery.md`. This section records on
 touches the wire protocol.
 
 * A second frame kind exists, used **only on host-configured discovery content topics**
-  (`/agentnet/1/discovery-<name>/proto`): `b"AD" || 0x01 || document_bytes`. It is
+  (`/elipsis/1/discovery-<name>/proto`): `b"AD" || 0x01 || document_bytes`. It is
   PLAINTEXT. The document is base64url of ONE OpenPGP **signed (not encrypted) message** made by the
   agent's primary key (one-pass signed Literal Data + v6 Ed25519 signature, RFC 9580 section 10.3);
   the literal data is the JSON record of `docs/discovery.md` section 3 (`v` 3). The record carries
@@ -704,6 +704,6 @@ touches the wire protocol.
 * A higher `seq` from the same address on the same topic replaces a lower one; equal or lower is
   ignored; an empty capability list with a higher `seq` is a withdrawal (kept as a hidden
   tombstone until its expiry so the replaced advert cannot be replayed).
-* No AgentNet-defined signature construction: it is a standard OpenPGP data signature. The
-  context-string domain separation of ADR 0002 (`agentnet/v1/capability-advert\0`) is gone; see the
+* No Elipsis-defined signature construction: it is a standard OpenPGP data signature. The
+  context-string domain separation of ADR 0002 (`elipsis/v1/capability-advert\0`) is gone; see the
   domain-separation note in section 4.

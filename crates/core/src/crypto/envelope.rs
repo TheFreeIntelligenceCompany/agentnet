@@ -4,7 +4,7 @@
 //! message, which is signed and encrypted as a whole (see
 //! [`super::protection`]). The fields are the application's own; they are
 //! cross-checked against the OpenPGP facts (signer, Intended Recipient
-//! Fingerprint) by `open`. There is no frame header of AgentNet's own: the
+//! Fingerprint) by `open`. There is no frame header of Elipsis's own: the
 //! frame is the OpenPGP message.
 //!
 //! This module performs **no replay detection**: callers (the engine) must
@@ -19,7 +19,7 @@ use crate::error::SealError;
 /// Default maximum frame size (a 150 KiB limit is typical of Waku nodes; the
 /// engine should pass the transport's actual limit).
 pub const DEFAULT_MAX_FRAME_LEN: usize = 150 * 1024;
-/// Payload (envelope) format version: the `agentnet` field of the JSON payload.
+/// Payload (envelope) format version: the `elipsis` field of the JSON payload.
 pub const ENVELOPE_VERSION: u8 = 2;
 
 pub const MESSAGE_TYPE_MESSAGE: &str = "message";

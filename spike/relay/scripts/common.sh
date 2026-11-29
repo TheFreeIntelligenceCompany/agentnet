@@ -2,7 +2,7 @@
 R1=${R1:-http://127.0.0.1:18640}
 NA=${NA:-http://127.0.0.1:18641}
 NB=${NB:-http://127.0.0.1:18642}
-CT=${CT:-/agentnet/1/spike-a1/proto}
+CT=${CT:-/elipsis/1/spike-a1/proto}
 PUBSUB=/waku/2/rs/66/0
 OUT=${OUT:-/Users/dennison/develop/FIC-elipsis/results/a1-daemon}
 R1_PEER_ID=${R1_PEER_ID:-$(grep "^R1_PEER_ID=" "$(dirname "${BASH_SOURCE[0]}")/../.env" | cut -d= -f2)}

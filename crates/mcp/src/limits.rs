@@ -1,13 +1,13 @@
 //! Documented input limits enforced at the MCP boundary.
 //!
-//! These are enforced before any call reaches [`AgentApi`](agentnet_core::api::AgentApi);
+//! These are enforced before any call reaches [`AgentApi`](elipsis_core::api::AgentApi);
 //! the engine may enforce stricter limits and report them as `too_large` /
 //! `invalid_argument`. All lengths are in UTF-8 bytes unless stated otherwise
 //! (the JSON Schema `maxLength` keyword counts characters, which never exceeds
 //! the byte count, so the schema bound is never tighter than the runtime bound).
 
 /// Maximum `send_message.body` size in bytes. Equal to the engine's default
-/// `delivery.max_body_bytes` (`agentnet_core::config::DeliveryConfig`, 65 536), so the
+/// `delivery.max_body_bytes` (`elipsis_core::config::DeliveryConfig`, 65 536), so the
 /// MCP layer is never stricter than a default daemon. The effective limit is the
 /// smaller of this cap and the daemon's configured `delivery.max_body_bytes`
 /// (the engine answers `too_large` above its own limit).
@@ -48,7 +48,7 @@ pub const MAX_HTTP_BODY_BYTES: usize = 1_048_576;
 
 /// JSON Schema `pattern` for ids (conversation, correlation, message, trigger,
 /// idempotency key). Unreserved URI characters only, so an id can be embedded in
-/// an `agentnet://conversations/{id}` URI without percent-encoding.
+/// an `elipsis://conversations/{id}` URI without percent-encoding.
 pub const ID_PATTERN: &str = "^[A-Za-z0-9._~-]{1,128}$";
 /// JSON Schema `pattern` for `target_session` (ASCII `!` through `~`, no spaces).
 pub const SESSION_PATTERN: &str = "^[!-~]{1,128}$";

@@ -3,12 +3,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agentnet_core::api::{
+use elipsis_core::api::{
     AddContactRequest, AdvertiseRequest, AgentApi, ApiError, ChangeHint, CreateTriggerRequest,
     DiscoverRequest, ErrorCode, GetMessageRequest, PageRequest, ReadInboxRequest,
     SendMessageRequest, Trust,
 };
-use agentnet_core::Node;
+use elipsis_core::Node;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};

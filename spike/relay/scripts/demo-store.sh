@@ -3,7 +3,7 @@
 set -u; . "$(dirname "$0")/common.sh"
 enc() { python3 -I -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$1"; }
 CTE=$(enc "$CT"); PUBE=$(enc "$PUBSUB"); PEER=$(enc "$R1_MADDR")
-CT2=/agentnet/1/spike-a1-store/proto; CT2E=$(enc "$CT2")
+CT2=/elipsis/1/spike-a1-store/proto; CT2E=$(enc "$CT2")
 req POST $NA/relay/v1/auto/subscriptions "[\"$CT2\"]"
 echo "### publish 5 persistent + 1 ephemeral on $CT2 from NA"
 START=$(now_ns)

@@ -2,19 +2,19 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use agentnet_core::api::ChangeHint;
-use agentnet_mcp::dto::SendMessageOutput;
 use common::{
     fake_agent::{FakeAgent, BOB},
     Duplex, DuplexIo, HttpServer, Mode, *,
 };
+use elipsis_core::api::ChangeHint;
+use elipsis_mcp::dto::SendMessageOutput;
 use rmcp::{model::*, service::Subscription};
 use serde_json::json;
 use tokio::time::timeout;
 
-const INBOX: &str = "agentnet://inbox";
-const OUTBOX: &str = "agentnet://outbox";
-const CONV1: &str = "agentnet://conversations/c1";
+const INBOX: &str = "elipsis://inbox";
+const OUTBOX: &str = "elipsis://outbox";
+const CONV1: &str = "elipsis://conversations/c1";
 
 /// Next resource-updated URI on a 2026 subscription, or panic after `WAIT`.
 async fn next_uri(sub: &mut Subscription) -> String {
@@ -77,18 +77,18 @@ async fn listen_notifies_only_for_the_subscribed_uri() {
 async fn each_hint_kind_maps_to_its_uri() {
     let d = Duplex::start(Mode::Discover).await;
     let all = [
-        "agentnet://identity",
+        "elipsis://identity",
         INBOX,
         OUTBOX,
-        "agentnet://triggers",
+        "elipsis://triggers",
         CONV1,
     ];
     let mut sub = d.client.listen(sub_filter(&all)).await.unwrap();
     for (hint, uri) in [
-        (ChangeHint::Identity, "agentnet://identity"),
+        (ChangeHint::Identity, "elipsis://identity"),
         (ChangeHint::Inbox, INBOX),
         (ChangeHint::Outbox, OUTBOX),
-        (ChangeHint::Triggers, "agentnet://triggers"),
+        (ChangeHint::Triggers, "elipsis://triggers"),
         (
             ChangeHint::Conversation {
                 conversation_id: "c1".into(),
@@ -112,10 +112,10 @@ async fn only_known_uris_are_accepted() {
         .resources_list_changed()
         .resource_subscriptions([
             INBOX,
-            "agentnet://nope",
-            "agentnet://inbox?cursor=c1",
-            "agentnet://conversations/",
-            "agentnet://conversations/has space",
+            "elipsis://nope",
+            "elipsis://inbox?cursor=c1",
+            "elipsis://conversations/",
+            "elipsis://conversations/has space",
             "file:///etc/passwd",
             CONV1,
             INBOX,
@@ -213,7 +213,7 @@ async fn many_listens_open_and_close_without_leaks() {
     // A listen whose filter ends up empty parks no receiver and holds no receiver.
     let mut sub = d
         .client
-        .listen(sub_filter(&["agentnet://nope"]))
+        .listen(sub_filter(&["elipsis://nope"]))
         .await
         .unwrap();
     assert_eq!(d.agent.receiver_count(), 0);
@@ -246,7 +246,7 @@ async fn lagged_receiver_notifies_every_subscribed_uri_once() {
     let d = Duplex::start_with(agent.clone(), Mode::Discover).await;
     let mut sub = d
         .client
-        .listen(sub_filter(&[INBOX, OUTBOX, "agentnet://triggers"]))
+        .listen(sub_filter(&[INBOX, OUTBOX, "elipsis://triggers"]))
         .await
         .unwrap();
     for _ in 0..50 {
@@ -260,11 +260,7 @@ async fn lagged_receiver_notifies_every_subscribed_uri_once() {
     got.sort();
     assert_eq!(
         got,
-        [
-            "agentnet://inbox",
-            "agentnet://outbox",
-            "agentnet://triggers"
-        ]
+        ["elipsis://inbox", "elipsis://outbox", "elipsis://triggers"]
     );
     assert_quiet(&mut sub).await;
 
@@ -433,7 +429,7 @@ async fn legacy_subscribe_and_unsubscribe() {
 #[tokio::test]
 async fn legacy_subscribe_rejects_unknown_uris_and_2026_listen_is_unavailable() {
     let d = Duplex::start(Mode::Initialize(ProtocolVersion::V_2025_11_25)).await;
-    for bad in ["agentnet://nope", "agentnet://inbox?cursor=c1", "file:///x"] {
+    for bad in ["elipsis://nope", "elipsis://inbox?cursor=c1", "file:///x"] {
         let err = d
             .client
             .subscribe(SubscribeRequestParams::new(bad))

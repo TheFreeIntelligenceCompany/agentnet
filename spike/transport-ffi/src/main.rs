@@ -19,7 +19,7 @@ use logos_delivery::{DeliveryConfig, DeliveryEvent, DeliveryNode};
 use serde_json::json;
 use tokio::sync::{broadcast, mpsc};
 
-const TOPIC: &str = "/agentnet-spike/1/bench/proto";
+const TOPIC: &str = "/elipsis-spike/1/bench/proto";
 const CLUSTER_ID: u32 = 7777;
 
 fn cfg(port: u16, storage: &str) -> DeliveryConfig {

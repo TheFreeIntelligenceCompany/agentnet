@@ -278,7 +278,7 @@ async fn send_stream(api: &Api, node: &str, ct: &str, run: &str, src: &str, n: u
 }
 
 async fn basic(api: &Api, cfg: &Cfg, run: &str) -> serde_json::Value {
-    let ct = format!("/agentnet/1/probe-{run}/proto");
+    let ct = format!("/elipsis/1/probe-{run}/proto");
     api.subscribe(NA, &ct).await.unwrap(); api.subscribe(NB, &ct).await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await; // let mesh/graft settle
     let pa = spawn_poller(api.clone(), NA, "A", ct.clone(), run.into(), cfg.poll);
@@ -316,7 +316,7 @@ async fn basic(api: &Api, cfg: &Cfg, run: &str) -> serde_json::Value {
 
 /// Publish a burst faster than a slow poller can drain: shows REST cache capacity (50) eviction.
 async fn burst(api: &Api, cfg: &Cfg, run: &str) -> serde_json::Value {
-    let ct = format!("/agentnet/1/probe-{run}-burst/proto");
+    let ct = format!("/elipsis/1/probe-{run}-burst/proto");
     api.subscribe(NA, &ct).await.unwrap(); api.subscribe(NB, &ct).await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     let mut out = vec![];
@@ -342,7 +342,7 @@ async fn docker(args: &[&str]) -> (bool, String) {
 }
 
 async fn offline(api: &Api, cfg: &Cfg, run: &str) -> serde_json::Value {
-    let ct = format!("/agentnet/1/probe-{run}-offline/proto");
+    let ct = format!("/elipsis/1/probe-{run}-offline/proto");
     api.subscribe(NA, &ct).await.unwrap(); api.subscribe(NB, &ct).await.unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     // one live message first so we know B is receiving

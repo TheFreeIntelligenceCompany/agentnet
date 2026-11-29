@@ -1,4 +1,4 @@
-//! Adversarial fuzzing and hostile bucket-topic flood DoS tests for `agentnet-core`.
+//! Adversarial fuzzing and hostile bucket-topic flood DoS tests for `elipsis-core`.
 //!
 //! Exercises every untrusted cryptographic and engine ingestion boundary:
 //! - OpenPGP message, certificate, revocation, and discovery advert parsers
@@ -12,18 +12,18 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use agentnet_core::api::{AddContactRequest, AgentApi, ReadInboxRequest, SendMessageRequest};
-use agentnet_core::config::NodeConfig;
-use agentnet_core::crypto::address::Address;
-use agentnet_core::crypto::advert::{AdvertLimits, VerifiedAdvert};
-use agentnet_core::crypto::contact::VerifiedContact;
-use agentnet_core::crypto::envelope::{Envelope, OpenLimits, MESSAGE_TYPE_MESSAGE};
-use agentnet_core::crypto::identity::Identity;
-use agentnet_core::crypto::protection::{default_protection, NoSenders};
-use agentnet_core::crypto::revocation::VerifiedRevocation;
-use agentnet_core::{FrameOutcome, Node};
-use agentnet_transport::mock::{MockClock, MockNetwork};
-use agentnet_transport::{ContentTopic, FrameSource, InboundFrame};
+use elipsis_core::api::{AddContactRequest, AgentApi, ReadInboxRequest, SendMessageRequest};
+use elipsis_core::config::NodeConfig;
+use elipsis_core::crypto::address::Address;
+use elipsis_core::crypto::advert::{AdvertLimits, VerifiedAdvert};
+use elipsis_core::crypto::contact::VerifiedContact;
+use elipsis_core::crypto::envelope::{Envelope, OpenLimits, MESSAGE_TYPE_MESSAGE};
+use elipsis_core::crypto::identity::Identity;
+use elipsis_core::crypto::protection::{default_protection, NoSenders};
+use elipsis_core::crypto::revocation::VerifiedRevocation;
+use elipsis_core::{FrameOutcome, Node};
+use elipsis_transport::mock::{MockClock, MockNetwork};
+use elipsis_transport::{ContentTopic, FrameSource, InboundFrame};
 use proptest::prelude::*;
 
 const BASE_MS: i64 = 1_760_000_000_000;
@@ -420,7 +420,7 @@ async fn hostile_bucket_flood_does_not_starve_legitimate_delivery_or_bloat_sqlit
 /// trigger/ACK effects upon recovery and duplicate replay.
 #[tokio::test]
 async fn mid_transaction_sqlite_abort_rolls_back_atomically_and_recovers_once() {
-    use agentnet_core::api::CreateTriggerRequest;
+    use elipsis_core::api::CreateTriggerRequest;
 
     for fail_table in ["inbox", "events", "outbox"] {
         let tmp = tempfile::tempdir().unwrap();
@@ -559,7 +559,7 @@ async fn mid_transaction_sqlite_abort_rolls_back_atomically_and_recovers_once() 
 /// (`AND frame = ?`) MUST prevent stamping stale `last_error` onto the new row.
 #[tokio::test]
 async fn obsolete_isolation_publish_does_not_stamp_resealed_outbox_row() {
-    use agentnet_transport::{
+    use elipsis_transport::{
         HistoryPage, HistoryQuery, PublishReceipt, Transport, TransportError, TransportStatus,
     };
     use tokio::sync::Notify;
@@ -694,7 +694,7 @@ async fn obsolete_isolation_publish_does_not_stamp_resealed_outbox_row() {
 /// through `MAX_HISTORY_PAGES` (100,000) round trips.
 #[tokio::test]
 async fn history_sync_empty_page_poisoning_aborts_promptly() {
-    use agentnet_transport::{
+    use elipsis_transport::{
         HistoryPage, HistoryQuery, PublishReceipt, Transport, TransportError, TransportStatus,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -849,7 +849,7 @@ fn revocation_within_forward_clock_skew_verifies() {
 ///    instead of restarting from the old watermark and starving later pages.
 #[tokio::test]
 async fn history_sync_recovers_past_rate_limiting_and_client_filtered_pages() {
-    use agentnet_transport::{
+    use elipsis_transport::{
         HistoryPage, HistoryQuery, PublishReceipt, Transport, TransportError, TransportStatus,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -971,7 +971,7 @@ async fn history_sync_recovers_past_rate_limiting_and_client_filtered_pages() {
             contact_record: id_a.contact_record().to_document(),
             expected_address: Some(id_a.address().to_string()),
             alias: Some("alice".into()),
-            trust: Some(agentnet_core::api::Trust::Trusted),
+            trust: Some(elipsis_core::api::Trust::Trusted),
         })
         .await
         .unwrap();
@@ -1007,7 +1007,7 @@ async fn history_sync_recovers_past_rate_limiting_and_client_filtered_pages() {
 /// atomically inside the write transaction.
 #[tokio::test]
 async fn unknown_senders_reject_enforces_removed_contact_atomically() {
-    use agentnet_core::config::UnknownSenders;
+    use elipsis_core::config::UnknownSenders;
 
     let tmp = tempfile::tempdir().unwrap();
     let clock = Arc::new(MockClock::new(BASE_MS * 1_000_000));
@@ -1033,7 +1033,7 @@ async fn unknown_senders_reject_enforces_removed_contact_atomically() {
             contact_record: id_a.contact_record().to_document(),
             expected_address: Some(id_a.address().to_string()),
             alias: Some("alice".into()),
-            trust: Some(agentnet_core::api::Trust::Trusted),
+            trust: Some(elipsis_core::api::Trust::Trusted),
         })
         .await
         .unwrap();

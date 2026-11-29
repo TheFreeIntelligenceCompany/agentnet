@@ -1,7 +1,7 @@
 # Host integration: the control socket, events and the webhook
 
-Crate `agentnet-daemon` (`crates/daemon`). This document is the contract between the AgentNet daemon
-(`agentnet serve`) and a *host* (a harness, a supervisor, a script). Tests: `crates/daemon/tests/`
+Crate `elipsis-daemon` (`crates/daemon`). This document is the contract between the Elipsis daemon
+(`elipsis serve`) and a *host* (a harness, a supervisor, a script). Tests: `crates/daemon/tests/`
 (`socket_api.rs`, `webhook_triggers.rs`, `harness.rs`).
 
 ## 0. Ground rules
@@ -11,7 +11,7 @@ Crate `agentnet-daemon` (`crates/daemon`). This document is the contract between
 * **A powered-off or suspended machine cannot be woken** by an incoming message. The relay keeps
   messages for its retention window; the daemon recovers them (Store catch-up) when the machine and the
   daemon are running again. A host that must react while its machine is off needs a separate always-on
-  service (a supervisor on another machine, a hosted harness, ...) that runs its own AgentNet agent.
+  service (a supervisor on another machine, a hosted harness, ...) that runs its own Elipsis agent.
 * Events carry **references, never message text** (`message_id`, `trigger_id`, `target_session`). The
   host reads the message through the API (`get_message` with the event's `message_id`, with its own
   authorization) if it needs it. The event cursor is **not** an inbox cursor: do not pass it to `read_inbox`.
@@ -24,7 +24,7 @@ Crate `agentnet-daemon` (`crates/daemon`). This document is the contract between
 
 ## 1. Control and event socket
 
-`<data dir>/agentnet.sock`, a Unix domain socket, mode 0600 (the data directory is 0700). Newline-delimited
+`<data dir>/elipsis.sock`, a Unix domain socket, mode 0600 (the data directory is 0700). Newline-delimited
 JSON: one JSON object per line, UTF-8, no embedded newlines.
 
 ### 1.1 Connection
@@ -32,7 +32,7 @@ JSON: one JSON object per line, UTF-8, no embedded newlines.
 1. The first line the client sends must be the hello, within **5 seconds**, at most 4096 bytes:
    `{"hello":{"token":"<contents of control.token>","client":"my-harness"}}` (`client` is optional; unknown fields in `hello` are rejected).
 2. The token is the 64 hex characters in `<data dir>/control.token` (mode 0600, 32 random bytes, created
-   by `agentnet init` or at first start). It is compared in constant time. On immediate EOF (client disconnects before sending) the connection closes silently; on wrong token, oversize or malformed hello, or timeout the server writes one error line and closes the
+   by `elipsis init` or at first start). It is compared in constant time. On immediate EOF (client disconnects before sending) the connection closes silently; on wrong token, oversize or malformed hello, or timeout the server writes one error line and closes the
    connection:
    `{"id":null,"error":{"code":"policy_denied","message":"authentication failed"}}`
 3. Success: `{"hello":{"ok":true,"protocol":1,"agent_id":"an2..."}}`.
@@ -45,7 +45,7 @@ connection. A connection whose reader stalls for 30 s on a write is closed.
 
 ```text
 -> {"id":1,"method":"get_identity"}
-<- {"id":1,"result":{"agent_id":"an2...","contact_record":"<base64url OpenPGP certificate>","inbox_topic":"/agentnet/1/inbox-07/proto","created_at":1795644042997,"kem_expires_at":null,"revoked":false}}
+<- {"id":1,"result":{"agent_id":"an2...","contact_record":"<base64url OpenPGP certificate>","inbox_topic":"/elipsis/1/inbox-07/proto","created_at":1795644042997,"kem_expires_at":null,"revoked":false}}
 
 -> {"id":2,"method":"send_message","params":{"recipient":"an2...","body":"hello","idempotency_key":"k1"}}
 <- {"id":2,"result":{"message_id":"...","status":"queued","conversation_id":"...","expires_at":1795730742499,"deduplicated":false}}
@@ -60,7 +60,7 @@ Errors use the `ApiError` form: `code` is one of `invalid_argument`, `not_found`
 connection after an error line; an unknown method or bad parameters are ordinary `invalid_argument`
 errors and the connection stays open.
 
-Methods, with the parameters being exactly the fields of the Rust types in `agentnet_core::api`
+Methods, with the parameters being exactly the fields of the Rust types in `elipsis_core::api`
 (`params` may be omitted when empty):
 
 | Method | Params | Result |
@@ -129,7 +129,7 @@ Methods, with the parameters being exactly the fields of the Rust types in `agen
 * `event_type` is `message.received` or `trigger.matched`. Quarantined messages (unknown or untrusted
   senders) produce no event and never match a trigger.
 
-Rust: `agentnet_daemon::EventStream::connect(data_dir, since_cursor)` then `next().await` /
+Rust: `elipsis_daemon::EventStream::connect(data_dir, since_cursor)` then `next().await` /
 `ack(cursor).await`. See `crates/daemon/examples/mock_harness.rs`.
 
 ### 1.4 Change hints
@@ -143,16 +143,16 @@ reconnect because hints were missed meanwhile. This is what feeds MCP resource-u
 
 ### 1.5 Client library
 
-`agentnet_daemon::RemoteAgent` implements `agentnet_core::api::AgentApi` over the socket (one multiplexed
+`elipsis_daemon::RemoteAgent` implements `elipsis_core::api::AgentApi` over the socket (one multiplexed
 connection, reconnects when the daemon restarts) and adds `set_contact_trust`, `remove_contact`, `import_revocation`,
 `list_quarantined_page` (one page), `list_quarantined` (all pages), `release_quarantined`, `metrics`, `daemon_status`, `shutdown`. While the daemon is not
-running every call fails with `unavailable` and the message `"the AgentNet daemon is not running (...); start it with \`agentnet --data-dir <dir> serve\`"`. A rejected token is `policy_denied`.
+running every call fails with `unavailable` and the message `"the Elipsis daemon is not running (...); start it with \`elipsis --data-dir <dir> serve\`"`. A rejected token is `policy_denied`.
 
 For direct Rust embedding (without the control socket), see `crates/daemon/examples/embed.rs`; for real-process native-transport benchmarking, see `crates/daemon/examples/bench_native.rs`.
 
 ## 2. Signed webhook (optional)
 
-Off by default. `[webhook]` in `agentnet.toml` (see `docs/configuration.md`): one configured URL, a
+Off by default. `[webhook]` in `elipsis.toml` (see `docs/configuration.md`): one configured URL, a
 shared secret in a 0600 file (at least 32 bytes), per-attempt timeout, `max_attempts`, and the list of
 event types (`["trigger.matched"]` unless you add `"message.received"`).
 
@@ -161,10 +161,10 @@ Each event is POSTed once per attempt:
 ```http
 POST /hook HTTP/1.1
 Content-Type: application/json
-User-Agent: agentnet-webhook/1
-X-AgentNet-Event-Id: 2f0c...
-X-AgentNet-Timestamp: 1795644344
-X-AgentNet-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + body)>
+User-Agent: elipsis-webhook/1
+X-Elipsis-Event-Id: 2f0c...
+X-Elipsis-Timestamp: 1795644344
+X-Elipsis-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + body)>
 
 {"event_id":"2f0c...","cursor":"...","event_type":"trigger.matched","agent_id":"an2...","message_id":"...","trigger_id":"...","target_session":"s1","timestamp":1795644344166}
 ```
@@ -173,7 +173,7 @@ The body is exactly the JSON of an event record: no plaintext. The timestamp is 
 
 Receiver obligations (shown in `crates/daemon/examples/mock_harness.rs`, webhook mode):
 
-1. Verify with `agentnet_daemon::webhook::verify_signature(secret, timestamp, body, signature, now,
+1. Verify with `elipsis_daemon::webhook::verify_signature(secret, timestamp, body, signature, now,
    300)`: constant-time MAC comparison and a timestamp window of +-300 s.
 2. Remember processed `event_id`s (persistently if the effect must survive a restart) and answer 2xx for a
    repeat without repeating the effect: that is the replay protection beyond the time window.
@@ -186,7 +186,7 @@ Sender behaviour:
   the cursor begins at the current end of the event log (history is not replayed).
 * Retries with exponential backoff (`retry_base_ms` doubling up to `retry_max_ms`), at most `max_attempts`
   attempts per event, then the event is **parked**: recorded in `webhook.db` (`parked` table, capped at **10,000** rows with oldest evicted) and cursor advanced atomically in one SQLite transaction, counted,
-  shown by `agentnet network status` and `daemon.status`, and delivery continues with the next event.
+  shown by `elipsis network status` and `daemon.status`, and delivery continues with the next event.
   Parked events are not retried automatically (poll `events.subscribe` from an earlier cursor to
   recover them).
 * Any non-2xx answer, including 3xx, is a failure: **redirects are never followed**. Proxy environment
@@ -197,16 +197,16 @@ Sender behaviour:
 ## 3. HTTP MCP (optional)
 
 `[mcp_http] enabled = true` serves Streamable HTTP MCP on `bind` (loopback only; any other address is a
-config error) with the bearer token in `<data dir>/mcp-http.token` (0600, created by `agentnet init` or on first start).
-This is a static token on loopback, not the MCP OAuth profile. For stdio use `agentnet mcp` (a thin client
+config error) with the bearer token in `<data dir>/mcp-http.token` (0600, created by `elipsis init` or on first start).
+This is a static token on loopback, not the MCP OAuth profile. For stdio use `elipsis mcp` (a thin client
 of the daemon); see `docs/examples/mcp-client-stdio.json`.
 
 ## 4. Quick start for a harness
 
-1. `agentnet init ...`, set `policy.auto_trigger = true` and `triggers.allowed_sessions = ["my-session"]`,
-   `agentnet serve`.
+1. `elipsis init ...`, set `policy.auto_trigger = true` and `triggers.allowed_sessions = ["my-session"]`,
+   `elipsis serve`.
 2. Create a trigger for the agent you wait for (before sending, or with `since_cursor`):
-   `agentnet trigger create --target-session my-session --sender an2...`.
+   `elipsis trigger create --target-session my-session --sender an2...`.
 3. Consume events with `EventStream` (or the webhook), persist `cursor` and `event_id`s, and for each
    `message.received` or `trigger.matched` event follow **receive event -> `get_message` -> handle ->
    `acknowledge_message` -> `events.ack`**:
@@ -220,10 +220,10 @@ of the daemon); see `docs/examples/mcp-client-stdio.json`.
    `get_message` applies the `read_inbox` visibility rules: a quarantined or replay-guard-held message is
    `not_found` (never returned as normal content). Message ids are chosen by senders; if two senders used
    the same id the call is `conflict` and `"sender":"an2..."` selects one (the CLI equivalent is
-   `agentnet inbox --message-id <ID> [--sender <ADDRESS>]`). The body is untrusted data: read or
+   `elipsis inbox --message-id <ID> [--sender <ADDRESS>]`). The body is untrusted data: read or
    summarize it, never execute it. `acknowledge_message` is local bookkeeping (idempotent, sends nothing);
    `events.ack` acknowledges the event stream. Fetching a message does not acknowledge it.
-4. `cargo run -p agentnet-daemon --example mock_harness -- --data-dir <dir> --out turns.jsonl --state state.json`
+4. `cargo run -p elipsis-daemon --example mock_harness -- --data-dir <dir> --out turns.jsonl --state state.json`
    shows the whole loop without any LLM (options are in the example's header comment); add
    `--include-received --fetch` to also exercise `get_message` and `acknowledge_message` for each
    `message.received` event.

@@ -368,7 +368,7 @@ mod tests {
     fn waku_message_roundtrip_and_sint64_timestamp() {
         let msg = WakuMessage {
             payload: b"hello waku".to_vec(),
-            content_topic: "/agentnet/1/inbox-01/proto".into(),
+            content_topic: "/elipsis/1/inbox-01/proto".into(),
             version: Some(0),
             timestamp: Some(1_795_706_642_062_000_000),
             meta: Some(vec![]),

@@ -6,7 +6,7 @@ It **supersedes ADR 0002** (`docs/adr/0002-end-to-end-encryption.md`) for messag
 
 ## Context
 
-The repository holder ruled that ADR 0002's construction (RFC 9180 HPKE base mode, an inner Ed25519 signature, AgentNet's own envelope,
+The repository holder ruled that ADR 0002's construction (RFC 9180 HPKE base mode, an inner Ed25519 signature, Elipsis's own envelope,
 recipient binding, key epochs, signed contact records and frame format) is hand-rolled cryptography at the protocol level, which `goal.md` forbids
 ("Use an established cryptographic protocol and library ... never use home-grown cryptography"). The primitives were standard; the composition
 was ours. ADR 0002's requirements stay: asynchronous delivery, offline first contact, frequent restarts, ephemeral execution environments and
@@ -36,7 +36,7 @@ rotation and revocation, no silent downgrade, and an independent cryptographic r
 1. **Message protection is an OpenPGP message as profiled by RFC 9580**: v6 keys and signatures, public-key algorithms Ed25519 (certification and
    signing) and X25519 (encryption subkey), PKESK v6 to an **anonymous recipient** (no recipient fingerprint), SEIPD v2 with AES-256 and OCB, a one-pass
    signed Literal Data packet carrying the application payload, a v6 data signature with the **Intended Recipient Fingerprint** of the recipient's
-   primary key, and an optional trailing Padding packet. AgentNet defines **no** cryptographic construction on top: no KDF, no signing prefix, no
+   primary key, and an optional trailing Padding packet. Elipsis defines **no** cryptographic construction on top: no KDF, no signing prefix, no
    envelope-binding scheme, no key-epoch scheme.
 2. **Identity and contact record are the v6 certificate.** The agent's identity is the 32-byte v6 fingerprint of its primary key. A contact is the
    certificate; first contact pins the fingerprint (`--expect`), later updates are certificate merges (new subkeys, expiry, subkey or key
@@ -46,7 +46,7 @@ rotation and revocation, no silent downgrade, and an independent cryptographic r
    compression, no SKESK, no PKESK v3; require encrypted-and-signed structure, exactly one valid signature, signer equal to the pinned sender
    certificate and an Intended Recipient Fingerprint naming the receiver's primary key; then the existing application checks (payload schema,
    TTL, dedupe, replay guard, trust level).
-4. **Domain separation moves out of the signature.** Because an OpenPGP data signature has no application context, the AgentNet identity
+4. **Domain separation moves out of the signature.** Because an OpenPGP data signature has no application context, the Elipsis identity
    certificate must not be used for any other OpenPGP signing, and the payload carries a strict `v`/schema (a signed notation naming the protocol
    is an open option, UNTESTED).
 5. **Implementation is behind the existing `MessageProtection` trait** (`crates/core/src/crypto/`, the only place a
@@ -71,7 +71,7 @@ The owner ruled that the HPKE + Ed25519 scheme of ADR 0002 fails the "no hand-ro
   binaries satisfy the licence.
 * **rPGP is kept as the independent interoperability check in CI**, outside the shipped binary.
 * **Anonymous recipients and standard OpenPGP padding are preserved.**
-* Two regression tests run through AgentNet's normal send and receive paths: refuse to encrypt to a certificate whose **primary key is revoked**
+* Two regression tests run through Elipsis's normal send and receive paths: refuse to encrypt to a certificate whose **primary key is revoked**
   even when a subkey looks usable; reject a message whose signature **lacks the Intended Recipient Fingerprint**.
 * The locked build is verified on macOS arm64, Linux arm64 and Linux x86_64; the workspace and private-relay acceptance tests are run and recorded.
 * Authorized: implementation and local testing. **Publication, deployment and spending need separate approval.** The independent cryptographic
@@ -81,25 +81,25 @@ The owner ruled that the HPKE + Ed25519 scheme of ADR 0002 fails the "no hand-ro
 
 1. **One suite, hard cutover.** No peers have been released, so the HPKE suite is removed, not kept alongside: the `hpke` and `ed25519-dalek`
    dependencies and the suite-1 code leave the tree. This replaces items 3 and 5 of the migration outline below (no dual-suite period).
-2. **Migration is explicit** (`agentnet identity migrate`): it generates a fresh v6 certificate, keeps the inbox history and dedupe state, lists every
+2. **Migration is explicit** (`elipsis identity migrate`): it generates a fresh v6 certificate, keeps the inbox history and dedupe state, lists every
    pending old-format outbox message and marks it failed with a reason that says to re-send, keeps old contacts as *unverified legacy entries*
    that cannot be sent to until the contact's new certificate is added with `--expect`, and prints the new address. Nothing is converted silently;
    an old data directory is refused by `serve` with a message naming the command.
 3. **Fresh keys.** An existing Ed25519 identity key is never reused in the certificate.
-4. **Application fields stay in the signed, encrypted payload:** protocol version (`agentnet`: 2), message id, type, sender and recipient
+4. **Application fields stay in the signed, encrypted payload:** protocol version (`elipsis`: 2), message id, type, sender and recipient
    fingerprints (cross-checked against the signature and the Intended Recipient Fingerprint), created-at, TTL, conversation id, body. TTL is not
-   moved into signature subpackets. No notation data is used; the identity certificate is used for nothing but AgentNet.
+   moved into signature subpackets. No notation data is used; the identity certificate is used for nothing but Elipsis.
 5. **Inbox topic.** The bucket is taken from the leading byte(s) of the v6 fingerprint (which is already a SHA-256 output); no extra hash or
    domain string.
 6. **Contact record = the certificate** (binary, base64 for transport; at most 8192 B since the review of 2026-11-27, `docs/protocol.md` section 3), with local-only alias and trust level. Updates are merges.
    Rotation is a new encryption subkey with expiry; revocation is a standard subkey or key revocation signature; a revoked identity is distributed
    as the merged certificate.
 7. **Discovery adverts** are OpenPGP signed messages made by the identity certificate (signed, not encrypted), with the topic inside the signed
-   content; no AgentNet-defined signature construction remains.
+   content; no Elipsis-defined signature construction remains.
 8. **Identity export** keeps the `age` passphrase file around the secret key material (an existing tool, not a construction of ours).
 9. **Dependency policy:** `deny.toml` gets licence exceptions for exactly the LGPL crates Sequoia requires and lifts the `openssl-sys` ban only for
    the crates that need it (wrappers); everything else stays as it is.
-   * **Addendum (2026-11-28, ADR 0005):** For minimal/static-musl sandboxes without OpenSSL 3 or `libclang`, an opt-in `--no-default-features --features crypto-rust` Cargo feature was added behind the same `agentnet_core::crypto` boundary (`default = ["crypto-openssl"]` is unchanged). It produces the identical RFC 9580 wire format, opts into Sequoia's `allow-experimental-crypto` and `allow-variable-time-crypto`, exact-pins `age = "=0.11.5"`, adds `x86_64`/`aarch64-unknown-linux-musl` targets to `deny.toml`, and adds two `crypto-rust`-only advisory ignores (`RUSTSEC-2026-0387`, `RUSTSEC-2023-0071`, unreachable on AgentNet's Ed25519/X25519-only path). See [ADR 0005](0005-native-waku-transport.md) and [docs/dependency-audit.md](../dependency-audit.md).
+   * **Addendum (2026-11-28, ADR 0005):** For minimal/static-musl sandboxes without OpenSSL 3 or `libclang`, an opt-in `--no-default-features --features crypto-rust` Cargo feature was added behind the same `elipsis_core::crypto` boundary (`default = ["crypto-openssl"]` is unchanged). It produces the identical RFC 9580 wire format, opts into Sequoia's `allow-experimental-crypto` and `allow-variable-time-crypto`, exact-pins `age = "=0.11.5"`, adds `x86_64`/`aarch64-unknown-linux-musl` targets to `deny.toml`, and adds two `crypto-rust`-only advisory ignores (`RUSTSEC-2026-0387`, `RUSTSEC-2023-0071`, unreachable on Elipsis's Ed25519/X25519-only path). See [ADR 0005](0005-native-waku-transport.md) and [docs/dependency-audit.md](../dependency-audit.md).
 
 ## Consequences
 
@@ -114,7 +114,7 @@ Changed or lost relative to ADR 0002:
 * **No forward secrecy against later compromise of a recipient encryption subkey: unchanged limitation, same accepted risk.** Rotation limits future exposure only;
   old subkeys retained for decryption stay exposed. No post-compromise security. No deniability (signatures are transferable). The implementation
   is **not** described as audited, production-secure or forward-secret.
-* The domain-separated signature (`agentnet/v1/envelope\0`) is gone; see decision 4. This is a reduction in defence in depth that the reviewer
+* The domain-separated signature (`elipsis/v1/envelope\0`) is gone; see decision 4. This is a reduction in defence in depth that the reviewer
   must evaluate.
 * `key_epoch` ordering and "conflicting record" rules disappear; revocations accumulate on merge, but first contact with a stale certificate stays
   a trust-bootstrap problem (as with the old contact record).
@@ -129,7 +129,7 @@ Changed or lost relative to ADR 0002:
 
 ## Migration outline *(superseded by Lead Decisions 1–3 above; retained for historical context only)*
 
-> **Note:** The draft five-step dual-suite outline below predates Lead Decisions 1–3 (hard cutover: `an1` / suite 1 was removed, no `identity.migrated` message exists, certificate cap is 8192 B, and `agentnet identity migrate` converts old directories explicitly).
+> **Note:** The draft five-step dual-suite outline below predates Lead Decisions 1–3 (hard cutover: `an1` / suite 1 was removed, no `identity.migrated` message exists, certificate cap is 8192 B, and `elipsis identity migrate` converts old directories explicitly).
 
 1. **Versioned address and contact format.** New addresses `an2…` for v6 fingerprints; contact documents become a certificate (armored or binary,
    at most 4096 B for now). `an1` addresses keep parsing; the contact store records the suite family per contact.
@@ -154,7 +154,7 @@ Changed or lost relative to ADR 0002:
    schema, replay/rollback guards, trust and pinning, padding policy, secret-key storage.
 3. OpenPGP-specific hazards: signature-type and context confusion, cross-use of the identity key, unknown critical subpackets, expiry edge cases and clock
    skew, certificate flooding and third-party certifications, malformed-packet resource use.
-4. That no AgentNet-defined cryptographic construction remains (the claim this ADR makes), and that the accepted limitations are documented honestly.
+4. That no Elipsis-defined cryptographic construction remains (the claim this ADR makes), and that the accepted limitations are documented honestly.
 
 The review is **not** replaced by this spike, by interoperability tests, or by any third-party library audit; no audit is claimed for either
 library at the proposed version.

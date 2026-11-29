@@ -4,7 +4,7 @@
 set -u; . "$(dirname "$0")/common.sh"; cd "$(dirname "$0")/.."
 R2=http://127.0.0.1:18643; R2_PEER_ID=$(grep '^R2_PEER_ID=' .env | cut -d= -f2); R2_MADDR=/ip4/172.28.66.11/tcp/60000/p2p/$R2_PEER_ID
 enc() { python3 -I -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$1"; }
-CT9=/agentnet/1/spike-a1-r2/proto; CT9E=$(enc $CT9); PEER2=$(enc "$R2_MADDR")
+CT9=/elipsis/1/spike-a1-r2/proto; CT9E=$(enc $CT9); PEER2=$(enc "$R2_MADDR")
 cnt() { curl -s "$1/store/v3/messages?contentTopics=$CT9E&includeData=false&pageSize=100" | python3 -I -c "import json,sys;d=json.load(sys.stdin);print(len(d.get('messages',[])),d.get('statusDesc'))" 2>&1; }
 for n in $NA $NB; do req POST $n/relay/v1/auto/subscriptions "[\"$CT9\"]" >/dev/null; done; sleep 3
 echo "NA peers: $(curl -s $NA/admin/v1/peers | python3 -I -c "import json,sys;print([(p['multiaddr'].split('/')[2],p['connected']) for p in json.load(sys.stdin)])")"

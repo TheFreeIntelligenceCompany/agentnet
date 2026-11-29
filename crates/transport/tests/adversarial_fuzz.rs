@@ -1,4 +1,4 @@
-//! Adversarial fuzzing and DoS resilience tests for `agentnet-transport`.
+//! Adversarial fuzzing and DoS resilience tests for `elipsis-transport`.
 //!
 //! Covers:
 //! - Waku v2 protobuf decoders (`WakuMessage`, `WakuMetadataMessage`,
@@ -18,26 +18,26 @@
 use std::time::Duration;
 
 #[cfg(feature = "logos-rest")]
-use agentnet_transport::logos_rest::LogosRestConfig;
+use elipsis_transport::logos_rest::LogosRestConfig;
 #[cfg(feature = "waku-native")]
-use agentnet_transport::waku_common::waku_message_hash;
+use elipsis_transport::waku_common::waku_message_hash;
 #[cfg(any(feature = "logos-rest", feature = "waku-native"))]
-use agentnet_transport::waku_common::NetworkMode;
+use elipsis_transport::waku_common::NetworkMode;
 #[cfg(feature = "waku-native")]
-use agentnet_transport::waku_native::proto::{
+use elipsis_transport::waku_native::proto::{
     MetadataCodec, StoreCodec, StoreQueryRequest, StoreQueryResponse, WakuMessage,
     WakuMetadataMessage, MAX_METADATA_BYTES, MAX_STORE_REQUEST_BYTES, METADATA_PROTOCOL,
     STORE_PROTOCOL,
 };
 #[cfg(feature = "waku-native")]
-use agentnet_transport::waku_native::store_db::{StoreDb, StoreDbLimits};
+use elipsis_transport::waku_native::store_db::{StoreDb, StoreDbLimits};
 #[cfg(feature = "waku-native")]
-use agentnet_transport::waku_native::{
+use elipsis_transport::waku_native::{
     NativeRelayConfig, NativeWakuConfig, NativeWakuRelay, NativeWakuTransport,
 };
-use agentnet_transport::ContentTopic;
+use elipsis_transport::ContentTopic;
 #[cfg(feature = "waku-native")]
-use agentnet_transport::{HistoryQuery, Transport, TransportError};
+use elipsis_transport::{HistoryQuery, Transport, TransportError};
 #[cfg(feature = "waku-native")]
 use libp2p::request_response::Codec;
 #[cfg(feature = "waku-native")]
@@ -153,7 +153,7 @@ fn fuzz_store_db_extreme_timestamps_and_hostile_queries() {
     for ts in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
         let msg = WakuMessage {
             payload: b"x".to_vec(),
-            content_topic: "/agentnet/1/inbox-00/proto".into(),
+            content_topic: "/elipsis/1/inbox-00/proto".into(),
             version: Some(0),
             timestamp: Some(ts),
             meta: None,
@@ -177,7 +177,7 @@ fn fuzz_store_db_extreme_timestamps_and_hostile_queries() {
             request_id: "x".repeat(4096),
             include_data: true,
             pubsub_topic: Some("/waku/2/rs/66/0".into()),
-            content_topics: vec!["/agentnet/1/inbox-00/proto".into()],
+            content_topics: vec!["/elipsis/1/inbox-00/proto".into()],
             time_start: Some(i64::MIN),
             time_end: Some(i64::MAX),
             message_hashes: vec![],
@@ -243,8 +243,8 @@ fn store_db_flood_on_one_topic_does_not_evict_quiet_bucket() {
     )
     .unwrap();
     let base = 1_760_000_000_000_000_000i64;
-    let victim_topic = "/agentnet/1/inbox-01/proto";
-    let flood_topic = "/agentnet/1/discover-spam/proto";
+    let victim_topic = "/elipsis/1/inbox-01/proto";
+    let flood_topic = "/elipsis/1/discover-spam/proto";
 
     // Insert 20 legitimate offline messages in victim's bucket.
     for i in 0..20i64 {
@@ -428,8 +428,8 @@ async fn native_client_discovery_flood_does_not_evict_inbox_frames() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let inbox_topic = ContentTopic::new("/agentnet/1/inbox-07/proto").unwrap();
-    let disc_topic = ContentTopic::new("/agentnet/1/discover-spam/proto").unwrap();
+    let inbox_topic = ContentTopic::new("/elipsis/1/inbox-07/proto").unwrap();
+    let disc_topic = ContentTopic::new("/elipsis/1/discover-spam/proto").unwrap();
     victim.subscribe(&inbox_topic).await.unwrap();
     victim.subscribe(&disc_topic).await.unwrap();
 
@@ -510,7 +510,7 @@ async fn store_db_pagination_oracle_through_store_codec() {
     )
     .unwrap();
     let base = 1_760_000_000_000_000_000i64;
-    let topic = "/agentnet/1/inbox-0a/proto";
+    let topic = "/elipsis/1/inbox-0a/proto";
 
     // Insert 25 messages with deliberate timestamp ties (groups of 3).
     let mut oracle: Vec<(i64, Vec<u8>)> = Vec::new();
@@ -625,7 +625,7 @@ async fn native_relay_rate_limits_excessive_store_queries_without_starving_hones
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    let topic = ContentTopic::new("/agentnet/1/inbox-02/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/inbox-02/proto").unwrap();
     let now_ns = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -682,7 +682,7 @@ async fn native_relay_rate_limits_excessive_store_queries_without_starving_hones
 #[test]
 fn store_db_unique_topic_spray_preserves_inbox_and_stays_fast() {
     let pubsub = "/waku/2/rs/66/0";
-    let victim_topic = "/agentnet/1/inbox-01/proto";
+    let victim_topic = "/elipsis/1/inbox-01/proto";
     let db = StoreDb::open_in_memory(
         pubsub,
         StoreDbLimits {
@@ -812,7 +812,7 @@ async fn native_relay_shutdown_drains_archive_writes_without_deadlock() {
         ..NativeWakuConfig::default()
     };
     let client = NativeWakuTransport::start(cfg).await.unwrap();
-    let topic = ContentTopic::new("/agentnet/1/inbox-07/proto").unwrap();
+    let topic = ContentTopic::new("/elipsis/1/inbox-07/proto").unwrap();
     client.subscribe(&topic).await.unwrap();
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);

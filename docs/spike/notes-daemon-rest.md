@@ -64,7 +64,7 @@ Receive model: REST receive is **polling a per-node in-memory cache** (`waku/res
 
 ## 2. Experiments
 
-Topology: `spike/relay/docker-compose.yml`. R1 service node (relay+store sqlite+filter+lightpush), NA and NB (relay + filter/lightpush/store clients, `--staticnode` R1 only), cluster 66, 1 autoshard, content topic `/agentnet/1/<name>/proto`, pubsub `/waku/2/rs/66/0`. R1 `172.28.66.10`, NA `.21`, NB `.22`, REST on host loopback 18640/18641/18642. Working flag set (identical for the three, role flags aside):
+Topology: `spike/relay/docker-compose.yml`. R1 service node (relay+store sqlite+filter+lightpush), NA and NB (relay + filter/lightpush/store clients, `--staticnode` R1 only), cluster 66, 1 autoshard, content topic `/elipsis/1/<name>/proto`, pubsub `/waku/2/rs/66/0`. R1 `172.28.66.10`, NA `.21`, NB `.22`, REST on host loopback 18640/18641/18642. Working flag set (identical for the three, role flags aside):
 
 ```
 --cluster-id=66 --num-shards-in-network=1 --shard=0 --discv5-discovery=false --peer-exchange=false --relay-peer-exchange=false
@@ -84,7 +84,7 @@ NA publishes via `POST /relay/v1/auto/messages`, NB polls `GET /relay/v1/auto/me
 
 ### E3 limits and malformed input (`scripts/probes.py`, `probes2.py` -> `e3-probes.json`, `e3b-probes.json`)
 Max message size 153600 B (150 KiB, configured default).
-- Payload at limit: largest accepted payload was 153516 B with topic `/agentnet/1/spike-a1-limits/proto` (the limit covers the whole encoded WakuMessage: payload + topic + timestamp + framing); the receiver got it (response body 204827 chars = base64 of ~153.5 KB).
+- Payload at limit: largest accepted payload was 153516 B with topic `/elipsis/1/spike-a1-limits/proto` (the limit covers the whole encoded WakuMessage: payload + topic + timestamp + framing); the receiver got it (response body 204827 chars = base64 of ~153.5 KB).
 - **Just over the limit gives a misleading error**: payloads 153517..~153530 B -> HTTP 400 `Failed to publish: publish failed in relay: NoPeersToPublish` (gossipsub rejects before the Waku size validator); payloads >= ~153560 B and the 2 MB test -> HTTP 400 `Failed to publish: Message size exceeded maximum of 153600 bytes`. Same `NoPeersToPublish` text is returned when a node truly has no peers (E5) and when an identical message (same timestamp/hash) is published twice (`identical_ts_publish_twice`): the second publish returns 400 even though the first was delivered. Treat `NoPeersToPublish` as ambiguous.
 - Malformed base64 -> HTTP 400 with EMPTY body. Missing/empty payload, missing contentTopic, empty contentTopic string, invalid JSON, unknown extra JSON field -> 400 `Invalid content body, could not decode: Unable to deserialize data: ` (no field name).
 - Content topic: `foo` -> 400 `...content-topic 'foo' must start with slash`; `/a/1/b` -> 400 `Invalid content topic structure. Expected either /<application>/<version>/<topic-name>/<encoding> or /<gen>/<application>/<version>/<topic-name>/<encoding>`; generation `/1/...` -> 400 `Generation > 0 are not supported yet`; unknown encoding, unicode name, 1000-char name, generation-0 prefix `/0/...`: accepted (200). Subscribe with bad topic -> **500** (not 400) `Subscribe failed:...`. Publishing to a content topic the node has not subscribed on REST succeeds (autoshard publish needs no subscription).

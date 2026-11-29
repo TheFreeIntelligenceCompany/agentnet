@@ -12,7 +12,7 @@ device names `<host-a>`, `<host-b>`, ... everywhere in committed evidence; `run.
 ## Part 1: single-host run
 
 ```
-cargo build --release --locked -p agentnet-cli -p agentnet-acceptance
+cargo build --release --locked -p elipsis-cli -p elipsis-acceptance
 spike/relay-tailscale/run.sh                 # about 1-2 min when the node image is cached; KEEP_UP=1 leaves the containers and the forwarder
 ```
 
@@ -21,8 +21,8 @@ Needs Tailscale up (CLI at `/Applications/Tailscale.app/Contents/MacOS/Tailscale
 18671 (R REST), 18672 (A), 18673 (B), 61000 (see below); per-run disposable keys in `.run/` (gitignored, deleted on exit).
 
 Topology: R (relay + store, cluster 66 shard 0, discovery off, RLN off, `--dns-addrs-name-server=127.0.0.1`, `--nat=extip:<TS_IP>`);
-clients A and B whose only static peer is `/ip4/<TS_IP>/tcp/60000/p2p/<R id>`; two `agentnet serve` daemons on the host with the peer
-allowlist set to R (`agentnet init --peer <that multiaddr>`); REST of every node on host 127.0.0.1 only.
+clients A and B whose only static peer is `/ip4/<TS_IP>/tcp/60000/p2p/<R id>`; two `elipsis serve` daemons on the host with the peer
+allowlist set to R (`elipsis init --peer <that multiaddr>`); REST of every node on host 127.0.0.1 only.
 
 ### Binding findings (measured)
 
@@ -47,10 +47,10 @@ allowlist set to R (`agentnet init --peer <that multiaddr>`); REST of every node
 Goal: a second tailnet machine becomes agent B against R on host A's tailnet address, so a message really crosses the tailnet.
 
 On host A (the relay host), start the topology and keep it: `KEEP_UP=1 KEEP_RUN=1 spike/relay-tailscale/run.sh` (agent daemons stop at
-exit; start your own `agentnet serve` for A afterwards, or use a separate agent dir), then print R's multiaddr:
+exit; start your own `elipsis serve` for A afterwards, or use a separate agent dir), then print R's multiaddr:
 `echo "/ip4/$(tailscale ip -4)/tcp/60000/p2p/$(curl -s http://127.0.0.1:18671/info | jq -r '.listenAddresses[0]|split("/p2p/")[1]')"`.
 
-On the second machine (needs docker, the `agentnet` binary, curl, jq, nc):
+On the second machine (needs docker, the `elipsis` binary, curl, jq, nc):
 
 ```
 remote-client.sh probe-relay <relay tailnet ip>                       # expect PASS
@@ -70,9 +70,9 @@ are public contact data (verify the address out of band, `--expect` enforces the
 
 ```json
 {
-  "tagOwners": {"tag:agentnet-relay": ["autogroup:admin"], "tag:agentnet-client": ["autogroup:admin"]},
+  "tagOwners": {"tag:elipsis-relay": ["autogroup:admin"], "tag:elipsis-client": ["autogroup:admin"]},
   "grants": [
-    {"src": ["tag:agentnet-client"], "dst": ["tag:agentnet-relay"], "ip": ["tcp:60000"]}
+    {"src": ["tag:elipsis-client"], "dst": ["tag:elipsis-relay"], "ip": ["tcp:60000"]}
   ]
 }
 ```

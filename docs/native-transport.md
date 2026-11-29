@@ -1,25 +1,25 @@
 # Native Pure-Rust Waku v2 Transport & Standalone Relay (`backend = "native"`)
 
-AgentNet ships an opt-in, zero-Docker pure-Rust Waku v2 transport (`NativeWakuTransport`) and standalone relay/Store server (`NativeWakuRelay` / `agentnet relay serve`) implemented in `crates/transport/src/waku_native/` using `rust-libp2p` `0.57.1`, `libp2p-allow-block-list` `0.7.0`, `prost` `0.14.6`, and bundled SQLite (`rusqlite` `0.42.0`).
+Elipsis ships an opt-in, zero-Docker pure-Rust Waku v2 transport (`NativeWakuTransport`) and standalone relay/Store server (`NativeWakuRelay` / `elipsis relay serve`) implemented in `crates/transport/src/waku_native/` using `rust-libp2p` `0.57.1`, `libp2p-allow-block-list` `0.7.0`, `prost` `0.14.6`, and bundled SQLite (`rusqlite` `0.42.0`).
 
 - **Decision record:** [ADR 0005](adr/0005-native-waku-transport.md)
-- **Default backend:** `network.backend` still defaults to `"logos_rest"` for backwards compatibility; `"native"` is opt-in via `agentnet init --native`, `agentnet identity import --native`, or `backend = "native"` in `agentnet.toml`.
+- **Default backend:** `network.backend` still defaults to `"logos_rest"` for backwards compatibility; `"native"` is opt-in via `elipsis init --native`, `elipsis identity import --native`, or `backend = "native"` in `elipsis.toml`.
 - **Wire interoperability:** speaks the exact Waku v2 libp2p wire protocols and interoperates bidirectionally with real Nim `wakuorg/nwaku` `v0.39.2` over TCP and WebSocket (`/ws`), including `nwaku` querying our Rust SQLite Store v3 (`results/native-waku/nwaku-full-interop-macos-arm64.txt`).
 
 ---
 
 ## 1. Architecture & Process Model
 
-Unlike `backend = "logos_rest"` (which talks over unauthenticated loopback HTTP REST to one external `wakuorg/nwaku` container per agent), `backend = "native"` embeds the libp2p swarm directly inside `agentnet serve` (and `agentnet mcp --embedded`):
+Unlike `backend = "logos_rest"` (which talks over unauthenticated loopback HTTP REST to one external `wakuorg/nwaku` container per agent), `backend = "native"` embeds the libp2p swarm directly inside `elipsis serve` (and `elipsis mcp --embedded`):
 
 ```text
-  MCP host --stdio/HTTP--> agentnet serve (embedded NativeWakuTransport)
+  MCP host --stdio/HTTP--> elipsis serve (embedded NativeWakuTransport)
                                |
                                | libp2p TCP (+ DNS + ws/wss in public mode)
                                | Noise XX + Yamux + Identify + Ping + Metadata
                                | GossipSub (/vac/waku/relay/2.0.0) + Store v3
                                v
-                  agentnet relay serve  (OR  wakuorg/nwaku v0.39.2)
+                  elipsis relay serve  (OR  wakuorg/nwaku v0.39.2)
                   (NativeWakuRelay + bundled SQLite Store v3)
 ```
 
@@ -41,7 +41,7 @@ Implemented in `crates/transport/src/waku_native/proto.rs` and `crates/transport
 | **Waku Relay** | `/vac/waku/relay/2.0.0` | GossipSub v1.1 (`MessageAuthenticity::Anonymous`, `ValidationMode::Anonymous`, `flood_publish(true)`) | Pubsub frame propagation on `/waku/2/rs/<cluster>/<shard>` |
 | **Waku Metadata** | `/vac/waku/metadata/1.0.0` | Unsigned LEB128 varint length-prefixed protobuf | Cluster + shard verification handshake on connection open |
 | **Waku Store v3** | `/vac/waku/store-query/3.0.0` | Unsigned LEB128 varint length-prefixed protobuf | Cursor-paginated offline history recovery & hash verification |
-| **libp2p Identify** | `/ipfs/id/1.0.0` | Standard libp2p (`with_cache_size(0)`) | Agent version (`agentnet-native-client/<ver>` / `agentnet-native-relay/<ver>`); address cache disabled so remote peers cannot steer private clients toward public IPs |
+| **libp2p Identify** | `/ipfs/id/1.0.0` | Standard libp2p (`with_cache_size(0)`) | Agent version (`elipsis-native-client/<ver>` / `elipsis-native-relay/<ver>`); address cache disabled so remote peers cannot steer private clients toward public IPs |
 | **libp2p Ping** | `/ipfs/ping/1.0.0` | 32-byte echo (`interval = 10 s`, `timeout = 5 s`) | Active half-open TCP / silent blackhole detection on both client and relay |
 
 ### Wire constants & bounds
@@ -83,7 +83,7 @@ Defined in `crates/transport/src/waku_native/behaviour.rs`, `mod.rs`, and `relay
 
 ### Why hub relays use `mesh_n = 256` / `mesh_n_high = 256`
 
-In AgentNet's star topology, leaf agents dial only their relay(s) and do not peer with each other. Setting `mesh_n_high = 12` on a hub relay prunes leaf agents 13..N out of the relay's eager forwarding mesh, forcing them onto probabilistic `IHAVE` gossip or 15 s periodic Store sync (measured at `29.05 s` / `8.6 msg/s` on a 50-agent ring). Aligning `is_relay` `mesh_n`/`mesh_n_high` with `max_established = 256` keeps every connected leaf peer in the eager mesh and cut the 50-agent ring **5.6×** to `5.23 s` (`47.8 msg/s`), while scaling to 75 concurrent agents (`375/375` + receipts in `8.47 s`, `results/native-waku/scale-50-75-agents-macos-arm64.txt`).
+In Elipsis's star topology, leaf agents dial only their relay(s) and do not peer with each other. Setting `mesh_n_high = 12` on a hub relay prunes leaf agents 13..N out of the relay's eager forwarding mesh, forcing them onto probabilistic `IHAVE` gossip or 15 s periodic Store sync (measured at `29.05 s` / `8.6 msg/s` on a 50-agent ring). Aligning `is_relay` `mesh_n`/`mesh_n_high` with `max_established = 256` keeps every connected leaf peer in the eager mesh and cut the 50-agent ring **5.6×** to `5.23 s` (`47.8 msg/s`), while scaling to 75 concurrent agents (`375/375` + receipts in `8.47 s`, `results/native-waku/scale-50-75-agents-macos-arm64.txt`).
 
 ### Active Ping silent-blackhole recovery (no `ss -K` watchdog)
 
@@ -108,7 +108,7 @@ Defined in `crates/transport/src/waku_native/config.rs` and `mod.rs`:
   - `max_topic_queue = 2048` frames per subscribed topic (`> 0`)
   - `listen_addrs = []` (outbound-only by default)
   - `node_key_hex = None` (ephemeral random key unless loaded from `node_key_file`; redacted in `Debug`)
-- **`agentnet.toml` keys exposed for `backend = "native"`:** `backend`, `mode`, `peers`, `cluster_id`, `store_peer`, `enforce_peer_allowlist` (public mode only), `listen_addrs`, `node_key_file`. `node_url` is ignored. Setting `listen_addrs` or `node_key_file` with `backend = "logos_rest"` is a config error.
+- **`elipsis.toml` keys exposed for `backend = "native"`:** `backend`, `mode`, `peers`, `cluster_id`, `store_peer`, `enforce_peer_allowlist` (public mode only), `listen_addrs`, `node_key_file`. `node_url` is ignored. Setting `listen_addrs` or `node_key_file` with `backend = "logos_rest"` is a config error.
 - **Private-mode strict rules:**
   - Rejects `/ws`, `/wss`, and `/tls` in `peers`, `store_peer`, and `listen_addrs` (TCP-only in private mode; use `--public-relay` for `/ws` or `/wss`).
   - Rejects wildcard listeners (`0.0.0.0`, `::`), public IPs, and DNS names in `listen_addrs`.
@@ -127,7 +127,7 @@ Defined in `crates/transport/src/waku_native/config.rs` and `mod.rs`:
 
 ---
 
-## 5. Standalone Pure-Rust Relay & SQLite Store v3 (`agentnet relay serve`)
+## 5. Standalone Pure-Rust Relay & SQLite Store v3 (`elipsis relay serve`)
 
 Defined in `crates/transport/src/waku_native/relay.rs`, `store_db.rs`, `crates/cli/src/args.rs`, and `crates/cli/src/main.rs`:
 
@@ -135,10 +135,10 @@ Defined in `crates/transport/src/waku_native/relay.rs`, `store_db.rs`, `crates/c
 
 ```sh
 # Generate a deterministic 32-byte secp256k1 node key + 16Uiu2HA... peer ID offline
-agentnet relay keygen [--json]
+elipsis relay keygen [--json]
 
 # Run standalone pure-Rust Waku v2 Relay + Store v3
-agentnet relay serve \
+elipsis relay serve \
   [--listen <MULTIADDR>]...       # repeatable, default /ip4/127.0.0.1/tcp/60000 (supports /tcp/0 and /ws; rejects /wss)
   [--relay-dir <DIR> | --memory-only] # default <data_dir>/relay (exclusive lock, relay.key + store.sqlite3)
   [--cluster-id <ID>]             # default 66
@@ -173,63 +173,63 @@ agentnet relay serve \
 
 ### Local zero-Docker demo
 ```sh
-scripts/demo-native.sh          # set DEMO_KEEP=1 to inspect dirs; AGENTNET_BIN=/path/to/agentnet to override
+scripts/demo-native.sh          # set DEMO_KEEP=1 to inspect dirs; ELIPSIS_BIN=/path/to/elipsis to override
 ```
 
 ### Multi-host / cloud `wss://` with strict `--allow-peer`
 1. **Generate agent peer IDs first** (on each agent host):
    ```sh
-   # Create a placeholder config or run init once relay peer ID is known via `agentnet relay keygen`:
-   agentnet relay keygen --json    # on relay host -> save key to mode-0600 relay.key, note peer_id
+   # Create a placeholder config or run init once relay peer ID is known via `elipsis relay keygen`:
+   elipsis relay keygen --json    # on relay host -> save key to mode-0600 relay.key, note peer_id
    ```
 2. **Initialize each agent** with the relay's multiaddr (`init --native` creates mode-`0600` `node.key` and prints `Native libp2p peer ID: 16Uiu2HA...`):
    ```sh
    # Private LAN / WireGuard / Tailscale (TCP only):
-   agentnet --data-dir ~/.agentnet init --native --peer /ip4/10.0.0.10/tcp/60000/p2p/<RELAY_PEER_ID>
+   elipsis --data-dir ~/.elipsis init --native --peer /ip4/10.0.0.10/tcp/60000/p2p/<RELAY_PEER_ID>
 
    # Public IP or CA-signed wss:// edge (audited public mode):
-   agentnet --data-dir ~/.agentnet init --native --public-relay \
+   elipsis --data-dir ~/.elipsis init --native --public-relay \
      --peer /dns4/relay.example.org/tcp/443/wss/p2p/<RELAY_PEER_ID>
    ```
 3. **Start the relay** allowlisting the agents' `Native libp2p peer ID`s:
    ```sh
    # Private LAN TCP:
-   agentnet relay serve --listen /ip4/10.0.0.10/tcp/60000 --relay-dir /var/lib/agentnet-relay \
+   elipsis relay serve --listen /ip4/10.0.0.10/tcp/60000 --relay-dir /var/lib/elipsis-relay \
      --allow-peer <ALICE_PEER_ID> --allow-peer <BOB_PEER_ID>
 
    # Behind a TLS reverse proxy terminating wss:// -> ws://127.0.0.1:60000:
-   agentnet relay serve --listen /ip4/127.0.0.1/tcp/60000/ws --relay-dir /var/lib/agentnet-relay \
+   elipsis relay serve --listen /ip4/127.0.0.1/tcp/60000/ws --relay-dir /var/lib/elipsis-relay \
      --allow-peer <ALICE_PEER_ID> --allow-peer <BOB_PEER_ID>
    ```
 4. **Start agents & verify readiness:**
    ```sh
-   agentnet --data-dir ~/.agentnet serve &
-   agentnet --data-dir ~/.agentnet doctor --ready --wait 30
+   elipsis --data-dir ~/.elipsis serve &
+   elipsis --data-dir ~/.elipsis doctor --ready --wait 30
    ```
 
 ### `doctor` behavior & clock-sync callout
 - In native mode, `doctor` skips the HTTP `/health` probe (`node reachable` shows `[ok  ] embedded native libp2p Waku v2 transport` when running, `[skip]` when stopped).
-- `doctor` checks for **live `backend drift`** (warns if `agentnet.toml`'s `network.backend` differs from the running daemon's live backend) and **`config drift`** (mode / `isolation_audited`).
+- `doctor` checks for **live `backend drift`** (warns if `elipsis.toml`'s `network.backend` differs from the running daemon's live backend) and **`config drift`** (mode / `isolation_audited`).
 - **Clock check caveat:** without an external REST node's HTTP `Date` header, `doctor`'s `clock` check in native mode only verifies system time `>= 2025-01-01` (`plausible`). Operators must still keep NTP synced across relay and client hosts because Store v3 silently drops frames skewed by more than `20 s`.
 
 ---
 
 ## 7. Zero-OpenSSL (`crypto-rust`) & Static Linux musl Builds
 
-By default (`default = ["crypto-openssl"]`), `agentnet` links system OpenSSL 3 per [ADR 0004](adr/0004-openpgp-message-protection.md). For minimal Linux/macOS sandboxes without `libssl-dev`, `libclang-dev`, or `OPENSSL_DIR`:
+By default (`default = ["crypto-openssl"]`), `elipsis` links system OpenSSL 3 per [ADR 0004](adr/0004-openpgp-message-protection.md). For minimal Linux/macOS sandboxes without `libssl-dev`, `libclang-dev`, or `OPENSSL_DIR`:
 
 ```sh
 # Native host build (zero OpenSSL, zero libclang):
-cargo build --release --locked -p agentnet-cli --no-default-features --features crypto-rust
+cargo build --release --locked -p elipsis-cli --no-default-features --features crypto-rust
 
 # 100% static Linux musl binary (requires musl-tools + cmake for bundled SQLite & ring):
 CC_x86_64_unknown_linux_musl=musl-gcc \
   cargo build --release --locked --target x86_64-unknown-linux-musl \
-  -p agentnet-cli --no-default-features --features crypto-rust
+  -p elipsis-cli --no-default-features --features crypto-rust
 ```
 
 - `crypto-openssl` and `crypto-rust` are **mutually exclusive** (enabling both fails at compile time).
-- **Security caveat:** `sequoia-openpgp 2.5.0`'s `crypto-rust` backend opts into `allow-experimental-crypto` and `allow-variable-time-crypto`, and pulls `rsa 0.9.10` / `crypto-bigint 0.5.5` transitively (`RUSTSEC-2023-0071` and `RUSTSEC-2026-0387`, ignored in `deny.toml` because AgentNet restricts algorithms to Ed25519/X25519/AES-256-OCB/SHA-256). Neither backend is independently audited or forward-secret; `crypto-openssl` remains the default.
+- **Security caveat:** `sequoia-openpgp 2.5.0`'s `crypto-rust` backend opts into `allow-experimental-crypto` and `allow-variable-time-crypto`, and pulls `rsa 0.9.10` / `crypto-bigint 0.5.5` transitively (`RUSTSEC-2023-0071` and `RUSTSEC-2026-0387`, ignored in `deny.toml` because Elipsis restricts algorithms to Ed25519/X25519/AES-256-OCB/SHA-256). Neither backend is independently audited or forward-secret; `crypto-openssl` remains the default.
 - **CI enforcement (`.github/workflows/ci.yml`):** `pure-rust` builds and tests with `--no-default-features --features crypto-rust` and asserts zero `openssl-sys` / `bindgen` in the dependency graph; `static-musl` builds `x86_64-unknown-linux-musl`, verifies zero `PT_INTERP` and zero `DT_NEEDED` via `readelf`, and runs an end-to-end smoke test.
 
 ---
@@ -238,14 +238,14 @@ CC_x86_64_unknown_linux_musl=musl-gcc \
 
 Run the real-process benchmark yourself:
 ```sh
-cargo run --release --locked -p agentnet-daemon --example bench_native -- \
-  --bin ./target/release/agentnet [--poll-ms 250] [--seq 30] [--burst 100] [--agents 10]
+cargo run --release --locked -p elipsis-daemon --example bench_native -- \
+  --bin ./target/release/elipsis [--poll-ms 250] [--seq 30] [--burst 100] [--agents 10]
 ```
 
 Run live 3-way `wakuorg/nwaku` v0.39.2 interop tests (requires Docker `nwaku` container):
 ```sh
-AGENTNET_NWAKU_INTEROP=1 AGENTNET_NWAKU_INTEROP_PEER=<MULTIADDR> AGENTNET_NWAKU_INTEROP_REST=<URL> \
-  cargo test -p agentnet-transport --features waku-native --test waku_native_nwaku_interop -- --ignored
+ELIPSIS_NWAKU_INTEROP=1 ELIPSIS_NWAKU_INTEROP_PEER=<MULTIADDR> ELIPSIS_NWAKU_INTEROP_REST=<URL> \
+  cargo test -p elipsis-transport --features waku-native --test waku_native_nwaku_interop -- --ignored
 ```
 
 Summary of recorded evidence (full tables & raw logs in `results/native-waku/SUMMARY.md` and `results/instabox-e2e/SUMMARY.md`):

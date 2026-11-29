@@ -1,15 +1,15 @@
-# OpenPGP (RFC 9580) as AgentNet message protection: spike notes
+# OpenPGP (RFC 9580) as Elipsis message protection: spike notes
 
 Date: 2026-11-26. Spike crate: `spike/openpgp-eval/` (standalone, committed `Cargo.lock`, README with exact commands).
 Evidence: `results/a2-openpgp/` (every number below points to a file there). Host: macOS arm64 (Apple M1 Pro), rustc 1.92.0, debug builds, everything
 in-process on localhost, no network, disposable keys. **Nothing in `crates/` or any existing doc was changed.**
-Context: the repository holder ruled that ADR 0002 (HPKE base mode + Ed25519 signature, AgentNet's own envelope, recipient binding, key epochs,
+Context: the repository holder ruled that ADR 0002 (HPKE base mode + Ed25519 signature, Elipsis's own envelope, recipient binding, key epochs,
 signed contact records, wire format) violates the "no hand-rolled cryptography" requirement at the protocol level. This spike tests whether
 RFC 9580 OpenPGP can replace it. It does not decide; the draft ADR is `docs/adr/0004-openpgp-message-protection.md` (Proposed).
 
 ## 0. Verdict
 
-**GO-WITH-CONDITIONS.** Technically the standard does what AgentNet needs: stateless sign-and-encrypt with recipient binding, hidden recipient,
+**GO-WITH-CONDITIONS.** Technically the standard does what Elipsis needs: stateless sign-and-encrypt with recipient binding, hidden recipient,
 subkey binding, expiry, revocation, padding, all implemented by two unrelated codebases that interoperate in both directions and refuse the same
 bad inputs (88/88 checks pass on both of Sequoia's relevant backends). The conditions are not about the protocol:
 
@@ -18,8 +18,8 @@ bad inputs (88/88 checks pass on both of Sequoia's relevant backends). The condi
    permissive alternative (rPGP + rpgpie) is pure Rust but its OpenPGP-semantics layer is explicitly experimental. Section 2.
 2. **A small, security-critical application policy layer remains** (require the Intended Recipient subpacket, v6 + SEIPDv2 + AEAD only, no
    compression, certificate acceptance/merge rules, replay, domain separation of the signed context). It is not a cryptographic construction but
-   it is exactly what an independent review must read. Section 6. **The goal "no AgentNet-defined cryptographic construction left" is reachable;
-   the goal "nothing security-relevant is AgentNet-defined" is not.**
+   it is exactly what an independent review must read. Section 6. **The goal "no Elipsis-defined cryptographic construction left" is reachable;
+   the goal "nothing security-relevant is Elipsis-defined" is not.**
 3. **Neither library is audited at the version that would ship** (section 2.5). Both had security fixes this month. The existing
    condition 11 (independent review before sensitive use) stays open and now covers library choice plus glue.
 4. No forward secrecy against later compromise of a recipient's encryption subkey: the accepted limitation is unchanged.
@@ -35,7 +35,7 @@ bad inputs (88/88 checks pass on both of Sequoia's relevant backends). The condi
 
 ## 1. G1: what RFC 9580 replaces (text fetched from https://www.rfc-editor.org/rfc/rfc9580.txt, sha256 in `versions.txt`)
 
-| RFC 9580 mechanism | Section | What it replaces in AgentNet |
+| RFC 9580 mechanism | Section | What it replaces in Elipsis |
 |---|---|---|
 | Signed-and-encrypted message in one standard structure: `ESK, SEIPD(OPS, Literal, Signature [, Padding])` (sign-then-encrypt, signature inside the encryption) | 10.3, 5.4, 5.9, 5.13 | the "inner = sig(64) \|\| env_bytes, then HPKE seal" construction and the frame layout |
 | Intended Recipient Fingerprint subpacket (primary-key fingerprint, "SHOULD" be generated for signed+encrypted messages; v6 "SHOULD be critical") | 5.2.3.36, 13.12 | `envelope.recipient` inside the signature plus HPKE `info` recipient key (surreptitious forwarding defence) |
@@ -44,16 +44,16 @@ bad inputs (88/88 checks pass on both of Sequoia's relevant backends). The condi
 | Key Revocation (0x20), Subkey Revocation (0x28), Reason for Revocation; escrowed revocation signatures | 5.2.1, 5.2.3.31, 13.9 | `revoked_kem_epochs_below`, the signed identity tombstone (and adds pre-generated revocations) |
 | v6 key packet and 32-byte SHA2-256 fingerprint | 5.5.2.3, 5.5.4.3 | the address as identity (what the address encodes changes, see G4) |
 | PKESK v6 with X25519, SEIPD v2 with AEAD (OCB/EAX/GCM), per-message ephemeral key and 32-byte salt, header authenticated as AEAD additional data | 5.1.2, 5.1.6, 5.13.2, 9.1 (alg 25 X25519, 27 Ed25519), 9.6 | HPKE base mode, fresh context per message, `aad` over the frame header |
-| Hidden / anonymous recipient: v6 PKESK with zero-length key field, or all-zero Key ID in v3 | 5.1.2, 5.1.8 | (new: AgentNet had no recipient hiding beyond the bucket topic) |
+| Hidden / anonymous recipient: v6 PKESK with zero-length key field, or all-zero Key ID in v3 | 5.1.2, 5.1.8 | (new: Elipsis had no recipient hiding beyond the bucket topic) |
 | Padding packet, valid inside SEIPD v2 as last packet; "traffic analysis" guidance | 5.14, 13.11 | the home-grown `u32 len \|\| inner \|\| zeros` power-of-two padding (the *policy* stays ours) |
 | Signature Creation Time / Signature Expiration Time (hashed, signed) | 5.2.3.11, 5.2.3.18 | could carry `created_at`/`expires_at`; **not exercised here** (UNTESTED), the spike keeps them in the JSON |
 | Features (SEIPDv2), Preferred AEAD Ciphersuites | 5.2.3.32, 5.2.3.15 | partly `suites` (algorithm preference signed in the cert) |
 | Packet version rules (v6 key requires v6 signature, v6 PKESK requires SEIPD v2) | 5.2, 10.3.2.1, 10.3.2.2 | no mixing of versions, so the "downgrade" surface is the cert's declared features, not a frame byte |
 | Secret-key protection with Argon2 S2K + AEAD | 3.7, 5.5.3 | would replace the `age` passphrase export; **UNTESTED** |
 
-AgentNet element by element (list from `docs/protocol.md`):
+Elipsis element by element (list from `docs/protocol.md`):
 
-| AgentNet element | Disposition |
+| Elipsis element | Disposition |
 |---|---|
 | Address `an1` + Ed25519 pk + checksum | **Stays application-level** (encoding and typo checksum); content changes to the v6 fingerprint. Gap: a fingerprint is a hash of the primary key *packet* (includes creation time), so it pins a cert but cannot by itself verify anything (G4). |
 | Contact record: address, signing_pk, kem_pk, binding signature | **Replaced** by the v6 certificate (primary key, subkey, binding signatures). |
@@ -68,7 +68,7 @@ AgentNet element by element (list from `docs/protocol.md`):
 | `recipient` | **Replaced** by the Intended Recipient Fingerprint. **Note:** both libraries accept a signature that has no such subpacket; the receiver must require it (tested, N2b/N2c). |
 | `suite`, `recipient_key_epoch` in the signed envelope | **Replaced**: algorithm ids and the decrypting subkey are bound by the packet formats and the AEAD additional data (5.13.2); no epoch. |
 | `created_at`, `expires_at` and the time checks (skew, max TTL) | **Stays application-level** in the spike (could move to signature subpackets, UNTESTED). |
-| Signing, `verify_strict`, domain string `agentnet/v1/envelope\0` | **Replaced** by OpenPGP data signatures (salted v6 signatures). **Gap:** the AgentNet-specific domain separation disappears from the signed bytes (section 6). |
+| Signing, `verify_strict`, domain string `elipsis/v1/envelope\0` | **Replaced** by OpenPGP data signatures (salted v6 signatures). **Gap:** the Elipsis-specific domain separation disappears from the signed bytes (section 6). |
 | HPKE seal, fresh ephemeral per message, frame header `AN`, version, suite | **Replaced**. A first byte of `0xC1` (new-format PKESK tag) versus `AN` makes dispatch between legacy and OpenPGP frames possible. |
 | Power-of-two padding | **Mechanism replaced** (Padding packet), **policy stays**. |
 | Dedupe `(sender, message_id)`, replay guard, rollback guard, concurrent identity | **Stays application-level and security-critical.** OpenPGP has no replay protection (REPLAY test: the same message opens again). |
@@ -98,8 +98,8 @@ GitHub advisories page for rPGP, rPGP's own `docs/SECURITY_STATUS.md`, the ROS r
 
 * `sequoia-openpgp 2.5.0` and its dependency `buffered-reader 1.4.1` are `LGPL-2.0-or-later`. The shipped `LICENSE.txt` is the GNU **Library**
   General Public License v2 with the "or any later version" grant.
-* The AgentNet source tree stays MIT: Sequoia would be a Cargo dependency, not copied code. The *distributed binary* is different. Cargo links Rust
-  dependencies statically, so the `agentnet` binary is a "work that uses the Library" combined with it. Reading LGPL-2.0 sections 5 and 6 of that
+* The Elipsis source tree stays MIT: Sequoia would be a Cargo dependency, not copied code. The *distributed binary* is different. Cargo links Rust
+  dependencies statically, so the `elipsis` binary is a "work that uses the Library" combined with it. Reading LGPL-2.0 sections 5 and 6 of that
   file: the work may be distributed under terms of the distributor's choice **provided** those terms permit modification of the work for the
   customer's own use and reverse engineering for debugging it; each copy must carry a prominent notice and the licence text; and the distributor
   must accompany it with the Library source plus the work in a form (object code or source) that lets the user relink with a modified Library, or a
@@ -149,7 +149,7 @@ issue in that crate; whether it is reachable from the X25519/Ed25519 path was **
   code "still needs to be audited". Absence of evidence: **UNVERIFIED** that none exists. The 2.5.0 `NEWS` (copied to `upstream-facts/`)
   lists seven CVE-labelled fixes in this release, among them "Ed25519 identity and other low-order public keys are accepted for signature
   verification", "Argon2 string-to-key parameters are not limited by StandardPolicy" and "Tolerant ASCII armor parsing can select a different block
-  than a strict parser". That is active maintenance and also evidence of bugs in exactly the validation paths AgentNet would rely on.
+  than a strict parser". That is active maintenance and also evidence of bugs in exactly the validation paths Elipsis would rely on.
 * **rPGP:** `docs/SECURITY_STATUS.md` (copied) lists: Radically Open Security "NLnet Security Evaluation rPGP", report v1.0, December 2024
   (https://github.com/rpgp/docs/blob/main/audits/NGI%20Core%20rPGP%20penetration%20test%20report%202024%201.0.pdf, sha256 in `versions.txt`);
   a 2019 assessment for Delta Chat / Open Tech Fund; and a 2024-03 analysis by ETH researchers. The 2024 report states: reviewed commit
@@ -218,7 +218,7 @@ Findings worth recording:
   boundaries, multiple signatures, malformed-but-parseable certificates, compressed messages (compression was compiled out of Sequoia), a
   malicious Notation Data / unknown critical subpacket.
 
-## 4. G4: fit with AgentNet's operating model
+## 4. G4: fit with Elipsis's operating model
 
 **Stateless.** Every `seal`/`open` is a fresh process that reads only certificate files. `RESTART_open_in_fresh_dir` opens a message in a new
 directory containing only the secret key file and the sender's cert (both implementations); nothing is per-conversation. The same message
@@ -227,7 +227,7 @@ opens twice (`REPLAY_...`): replay protection remains the engine's job, as today
 **Size on the wire** (binary, anonymous recipient, intended recipient set; `g4-sizes-timings.txt`; current numbers computed from the formulas in
 `docs/protocol.md`, **not** measured from the code, `g4-size-comparison.txt`):
 
-| body bytes | AgentNet now (power-of-two, computed) | OpenPGP unpadded | OpenPGP pow2 padded | rPGP unpadded |
+| body bytes | Elipsis now (power-of-two, computed) | OpenPGP unpadded | OpenPGP pow2 padded | rPGP unpadded |
 |---|---|---|---|---|
 | 0 | 564 | 700 | 1173 | 668 |
 | 100 | 564 | 800 | 1173 | 768 |
@@ -250,7 +250,7 @@ breaking the AEAD, but the sender-chosen length is only a policy.
 
 **Time per message** (debug build, 20 iterations, Apple M1 Pro; the C-backed Sequoia and the unoptimised pure-Rust code are not comparable;
 release-mode numbers were not taken): Sequoia/OpenSSL seal 0.26-0.96 ms, open 0.26-2.2 ms (0 B to 64 KiB, with and without padding); rPGP seal 1.7-37.6 ms,
-open 2.4-34.0 ms. Sequoia on its pure-Rust backend in debug: 4.5-211 ms (noisy, host was loaded). All are far below AgentNet's network latencies.
+open 2.4-34.0 ms. Sequoia on its pure-Rust backend in debug: 4.5-211 ms (noisy, host was loaded). All are far below Elipsis's network latencies.
 
 **Certificates** (`g4-sizes-timings.txt`): binary public cert 419 B (Sequoia-made) / 401 B (rPGP-made); armored 732 / 618 chars; secret key
 485 B binary. A cert after one rotation (second subkey and new expiry signatures) is 789 B. Everything fits the 4096-byte contact-document limit
@@ -296,7 +296,7 @@ operation per candidate subkey per frame, the same order as today's HPKE trial d
 | Require exactly one signature, signer cert == pinned sender cert, encrypted-and-signed structure | **Yes** | Spike glue (Sequoia `check`, rpgpie `Verified`). |
 | Certificate acceptance: pin by fingerprint, `merge` only (never replace), same primary, size cap, only accept updates that the library validates, track that revocations are never dropped | **Yes** | Replaces the `key_epoch` rules. Rollback at first contact (stale cert without a newer revocation) remains a trust-bootstrap problem, as today. |
 | Which subkeys to encrypt to (all valid vs newest), retention of expired subkeys for decryption, when to delete old secret subkeys | **Yes** (confidentiality of in-flight messages vs revocation semantics) | The spike encrypts to all valid subkeys and decrypts with any local secret subkey. |
-| **Domain separation of the signed context** | **Yes, and a regression** | Today a signature only verifies as "agentnet/v1/envelope". An OpenPGP data signature has no application context: the same key signing other OpenPGP data (git commit, email, file) could be replayed as an AgentNet message if the bytes parse as the payload. Mitigations to be reviewed: dedicated AgentNet certificate that never signs anything else, strict payload schema with `v`, a critical Notation Data subpacket naming the protocol (UNTESTED). rPGP's GHSA-h834 (signature-type confusion in `Message::verify`) is a live example of this class. |
+| **Domain separation of the signed context** | **Yes, and a regression** | Today a signature only verifies as "elipsis/v1/envelope". An OpenPGP data signature has no application context: the same key signing other OpenPGP data (git commit, email, file) could be replayed as an Elipsis message if the bytes parse as the payload. Mitigations to be reviewed: dedicated Elipsis certificate that never signs anything else, strict payload schema with `v`, a critical Notation Data subpacket naming the protocol (UNTESTED). rPGP's GHSA-h834 (signature-type confusion in `Message::verify`) is a live example of this class. |
 | Payload JSON schema, size limits, `message_id`, `type`, conversation/correlation ids | No (parsing robustness yes) | Remote content stays untrusted data. |
 | Dedupe `(sender, message_id)`, replay and rollback guard, TTL/clock checks | **Yes** | OpenPGP provides none. |
 | Address encoding of a fingerprint and checksum | No | Typo protection only. |
@@ -307,13 +307,13 @@ operation per candidate subkey per frame, the same order as today's HPKE trial d
 | Identity file / export protection | Yes (secrets at rest) | Today: file mode 0600 and age scrypt. OpenPGP secret-key S2K + AEAD protection exists (UNTESTED). |
 | Choice, pinning and update policy of the library; advisory monitoring | **Yes** | Both libraries shipped security fixes in November 2026. |
 
-**Is "no AgentNet-defined cryptographic construction" reachable?** Yes for the cryptography: key agreement, encryption, signature, key binding,
-expiry, revocation, hidden recipient and padding are all RFC 9580 constructions in an existing library, and AgentNet would define no KDF, no
+**Is "no Elipsis-defined cryptographic construction" reachable?** Yes for the cryptography: key agreement, encryption, signature, key binding,
+expiry, revocation, hidden recipient and padding are all RFC 9580 constructions in an existing library, and Elipsis would define no KDF, no
 signing prefix, no envelope-binding scheme, no key-epoch scheme. **No** for "everything security-relevant comes from the standard": the table
 shows about eight security-critical items that remain ours, as *policy and glue* rather than cryptography. The domain-separation row is a real
 loss relative to ADR 0002 and must go to the reviewer. The current protocol's custom parts that vanish: HPKE `info`/`aad` construction, envelope
 signing domain, signed-envelope binding of suite/epoch, record signing, tombstone signing, discovery-advert signing domain (the optional
-`agentnet/v1/capability-advert\0` advert is a separate signing use of the Ed25519 key and would need the same treatment or a separate key).
+`elipsis/v1/capability-advert\0` advert is a separate signing use of the Ed25519 key and would need the same treatment or a separate key).
 
 ## 7. Not verified / untested (consolidated)
 

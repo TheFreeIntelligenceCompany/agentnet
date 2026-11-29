@@ -3,9 +3,9 @@
 
 mod common;
 
-use agentnet_core::api::*;
-use agentnet_daemon::DaemonConfig;
 use common::*;
+use elipsis_core::api::*;
+use elipsis_daemon::DaemonConfig;
 use serde_json::json;
 
 fn dcfg() -> DaemonConfig {
@@ -138,12 +138,12 @@ async fn advertise_and_discover_end_to_end_through_two_daemons() {
 
     // the running engine republishes on the manual clock, and withdraws
     let before = w.net.publish_count(
-        &agentnet_transport::ContentTopic::new("/agentnet/1/discovery-general/proto").unwrap(),
+        &elipsis_transport::ContentTopic::new("/elipsis/1/discovery-general/proto").unwrap(),
     );
     w.clock.advance(std::time::Duration::from_secs(2));
     wait_until("republish", || async {
         w.net.publish_count(
-            &agentnet_transport::ContentTopic::new("/agentnet/1/discovery-general/proto").unwrap(),
+            &elipsis_transport::ContentTopic::new("/elipsis/1/discovery-general/proto").unwrap(),
         ) > before
     })
     .await;

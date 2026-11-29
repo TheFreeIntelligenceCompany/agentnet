@@ -9,7 +9,7 @@ set -u; . "$(dirname "$0")/common.sh"; cd "$(dirname "$0")/.."
 export DNS_NS="${DNS_NS:-1.1.1.1}"
 echo "DNS_NS=$DNS_NS"
 DUR=${1:-150}; TAG=${TAG:-egress}
-NETID=$(docker network inspect agentnet-relay_relaynet --format '{{.Id}}'); BR=br-${NETID:0:12}
+NETID=$(docker network inspect elipsis-relay_relaynet --format '{{.Id}}'); BR=br-${NETID:0:12}
 echo "bridge=$BR dur=$DUR"
 docker rm -f an-cap >/dev/null 2>&1
 docker run -d --name an-cap --net host --cap-add NET_RAW --cap-add NET_ADMIN -v "$OUT":/out nicolaka/netshoot \

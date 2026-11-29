@@ -2,12 +2,12 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use agentnet_mcp::dto::SendMessageOutput;
-use agentnet_mcp::{bind_http, http_router, serve_http, HttpOptions, ServeError};
 use common::{
     fake_agent::{FakeAgent, BOB, ECHO_ADDRESS},
     HttpServer, Mode, RawStdio, *,
 };
+use elipsis_mcp::dto::SendMessageOutput;
+use elipsis_mcp::{bind_http, http_router, serve_http, HttpOptions, ServeError};
 use rmcp::model::*;
 use serde_json::{json, Value};
 use tokio::time::timeout;
@@ -114,7 +114,7 @@ async fn stdio_raw_discover_and_unsupported_versions() {
     );
     assert_eq!(
         result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
-        "agentnet"
+        "elipsis"
     );
     assert!(result["capabilities"]["tools"].is_object());
     assert!(result["instructions"]
@@ -158,21 +158,21 @@ async fn stdio_stdout_carries_only_protocol_frames() {
     p.send(modern_request(
         4,
         "resources/read",
-        json!({"uri": "agentnet://inbox"}),
+        json!({"uri": "elipsis://inbox"}),
     ))
     .await;
     frames.push(p.recv().await);
     p.send(modern_request(
         5,
         "resources/read",
-        json!({"uri": "agentnet://bogus"}),
+        json!({"uri": "elipsis://bogus"}),
     ))
     .await;
     frames.push(p.recv().await);
     p.send(modern_request(
         6,
         "subscriptions/listen",
-        json!({"notifications": {"resourceSubscriptions": ["agentnet://outbox"]}}),
+        json!({"notifications": {"resourceSubscriptions": ["elipsis://outbox"]}}),
     ))
     .await;
     let ack = p.recv().await;
@@ -242,13 +242,13 @@ async fn stdio_stdout_carries_only_protocol_frames() {
 #[tokio::test]
 async fn stdio_exits_promptly_on_eof_with_an_active_listener() {
     let mut p = RawStdio::spawn().await;
-    p.send(modern_request(1, "subscriptions/listen", json!({"notifications": {"resourceSubscriptions": ["agentnet://inbox", "agentnet://outbox"]}}))).await;
+    p.send(modern_request(1, "subscriptions/listen", json!({"notifications": {"resourceSubscriptions": ["elipsis://inbox", "elipsis://outbox"]}}))).await;
     let ack = p.recv().await;
     assert_eq!(ack["method"], "notifications/subscriptions/acknowledged");
     p.send(modern_request(
         2,
         "subscriptions/listen",
-        json!({"notifications": {"resourceSubscriptions": ["agentnet://inbox"]}}),
+        json!({"notifications": {"resourceSubscriptions": ["elipsis://inbox"]}}),
     ))
     .await;
     let ack = p.recv().await;
@@ -286,7 +286,7 @@ async fn stdio_exits_promptly_on_eof_without_listeners() {
 async fn stdio_listen_and_legacy_subscribe_end_to_end() {
     // 2026-07-28 subscriptions/listen through the real process.
     let (c, _rx) = connect_stdio(Mode::Discover).await.unwrap();
-    let mut sub = c.listen(sub_filter(&["agentnet://inbox"])).await.unwrap();
+    let mut sub = c.listen(sub_filter(&["elipsis://inbox"])).await.unwrap();
     // send_message emits Outbox + Conversation hints (not subscribed), then the
     // echo peer's reply persists and emits Inbox 50 ms later (subscribed).
     let sent: SendMessageOutput = call_ok(
@@ -301,11 +301,11 @@ async fn stdio_listen_and_legacy_subscribe_end_to_end() {
         .unwrap()
     {
         Some(ServerNotification::ResourceUpdatedNotification(n)) => {
-            assert_eq!(n.params.uri, "agentnet://inbox")
+            assert_eq!(n.params.uri, "elipsis://inbox")
         }
         other => panic!("{other:?}"),
     }
-    let page = read_json(c.peer(), "agentnet://inbox").await.unwrap();
+    let page = read_json(c.peer(), "elipsis://inbox").await.unwrap();
     assert_eq!(page["records"][0]["body"], "echo: ping");
     assert_eq!(page["records"][0]["conversation_id"], "e2e");
     assert_ne!(sent.message_id, "");
@@ -329,7 +329,7 @@ async fn stdio_listen_and_legacy_subscribe_end_to_end() {
         let (c, mut rx) = connect_stdio(Mode::Initialize(ProtocolVersion::V_2025_11_25))
             .await
             .unwrap();
-        c.subscribe(SubscribeRequestParams::new("agentnet://inbox"))
+        c.subscribe(SubscribeRequestParams::new("elipsis://inbox"))
             .await
             .unwrap();
         call_ok::<SendMessageOutput>(
@@ -340,9 +340,9 @@ async fn stdio_listen_and_legacy_subscribe_end_to_end() {
         .await;
         assert_eq!(
             timeout(WAIT, rx.recv()).await.unwrap().unwrap(),
-            "agentnet://inbox"
+            "elipsis://inbox"
         );
-        c.unsubscribe(UnsubscribeRequestParams::new("agentnet://inbox"))
+        c.unsubscribe(UnsubscribeRequestParams::new("elipsis://inbox"))
             .await
             .unwrap();
         call_ok::<SendMessageOutput>(
@@ -408,7 +408,7 @@ async fn fifty_concurrent_sends(peer: rmcp::service::Peer<rmcp::RoleClient>) {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 50, "message ids must be unique");
-    let outbox = read_json(&peer, "agentnet://outbox?limit=200")
+    let outbox = read_json(&peer, "elipsis://outbox?limit=200")
         .await
         .unwrap();
     let mut bodies: Vec<String> = outbox["records"]
@@ -449,10 +449,10 @@ async fn tools_and_resources_over_http() {
         let id: Value = call_ok(c.peer(), "get_identity", json!({})).await;
         assert!(id["agent_id"].is_string());
         server.agent.push_inbox(BOB, "over http", None);
-        let page = read_json(c.peer(), "agentnet://inbox").await.unwrap();
+        let page = read_json(c.peer(), "elipsis://inbox").await.unwrap();
         assert!(!page["records"].as_array().unwrap().is_empty());
         let err = c
-            .read_resource(ReadResourceRequestParams::new("agentnet://nope"))
+            .read_resource(ReadResourceRequestParams::new("elipsis://nope"))
             .await
             .unwrap_err();
         assert!(
@@ -601,7 +601,7 @@ async fn http_configured_origins_and_hosts_are_honoured() {
     let shutdown = CancellationToken::new();
     let options = HttpOptions {
         bearer_token: TOKEN.into(),
-        allowed_hosts: vec!["agentnet.internal".into(), "127.0.0.1".into()],
+        allowed_hosts: vec!["elipsis.internal".into(), "127.0.0.1".into()],
         allowed_origins: vec!["http://app.internal".into()],
     };
     let (a, s) = (FakeAgent::new(), shutdown.clone());
@@ -621,7 +621,7 @@ async fn http_configured_origins_and_hosts_are_honoured() {
         403
     );
     assert_eq!(
-        probe(&url, Some(&good), None, Some("agentnet.internal"))
+        probe(&url, Some(&good), None, Some("elipsis.internal"))
             .await
             .status,
         200

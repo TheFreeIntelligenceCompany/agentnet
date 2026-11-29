@@ -8,19 +8,19 @@ mod common;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use agentnet_core::api::*;
-use agentnet_core::crypto::Identity;
-use agentnet_core::migrate::{legacy_contacts, migrate_store, MIGRATION_FAILED_REASON};
-use agentnet_core::store::SCHEMA_VERSION;
-use agentnet_core::Node;
-use agentnet_transport::mock::MockNetwork;
-use agentnet_transport::Transport;
 use common::cfg;
+use elipsis_core::api::*;
+use elipsis_core::crypto::Identity;
+use elipsis_core::migrate::{legacy_contacts, migrate_store, MIGRATION_FAILED_REASON};
+use elipsis_core::store::SCHEMA_VERSION;
+use elipsis_core::Node;
+use elipsis_transport::mock::MockNetwork;
+use elipsis_transport::Transport;
 
 /// The fixture database is a binary that `.gitignore` would drop by its `*.db`
 /// rule (a negation rule keeps it). Fail with a clear message if it is missing.
 fn assert_fixture_present(dir: &std::path::Path) {
-    for f in ["agentnet.db", "identity.json", "manifest.json", "README.md"] {
+    for f in ["elipsis.db", "identity.json", "manifest.json", "README.md"] {
         assert!(
             dir.join(f).is_file(),
             "legacy-v3 fixture file {f} is missing from {}: it must be committed (the database needs \
@@ -41,9 +41,9 @@ fn the_legacy_fixture_files_are_all_present() {
 fn fixture() -> (tempfile::TempDir, PathBuf, serde_json::Value) {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/legacy-v3");
     let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("agentnet.db");
+    let db = dir.path().join("elipsis.db");
     assert_fixture_present(&src);
-    std::fs::copy(src.join("agentnet.db"), &db).unwrap();
+    std::fs::copy(src.join("elipsis.db"), &db).unwrap();
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(src.join("manifest.json")).unwrap()).unwrap();
     (dir, db, manifest)
@@ -126,7 +126,7 @@ async fn migration_keeps_history_fails_pending_rows_and_keeps_old_contacts_unusa
     // cannot send to the old contact (an1 address) nor does it list it as a contact
     let net = MockNetwork::new();
     let t: Arc<dyn Transport> = Arc::new(net.endpoint());
-    let node = Node::open(id, &db, t, cfg(), Arc::new(agentnet_core::SystemClock)).unwrap();
+    let node = Node::open(id, &db, t, cfg(), Arc::new(elipsis_core::SystemClock)).unwrap();
     let inbox = node
         .read_inbox(ReadInboxRequest::default())
         .await

@@ -12,11 +12,11 @@ ADR 0001 selected a separately running Logos Delivery (`wakuorg/nwaku` v0.39.2) 
 2. **Architecture penalty:** `wakuorg/nwaku` publishes `linux/amd64` images only (requiring QEMU emulation on Apple Silicon / ARM64).
 3. **Sidecar lifecycle & REST caveats:** one container per agent, unauthenticated loopback REST, destructive 50-slot receive cache, `Connection: close` polling churn, ~62 s cold mesh warmup, and idle half-open TCP lockouts on the relay.
 
-`AGENTS.md` prohibits silently substituting a centralized broker for the validated decentralized transport. To eliminate Docker honestly, AgentNet needs a genuine `libp2p` Waku v2 implementation in pure Rust.
+`AGENTS.md` prohibits silently substituting a centralized broker for the validated decentralized transport. To eliminate Docker honestly, Elipsis needs a genuine `libp2p` Waku v2 implementation in pure Rust.
 
 ## Decision
 
-Add an opt-in pure-Rust `waku-native` transport backend (`crates/transport/src/waku_native/`) using `rust-libp2p` (`0.57.1`) and `prost` (`0.14.6`), implementing the Waku v2 wire protocols directly inside the `agentnet` binary:
+Add an opt-in pure-Rust `waku-native` transport backend (`crates/transport/src/waku_native/`) using `rust-libp2p` (`0.57.1`) and `prost` (`0.14.6`), implementing the Waku v2 wire protocols directly inside the `elipsis` binary:
 
 1. **Transport & Security:** TCP + Noise XX + Yamux + Identify (`/ipfs/id/1.0.0`, `with_cache_size(0)` so remote addresses cannot steer private clients toward public IPs) + active Ping (`/ipfs/ping/1.0.0`).
    - In **private mode**, `libp2p-dns` and `libp2p-websocket` are omitted from the transport stack entirely (zero DNS egress by construction). In **public mode** (`mode = "public"`), `libp2p-dns` and `libp2p-websocket` (`ws`/`wss` over `rustls`/`ring`) are wired in.
@@ -25,42 +25,42 @@ Add an opt-in pure-Rust `waku-native` transport backend (`crates/transport/src/w
 2. **Waku Metadata (`/vac/waku/metadata/1.0.0`):** varint length-prefixed protobuf handshake verifying matching `cluster_id` and `shard` (disconnects mismatched peers and gates publishing / Store serving).
 3. **Waku Relay (`/vac/waku/relay/2.0.0`):** `libp2p-gossipsub` v1.1 with exact protocol ID `/vac/waku/relay/2.0.0`, `MessageAuthenticity::Anonymous`, `ValidationMode::Anonymous`, `flood_publish(true)`, hub-relay `mesh_n = 256` / `mesh_n_high = 256` + explicit message validation, and `SHA-256(message.data)` deduplication IDs matching `nwaku`'s `waku_relay/message_id.nim`.
 4. **Waku Store v3 (`/vac/waku/store-query/3.0.0`):** varint length-prefixed protobuf request/response queries with `waku_message_hash` verification and cursor pagination.
-5. **Standalone Pure-Rust Relay (`NativeWakuRelay` / `agentnet relay serve`):** listens on TCP or WebSocket (`/ws`; rejects `/wss` so TLS terminates at a reverse proxy), enforces preventive `--allow-peer` on non-loopback addresses unless `--open` is passed, acquires an exclusive `--relay-dir` lock, relays validated GossipSub frames, validates Metadata, archives non-ephemeral messages on a dedicated SQLite worker thread (or RAM for `--memory-only`) with shard isolation, retention, and clock-skew enforcement, and serves Store v3 queries.
+5. **Standalone Pure-Rust Relay (`NativeWakuRelay` / `elipsis relay serve`):** listens on TCP or WebSocket (`/ws`; rejects `/wss` so TLS terminates at a reverse proxy), enforces preventive `--allow-peer` on non-loopback addresses unless `--open` is passed, acquires an exclusive `--relay-dir` lock, relays validated GossipSub frames, validates Metadata, archives non-ephemeral messages on a dedicated SQLite worker thread (or RAM for `--memory-only`) with shard isolation, retention, and clock-skew enforcement, and serves Store v3 queries.
 6. **Configuration & CLI:**
    - `[network] backend = "logos_rest" | "native"` (defaults to `"logos_rest"` for full backwards compatibility).
-   - `agentnet init --native [--public-relay] --peer <MULTIADDR>` and `agentnet identity import --native ...`.
-   - `agentnet relay serve [--listen ...] [--relay-dir ... | --memory-only] [--cluster-id ...] [--node-key-file ...] [--allow-peer ...] [--open] [--retention-seconds ...] [--retention-capacity ...]` and `agentnet relay keygen`. See [docs/native-transport.md](../native-transport.md) for full details.
+   - `elipsis init --native [--public-relay] --peer <MULTIADDR>` and `elipsis identity import --native ...`.
+   - `elipsis relay serve [--listen ...] [--relay-dir ... | --memory-only] [--cluster-id ...] [--node-key-file ...] [--allow-peer ...] [--open] [--retention-seconds ...] [--retention-capacity ...]` and `elipsis relay keygen`. See [docs/native-transport.md](../native-transport.md) for full details.
 
 ## Quickstart (Zero Docker / Lightweight Sandbox)
 
 ```sh
 # Terminal 1: start the pure-Rust Waku v2 relay + Store v3 (in-memory or persistent --relay-dir)
-agentnet relay serve --listen /ip4/127.0.0.1/tcp/60000 --memory-only
+elipsis relay serve --listen /ip4/127.0.0.1/tcp/60000 --memory-only
 # -> prints: /ip4/127.0.0.1/tcp/60000/p2p/16Uiu2HAm...
 
 # Terminal 2: initialize and run two agents with zero Docker
 RELAY=/ip4/127.0.0.1/tcp/60000/p2p/<PEER_ID_FROM_ABOVE>
-agentnet --data-dir /tmp/an-a init --native --peer "$RELAY"
-agentnet --data-dir /tmp/an-b init --native --peer "$RELAY"
-agentnet --data-dir /tmp/an-a serve &
-agentnet --data-dir /tmp/an-b serve &
-agentnet --data-dir /tmp/an-a doctor --ready --wait 30
-agentnet --data-dir /tmp/an-b doctor --ready --wait 30
+elipsis --data-dir /tmp/an-a init --native --peer "$RELAY"
+elipsis --data-dir /tmp/an-b init --native --peer "$RELAY"
+elipsis --data-dir /tmp/an-a serve &
+elipsis --data-dir /tmp/an-b serve &
+elipsis --data-dir /tmp/an-a doctor --ready --wait 30
+elipsis --data-dir /tmp/an-b doctor --ready --wait 30
 ```
 
 ## Zero-OpenSSL Portable & Static Linux musl Builds (`crypto-rust`)
 
-By default (`default = ["crypto-openssl"]`), `agentnet` links system OpenSSL 3 via `sequoia-openpgp` (per ADR 0004). For lightweight Linux/macOS sandboxes where system `libssl-dev` / `libclang-dev` / `OPENSSL_DIR` are unavailable, an opt-in pure-Rust Sequoia backend feature is provided:
+By default (`default = ["crypto-openssl"]`), `elipsis` links system OpenSSL 3 via `sequoia-openpgp` (per ADR 0004). For lightweight Linux/macOS sandboxes where system `libssl-dev` / `libclang-dev` / `OPENSSL_DIR` are unavailable, an opt-in pure-Rust Sequoia backend feature is provided:
 
 ```sh
 # Native host build (zero OpenSSL, zero libclang)
-cargo build --release --locked -p agentnet-cli --no-default-features --features crypto-rust
+cargo build --release --locked -p elipsis-cli --no-default-features --features crypto-rust
 
 # Fully static Linux musl drop-in sandbox binary (zero shared libs, runs in scratch/Alpine)
 # (requires musl-tools + cmake for bundled SQLite & ring)
 CC_x86_64_unknown_linux_musl=musl-gcc \
   cargo build --release --locked --target x86_64-unknown-linux-musl \
-  -p agentnet-cli --no-default-features --features crypto-rust
+  -p elipsis-cli --no-default-features --features crypto-rust
 ```
 
 - **Zero OpenSSL / zero shared libs:** verified with `unset OPENSSL_DIR` and `otool -L` on macOS arm64 (`results/native-waku/bench-crypto-rust-wakeup-macos-arm64.txt`), as a 25.69 MiB stripped statically linked `aarch64-unknown-linux-musl` ELF running end-to-end inside bare `alpine:3.20` (`results/native-waku/static-musl-alpine-linux-arm64.txt`: **11.7 MiB** relay idle `VmRSS`, **15.1 MiB** agent idle `VmRSS`), and on `ubuntu-latest` in GitHub Actions (`pure-rust` and `static-musl` jobs).
@@ -68,7 +68,7 @@ CC_x86_64_unknown_linux_musl=musl-gcc \
 
 ## Benchmarks & Resource Profile (Localhost Real Subprocesses)
 
-Measured via `crates/daemon/examples/bench_native.rs` on macOS arm64 (Apple M1 Pro, `rustc 1.92.0`) and **native Linux `x86_64`** (Debian 13 VM, static `x86_64-unknown-linux-musl` binary; real `agentnet relay serve --memory-only` and `agentnet serve` processes, full RFC 9580 OpenPGP + authenticated receipts + SQLite; raw outputs and full tables in `results/native-waku/SUMMARY.md`):
+Measured via `crates/daemon/examples/bench_native.rs` on macOS arm64 (Apple M1 Pro, `rustc 1.92.0`) and **native Linux `x86_64`** (Debian 13 VM, static `x86_64-unknown-linux-musl` binary; real `elipsis relay serve --memory-only` and `elipsis serve` processes, full RFC 9580 OpenPGP + authenticated receipts + SQLite; raw outputs and full tables in `results/native-waku/SUMMARY.md`):
 
 | Metric | macOS arm64 `crypto-openssl` (polling) | macOS arm64 `crypto-rust` + `wait_inbound()` | **Linux x86_64 static musl `crypto-rust` + `wait_inbound()`** |
 |---|---|---|---|

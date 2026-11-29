@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! Helpers: run the built `agentnet` binary, and an rmcp client over `agentnet mcp`.
+//! Helpers: run the built `elipsis` binary, and an rmcp client over `elipsis mcp`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -13,19 +13,19 @@ use rmcp::{
 };
 use serde_json::{json, Value};
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_agentnet");
+pub const BIN: &str = env!("CARGO_BIN_EXE_elipsis");
 pub const PEER: &str =
     "/ip4/172.28.66.10/tcp/60000/p2p/16Uiu2HAm8fsfg223p9wnEDbuYEKrs2dMK4zSPzghoyfpJoCYesLV";
 
-pub fn agentnet(dir: &Path, args: &[&str]) -> Output {
+pub fn elipsis(dir: &Path, args: &[&str]) -> Output {
     Command::new(BIN)
         .arg("--data-dir")
         .arg(dir)
         .args(args)
-        .env_remove("AGENTNET_HOME")
+        .env_remove("ELIPSIS_HOME")
         .env_remove("RUST_LOG")
         .output()
-        .expect("run agentnet")
+        .expect("run elipsis")
 }
 
 pub fn stdout(o: &Output) -> String {
@@ -37,10 +37,10 @@ pub fn stderr(o: &Output) -> String {
 
 /// Run and require success; returns stdout.
 pub fn ok(dir: &Path, args: &[&str]) -> String {
-    let o = agentnet(dir, args);
+    let o = elipsis(dir, args);
     assert!(
         o.status.success(),
-        "agentnet {args:?} failed: {}\n{}",
+        "elipsis {args:?} failed: {}\n{}",
         stderr(&o),
         stdout(&o)
     );
@@ -54,7 +54,7 @@ pub fn json_ok(dir: &Path, args: &[&str]) -> Value {
         .unwrap_or_else(|e| panic!("not JSON ({e}) for {args:?}"))
 }
 
-/// `agentnet init` into `dir/name` with the sample peer; returns (path, address).
+/// `elipsis init` into `dir/name` with the sample peer; returns (path, address).
 pub fn init(root: &Path, name: &str) -> (PathBuf, String) {
     let path = root.join(name);
     let v = json_ok(&path, &["init", "--peer", PEER]);
@@ -66,14 +66,14 @@ pub struct Collector;
 impl ClientHandler for Collector {
     fn get_info(&self) -> ClientConfig {
         let mut c = ClientConfig::default();
-        c.client_info = Implementation::new("agentnet-cli-test", "0.0.0");
+        c.client_info = Implementation::new("elipsis-cli-test", "0.0.0");
         c
     }
 }
 
 pub type Client = RunningService<RoleClient, Collector>;
 
-/// Spawn `agentnet mcp` for `dir` and complete the 2026-07-28 handshake.
+/// Spawn `elipsis mcp` for `dir` and complete the 2026-07-28 handshake.
 pub async fn mcp_client(dir: &Path, extra: &[&str]) -> anyhow::Result<Client> {
     let dir = dir.to_owned();
     let extra: Vec<String> = extra.iter().map(|s| s.to_string()).collect();

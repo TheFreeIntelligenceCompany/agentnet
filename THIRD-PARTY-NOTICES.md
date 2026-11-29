@@ -1,6 +1,6 @@
 # Third-party notices
 
-AgentNet is MIT licensed (`LICENSE`). A distributed `agentnet` binary contains third-party code. This file is the notice
+Elipsis is MIT licensed (`LICENSE`). A distributed `elipsis` binary contains third-party code. This file is the notice
 that must accompany it (see `docs/licensing.md`; the maintainers' reading, not legal advice).
 
 ## Sequoia OpenPGP (LGPL-2.0-or-later)
@@ -11,13 +11,13 @@ library and its use in this program are covered by that licence; a copy is in `s
 and must be shipped with every binary release.
 
 * Library source: https://gitlab.com/sequoia-pgp/sequoia, and crates.io (`sequoia-openpgp` 2.5.0, `buffered-reader` 1.4.1).
-* Source of this program: the AgentNet repository, at the commit named in the release notes (a release must fill it in:
+* Source of this program: the Elipsis repository, at the commit named in the release notes (a release must fill it in:
   `commit: <hash>`; none exists yet because no release has been made).
-* You may modify Sequoia and rebuild this program with your modified copy: obtain the AgentNet source at that commit, point the
+* You may modify Sequoia and rebuild this program with your modified copy: obtain the Elipsis source at that commit, point the
   dependency at your copy (for example `[patch.crates-io] sequoia-openpgp = { path = "/path/to/your/sequoia-openpgp" }`), and run
   `cargo build --release --locked` (default `crypto-openssl`: OpenSSL 3 development files, libclang, pkg-config) or
   `cargo build --release --locked --no-default-features --features crypto-rust` (opt-in pure-Rust/static-musl build).
-  The AgentNet terms (MIT) permit modification for your own use and reverse engineering for debugging such modifications.
+  The Elipsis terms (MIT) permit modification for your own use and reverse engineering for debugging such modifications.
 
 ## OpenSSL 3 (Apache-2.0 — default `crypto-openssl` builds only)
 

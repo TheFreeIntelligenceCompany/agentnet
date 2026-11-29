@@ -1,4 +1,4 @@
-//! The cryptographic boundary of AgentNet.
+//! The cryptographic boundary of Elipsis.
 //!
 //! Everything that touches `sequoia-openpgp` (and through it OpenSSL) or `age`
 //! lives in this module tree (enforced by `tests/architecture.rs`). The rest of
@@ -17,7 +17,7 @@
 //!   SEIPD v2 AES-256/OCB, signed with an Intended Recipient Fingerprint,
 //!   Padding packet).
 //!
-//! AgentNet defines no cryptographic construction. See `docs/crypto-interface.md`
+//! Elipsis defines no cryptographic construction. See `docs/crypto-interface.md`
 //! and ADR 0004. This implementation has not been independently reviewed, has
 //! no forward secrecy against later compromise of a recipient encryption
 //! subkey, and must not be described as audited or production-secure.

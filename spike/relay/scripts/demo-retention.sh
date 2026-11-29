@@ -3,7 +3,7 @@
 # Policy runs at start and every 30 min (hardcoded), so we restart R1 to trigger it. Publishes go through R1's own REST.
 set -u; . "$(dirname "$0")/common.sh"; cd "$(dirname "$0")/.."
 enc() { python3 -I -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$1"; }
-CTR=/agentnet/1/spike-a1-retention/proto; CTRE=$(enc $CTR)
+CTR=/elipsis/1/spike-a1-retention/proto; CTRE=$(enc $CTR)
 count() { curl -s "$R1/store/v3/messages?contentTopics=$CTRE&includeData=false&pageSize=100" | python3 -I -c "import json,sys;print(len(json.load(sys.stdin)['messages']))"; }
 waitr1() { for i in $(seq 1 60); do curl -s -m 2 $R1/health >/dev/null && return; sleep 1; done; }
 round() { # $1 policy $2 wait-before-restart-seconds

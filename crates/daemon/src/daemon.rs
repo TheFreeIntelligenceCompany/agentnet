@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use agentnet_core::api::AgentApi;
-use agentnet_core::identity::Identity;
-use agentnet_core::{Clock, Node, NodeOptions, SystemClock};
-use agentnet_mcp::{bind_http, serve_http, HttpOptions};
-use agentnet_transport::logos_rest::LogosRestTransport;
-use agentnet_transport::waku_native::NativeWakuTransport;
-use agentnet_transport::Transport;
+use elipsis_core::api::AgentApi;
+use elipsis_core::identity::Identity;
+use elipsis_core::{Clock, Node, NodeOptions, SystemClock};
+use elipsis_mcp::{bind_http, serve_http, HttpOptions};
+use elipsis_transport::logos_rest::LogosRestTransport;
+use elipsis_transport::waku_native::NativeWakuTransport;
+use elipsis_transport::Transport;
 use serde_json::{json, Value};
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
@@ -31,7 +31,7 @@ pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Daemon;
 
 impl Daemon {
-    /// Start the daemon of `data_dir`: lock, load `agentnet.toml` and the
+    /// Start the daemon of `data_dir`: lock, load `elipsis.toml` and the
     /// identity, build the configured transport (`logos_rest` or `native`),
     /// open the engine and the sockets.
     pub async fn start(data_dir: impl AsRef<Path>) -> Result<RunningDaemon, DaemonError> {
@@ -143,9 +143,9 @@ fn prepare_socket(path: &Path) -> Result<UnixListener, DaemonError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(DaemonError::io(format!("checking {}", path.display()), e)),
     }
-    // Bind under a short sibling temporary name (shorter than `agentnet.sock`
+    // Bind under a short sibling temporary name (shorter than `elipsis.sock`
     // so paths near `MAX_SOCKET_PATH` never overflow `sun_path`), restrict it,
-    // then rename it into place so `agentnet.sock` never exists with the
+    // then rename it into place so `elipsis.sock` never exists with the
     // umask-derived mode. Safe without a PID suffix because we hold `DataDirLock`.
     let tmp = path
         .parent()
@@ -289,7 +289,7 @@ async fn start_locked(
             }
         }));
     }
-    tracing::info!(agent = %node.address(), socket = %dir.socket().display(), "agentnet daemon started");
+    tracing::info!(agent = %node.address(), socket = %dir.socket().display(), "elipsis daemon started");
     Ok(RunningDaemon {
         dir,
         config,
@@ -390,7 +390,7 @@ impl RunningDaemon {
         let _ = std::fs::remove_file(self.dir.socket());
         self.lock.take();
         self.finished = true;
-        tracing::info!("agentnet daemon stopped");
+        tracing::info!("elipsis daemon stopped");
     }
 }
 

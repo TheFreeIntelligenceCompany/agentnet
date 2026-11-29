@@ -6,9 +6,9 @@ mod common;
 
 use std::time::Duration;
 
-use agentnet_core::api::*;
-use agentnet_core::NodeConfig;
 use common::*;
+use elipsis_core::api::*;
+use elipsis_core::NodeConfig;
 use tokio_util::sync::CancellationToken;
 
 fn fast(c: &mut NodeConfig) {

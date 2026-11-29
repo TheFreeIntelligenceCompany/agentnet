@@ -2,7 +2,7 @@
 # Experiment E4: filter v2 subscribe + lightpush v3 and legacy v1 via client nodes -> R1 service node.
 set -u; . "$(dirname "$0")/common.sh"
 enc() { python3 -I -c "import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=''))" "$1"; }
-CT3=/agentnet/1/spike-a1-filter/proto; CT3E=$(enc $CT3)
+CT3=/elipsis/1/spike-a1-filter/proto; CT3E=$(enc $CT3)
 echo "### NB filter subscribe (NB is NOT relay-REST-subscribed to $CT3)"
 req POST $NB/filter/v2/subscriptions "{\"requestId\":\"req-1\",\"contentFilters\":[\"$CT3\"],\"pubsubTopic\":\"$PUBSUB\"}"
 echo "### NB filter ping"

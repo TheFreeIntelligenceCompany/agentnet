@@ -981,8 +981,8 @@ mod queue_tests {
         let recovery = AtomicBool::new(false);
         let counters = Counters::default();
 
-        let inbox = ContentTopic::new("/agentnet/1/inbox-07/proto").unwrap();
-        let disc = ContentTopic::new("/agentnet/1/discover-spam/proto").unwrap();
+        let inbox = ContentTopic::new("/elipsis/1/inbox-07/proto").unwrap();
+        let disc = ContentTopic::new("/elipsis/1/discover-spam/proto").unwrap();
         {
             let mut g = shared.lock().unwrap();
             g.subscribed.insert(inbox.clone());
@@ -1048,8 +1048,8 @@ mod queue_tests {
         let recovery = AtomicBool::new(false);
         let counters = Counters::default();
 
-        let topic_a = ContentTopic::new("/agentnet/1/discover-a/proto").unwrap();
-        let topic_b = ContentTopic::new("/agentnet/1/inbox-09/proto").unwrap();
+        let topic_a = ContentTopic::new("/elipsis/1/discover-a/proto").unwrap();
+        let topic_b = ContentTopic::new("/elipsis/1/inbox-09/proto").unwrap();
         {
             let mut g = shared.lock().unwrap();
             g.subscribed.insert(topic_a.clone());

@@ -13,8 +13,8 @@ use std::{
     time::Duration,
 };
 
-use agentnet_core::api::*;
 use async_trait::async_trait;
+use elipsis_core::api::*;
 use tokio::sync::broadcast;
 
 pub const SELF_ADDRESS: &str = "an2selfselfselfselfselfselfselfselfselfselfselfselfselfself";
@@ -198,7 +198,7 @@ impl FakeAgent {
     fn gate(s: &State, topic: &str) -> ApiResult<()> {
         if s.discovery_disabled {
             return Err(ApiError::policy(
-                "discovery is disabled by host policy ([discovery] enabled = false in agentnet.toml)",
+                "discovery is disabled by host policy ([discovery] enabled = false in elipsis.toml)",
             ));
         }
         if !DISCOVERY_TOPICS.contains(&topic) {
@@ -221,7 +221,7 @@ impl AgentApi for FakeAgent {
         Ok(IdentityInfo {
             agent_id: SELF_ADDRESS.into(),
             contact_record: format!("record:{SELF_ADDRESS}"),
-            inbox_topic: "/agentnet/1/inbox-03/proto".into(),
+            inbox_topic: "/elipsis/1/inbox-03/proto".into(),
             created_at: 1_700_000_000_000,
             kem_expires_at: Some(1_800_000_000_000),
             revoked: false,
@@ -396,7 +396,7 @@ impl AgentApi for FakeAgent {
             address: address.clone(),
             alias: req.alias,
             trust: req.trust.unwrap_or(Trust::Trusted),
-            inbox_topic: "/agentnet/1/inbox-05/proto".into(),
+            inbox_topic: "/elipsis/1/inbox-05/proto".into(),
             added_at: now(),
             kem_expires_at: None,
             updated,

@@ -1,5 +1,5 @@
-AgentNet: Waku/Logos agent communication service
-Engineering assignment · 25 November 2026 · Working name: AgentNet
+Elipsis: Waku/Logos agent communication service
+Engineering assignment · 25 November 2026 · Working name: Elipsis
 1. Mission and operating instructions
 Build a standalone, Rust-first communication service that gives autonomous agents persistent cryptographic addresses and allows them to exchange private, asynchronous messages across machines, clouds and networks. Expose the service through MCP, with a separate inbound event interface that a compatible harness can use to initiate execution. Eventually the same Rust core should be embeddable in a native harness, but do not modify or depend on the Pi port in this project.
 
@@ -54,7 +54,7 @@ Deliver docs/spike-report.md, docs/compatibility-matrix.md, docs/threat-model.md
 Go: reproducible Rust build with at least one viable Delivery path; bidirectional encrypted messaging; private isolation demonstrated on controlled infrastructure; durable identity; offline/retry semantics understood; standard MCP tool call and resource change notification demonstrated. A real Tailscale run and public interop may be deferred only if infrastructure is unavailable and explicitly recorded. Do not claim those features validated. If libchat is unsuitable, evaluate an established audited messaging library/protocol, with its key bootstrap and threat model documented; do not hand-roll encryption. If no safe encrypted transport or private isolation works, stop the MVP and report the blocker. If native bindings fail but a local daemon works, use the adapter and keep native embedding as a future option.
 4. Phase B — Rust MCP MVP
 Build only after the spike validates the foundations. Suggested workspace (adjust based on measured needs):
-agentnet/
+elipsis/
   crates/core/          # identities, message types, inbox/outbox, policy
   crates/transport/     # transport interface and tested Logos adapter
   crates/mcp/           # rmcp tools/resources/subscriptions
@@ -100,7 +100,7 @@ list_triggers / delete_trigger	scoped listing and idempotent deletion.
 
 Optional after core works: advertise_agent and discover_agents using signed, expiring capability records on authorized discovery topics; discovery is opt-in, best effort, not a global directory. Do not broadcast private capabilities. Add task delegation tools only after basic messaging is stable; evaluate MCP Tasks extension separately rather than assuming all hosts implement it.
 
-Resources: agentnet://identity, agentnet://inbox, agentnet://outbox, agentnet://conversations/{id}, agentnet://triggers. Use proper resource templates and authorization. Emit standard resource-update notifications only for requested subscriptions after persistence; clients reread using cursor to recover. Notifications are hints, not a durable queue.
+Resources: elipsis://identity, elipsis://inbox, elipsis://outbox, elipsis://conversations/{id}, elipsis://triggers. Use proper resource templates and authorization. Emit standard resource-update notifications only for requested subscriptions after persistence; clients reread using cursor to recover. Notifications are hints, not a durable queue.
 B4. Inbound events and triggers
 Provide a separate, small host integration API: authenticated local event stream or Unix-domain socket, with optional signed outbound webhook to a preconfigured allowlisted host. Polling remains available for basic MCP clients. The service emits events; the harness decides if/when to run inference. No generic MCP client is guaranteed to wake automatically. An entirely offline machine cannot be woken by a message without a separate always-on service/supervisor.
 
@@ -111,13 +111,13 @@ Disable automatic invocation by default. Require host-controlled allowlists, per
 Automate unit tests for schemas, crypto-library integration, dedupe, TTL, cursor and trigger matching; deterministic mock transport tests for retries, backpressure, ordering and restarts; real relay integration tests for encrypted exchange and isolation; MCP conformance/interop tests for tools, resources, subscriptions and HTTP authorization. Include malformed input, unauthorized sender, replay, private mode egress, disk failure, queue saturation, key loss, shutdown and crash recovery. Fuzz parsers if feasible. Use cargo fmt --check, cargo clippy, cargo test --locked, dependency/license audit and documented native build steps in CI. No secrets in fixtures or logs.
 
 Acceptance demonstration:
-1. Start a controlled relay/service node and two independent Rust AgentNet instances; create identities and exchange verified contact records.
+1. Start a controlled relay/service node and two independent Rust Elipsis instances; create identities and exchange verified contact records.
 2. Client A calls MCP send_message; B's inbox receives the encrypted message, authenticated receipt updates A's status, and B's subscription sees a resource change.
 3. B is stopped and later restarted; recover eligible retained messages without duplicate processing. Explain failures outside retention or relay availability.
 4. B registers an authorized one-shot trigger; A sends a matching message; the mock host records one logical event despite retries. Unauthorized messages do not wake it.
 5. Repeat on a private network with public discovery disabled; show no unexpected egress and demonstrate relay failure without public fallback. Run Tailscale test if available; clearly flag otherwise.
 6. Provide stdio configuration for a generic MCP client and a Rust embedding example or clearly state why the selected adapter cannot be fully embedded.
-Deliver a reproducible repository, README quickstart, CLI help, sample private/public configurations, container/relay setup instructions, protocol and API docs, threat model, test results, and a limitations section. Use provisional project name AgentNet; check name/license availability before publication. Do not publish packages, deploy public infrastructure, or incur costs without authorization.
+Deliver a reproducible repository, README quickstart, CLI help, sample private/public configurations, container/relay setup instructions, protocol and API docs, threat model, test results, and a limitations section. Use provisional project name Elipsis; check name/license availability before publication. Do not publish packages, deploy public infrastructure, or incur costs without authorization.
 6. Explicit non-goals
 No Pi port changes, agent inference runtime, distributed scheduler, agent marketplace, payments, reputation, custom cryptography, bulk file transfer, global anonymity guarantees, arbitrary remote code execution or generic trigger orchestration. No commitment to a single static binary until native packaging has been tested. Do not treat public-network success as proof of production reliability or scalability.
 7. First actions for the implementing agent

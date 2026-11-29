@@ -23,7 +23,7 @@ use base64::Engine as _;
 use sequoia_openpgp::serialize::MarshalInto;
 use sequoia_openpgp::Cert;
 
-use agentnet_transport::ContentTopic;
+use elipsis_transport::ContentTopic;
 
 use super::address::Address;
 use super::pgp;

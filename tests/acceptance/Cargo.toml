@@ -1,5 +1,5 @@
 [package]
-name = "agentnet-acceptance"
+name = "elipsis-acceptance"
 description = "Driver for scripts/acceptance.sh: MCP stdio client, event-log and inbox dumps, benchmark. Needs the relay topology in spike/relay."
 version.workspace = true
 edition.workspace = true
@@ -8,17 +8,17 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "agentnet-acceptance"
+name = "elipsis-acceptance"
 path = "src/main.rs"
 
 [features]
 default = ["crypto-openssl"]
-crypto-openssl = ["agentnet-core/crypto-openssl", "agentnet-daemon/crypto-openssl"]
-crypto-rust = ["agentnet-core/crypto-rust", "agentnet-daemon/crypto-rust"]
+crypto-openssl = ["elipsis-core/crypto-openssl", "elipsis-daemon/crypto-openssl"]
+crypto-rust = ["elipsis-core/crypto-rust", "elipsis-daemon/crypto-rust"]
 
 [dependencies]
-agentnet-core.workspace = true
-agentnet-daemon.workspace = true
+elipsis-core.workspace = true
+elipsis-daemon.workspace = true
 anyhow = "1"
 rmcp = { version = "=3.11.0", default-features = false, features = ["client", "server", "macros", "transport-child-process"] }
 serde.workspace = true

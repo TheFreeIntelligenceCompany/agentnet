@@ -1,6 +1,6 @@
 [package]
-name = "agentnet-transport"
-description = "AgentNet transport interface, deterministic mock, and Logos Delivery REST adapter"
+name = "elipsis-transport"
+description = "Elipsis transport interface, deterministic mock, and Logos Delivery REST adapter"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

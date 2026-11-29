@@ -18,12 +18,12 @@ use std::{
     time::Duration,
 };
 
-use agentnet_core::api::AgentApi;
+use elipsis_core::api::AgentApi;
 use rmcp::{service::ServerInitializeError, ServiceExt};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_util::sync::CancellationToken;
 
-use crate::{AgentNetMcp, ServeError};
+use crate::{ElipsisMcp, ServeError};
 
 /// How long in-flight requests get to finish after the client closed its end.
 const EOF_GRACE: Duration = Duration::from_millis(300);
@@ -74,7 +74,7 @@ where
     W: AsyncWrite + Send + Unpin + 'static,
 {
     let shutdown = CancellationToken::new();
-    let handler = AgentNetMcp::with_shutdown(api, shutdown.clone());
+    let handler = ElipsisMcp::with_shutdown(api, shutdown.clone());
     let reader = EofWatch {
         inner: reader,
         on_eof: shutdown.clone(),

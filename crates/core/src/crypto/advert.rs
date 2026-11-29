@@ -17,9 +17,9 @@
 //!   mistaken for a sealed message (which starts with an OpenPGP packet tag
 //!   byte, high bit set, never `A`).
 //!
-//! AgentNet defines no signature construction here: the signature is a standard
+//! Elipsis defines no signature construction here: the signature is a standard
 //! OpenPGP data signature. The identity certificate is used for nothing but
-//! AgentNet, so the lack of a signature context string (domain separation) is
+//! Elipsis, so the lack of a signature context string (domain separation) is
 //! compensated by the strict JSON schema with its `v` and `topic` fields
 //! (`docs/crypto-requirements.md`). A valid advertisement proves that the holder
 //! of the address key made the statement; it proves nothing about whether the

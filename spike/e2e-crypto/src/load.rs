@@ -44,7 +44,7 @@ async fn run_load(ctx: &Ctx, n: usize, poll_ms: u64, ck: &mut Checker) -> Value 
     let mut groups: BTreeMap<(&'static str, String), Vec<Arc<Cl>>> = BTreeMap::new();
     for node in [NA, NB] {
         for b in 0..16 {
-            groups.insert((node, format!("/agentnet/1/inbox-{b:02x}/proto")), vec![]);
+            groups.insert((node, format!("/elipsis/1/inbox-{b:02x}/proto")), vec![]);
         }
     }
     for c in &clients {

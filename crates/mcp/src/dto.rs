@@ -1,10 +1,10 @@
 //! MCP-facing input and output types.
 //!
-//! `agentnet-core` has no `schemars` dependency, so this crate mirrors the types
+//! `elipsis-core` has no `schemars` dependency, so this crate mirrors the types
 //! it exposes and converts at the boundary. Field names and semantics match
-//! `agentnet_core::api` one to one; descriptions here are what a model reads.
+//! `elipsis_core::api` one to one; descriptions here are what a model reads.
 
-use agentnet_core::api as core;
+use elipsis_core::api as core;
 use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize};
 
@@ -868,7 +868,7 @@ impl From<core::DiscoverPage> for DiscoverAgentsOutput {
 
 // ------------------------------------------------------------------ resource documents
 
-/// One outbound message with its status, as listed in `agentnet://outbox`.
+/// One outbound message with its status, as listed in `elipsis://outbox`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OutboxRecordOutput {
     /// Cursor positioned at this record.
@@ -879,7 +879,7 @@ pub struct OutboxRecordOutput {
     pub body: String,
 }
 
-/// JSON document served by `agentnet://outbox`.
+/// JSON document served by `elipsis://outbox`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OutboxPageOutput {
     pub records: Vec<OutboxRecordOutput>,
@@ -922,7 +922,7 @@ pub struct ConversationEntryOutput {
     pub state: Option<DeliveryState>,
 }
 
-/// JSON document served by `agentnet://conversations/{id}`.
+/// JSON document served by `elipsis://conversations/{id}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ConversationPageOutput {
     pub conversation_id: String,

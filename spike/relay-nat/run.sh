@@ -2,7 +2,7 @@
 # Experiment N: outbound-only clients behind (simulated) NAT (SIMULATION on one host).
 #
 #   ./run.sh                       # whole experiment (about 60 min, dominated by the 2x10 min idle test and the mapping-loss waits)
-#   BIN_DIR=/path/to/target/release ./run.sh      # use these agentnet / agentnet-acceptance binaries (default: <repo>/target/release)
+#   BIN_DIR=/path/to/target/release ./run.sh      # use these elipsis / elipsis-acceptance binaries (default: <repo>/target/release)
 #   STEPS="1 2 3" ./run.sh         # subset (1 always runs)
 #   KEEP_UP=1 ./run.sh             # leave the containers running afterwards
 #   KEEP_RUN=1 ./run.sh            # keep .run/ (disposable node keys, gitignored)
@@ -20,7 +20,7 @@ ROOT="$(cd "$SIMDIR/../.." && pwd)"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 RES="${RESULTS_DIR:-$ROOT/results/network-sim/nat/$TS}"
 CAP_PREFIX=an-nat-cap
-SIM_TITLE="AgentNet outbound-only clients behind simulated NAT"
+SIM_TITLE="Elipsis outbound-only clients behind simulated NAT"
 SCOPE_BANNER='> **Scope: SIMULATION on ONE host.** Two docker "LAN" bridges, each behind a NAT gateway container (iptables MASQUERADE + stateful forwarding), and a "public" bridge with the relay; amd64 Logos Delivery nodes under qemu on an arm64 Mac. The Linux conntrack/MASQUERADE behaviour is **not** the endpoint-independent mapping of real home routers or CGNAT, hole punching is neither needed nor tested (clients only dial the relay), and these are **not separate physical hosts**. Every number below inherits that.'
 N_MSGS="${N_MSGS:-20}"
 IDLE_S="${IDLE_S:-600}"
@@ -28,7 +28,7 @@ CT_IDLE="${CT_IDLE:-120}"
 MAPLOSS_TIMEOUT="${MAPLOSS_TIMEOUT:-1500}"
 STEPS="${STEPS:-1 2 3 4}"
 export DNS_NS=127.0.0.1
-unset AGENTNET_HOME RUST_LOG || true
+unset ELIPSIS_HOME RUST_LOG || true
 . "$SIMDIR/../netsim-lib.sh"
 
 R=http://127.0.0.1:28660; NA=http://127.0.0.1:28661; NB=http://127.0.0.1:28662
@@ -67,7 +67,7 @@ cleanup() {
   fi
   [ "${KEEP_RUN:-0}" = 1 ] || { [ -d "$SIMDIR/.run" ] && rm -f "$SIMDIR"/.run/*; }
   ENV_JSON="$(jq -nc --arg host "$(uname -srm)" --arg kern "$(cat "$RES/evidence/vm-kernel.txt" 2>/dev/null)" --arg bin "$("$BIN" --version 2>&1)" \
-    '{host:$host, colima_vm_kernel:$kern, agentnet:$bin, nat:"iptables MASQUERADE in containers (Linux conntrack), simulated", node_image:"wakuorg/nwaku@sha256:cb4d14a2... v0.39.2 linux/amd64 under qemu", topology:"public 172.30.80.0/24 (R .10, gw-a .21, gw-b .22); LAN-A 192.168.101.0/24 (gw .2, client .10); LAN-B 192.168.102.0/24; agents on the host via 127.0.0.1 REST ports"}')"
+    '{host:$host, colima_vm_kernel:$kern, elipsis:$bin, nat:"iptables MASQUERADE in containers (Linux conntrack), simulated", node_image:"wakuorg/nwaku@sha256:cb4d14a2... v0.39.2 linux/amd64 under qemu", topology:"public 172.30.80.0/24 (R .10, gw-a .21, gw-b .22); LAN-A 192.168.101.0/24 (gw .2, client .10); LAN-B 192.168.102.0/24; agents on the host via 127.0.0.1 REST ports"}')"
   write_summary
   rm -rf "${WORK:?}"
   if jq -e -s 'any(.[]; .status=="FAIL")' "$RES/checks.jsonl" >/dev/null 2>&1; then exit 1; fi
@@ -77,7 +77,7 @@ trap cleanup EXIT
 trap 'log "interrupted"; exit 130' INT TERM
 
 for t in docker docker-compose jq curl python3 openssl perl colima; do command -v "$t" >/dev/null || { echo "missing prerequisite: $t" >&2; exit 2; }; done
-for f in "$BIN" "$DRV"; do [ -x "$f" ] || { echo "missing $f (build: cargo build --release --locked -p agentnet-cli -p agentnet-acceptance, or set BIN_DIR)" >&2; exit 2; }; done
+for f in "$BIN" "$DRV"; do [ -x "$f" ] || { echo "missing $f (build: cargo build --release --locked -p elipsis-cli -p elipsis-acceptance, or set BIN_DIR)" >&2; exit 2; }; done
 log "results: $RES   work dir: $WORK"
 log "SCOPE: SIMULATION, iptables MASQUERADE gateways in containers on one host. NOT real NAT/CGNAT, NOT separate hosts."
 colima ssh -- uname -r > "$RES/evidence/vm-kernel.txt" 2>&1
@@ -169,12 +169,12 @@ step2() {
   new_agent a "$NA" "$peer"; new_agent b "$NB" "$peer"
   start_daemon a nowait; start_daemon b nowait
   local ok=1; ready_wait a || ok=0; ready_wait b || ok=0
-  if [ $ok = 1 ]; then pass "2.serve" "two release-mode 'agentnet serve' (A -> $NA behind NAT-A, B -> $NB behind NAT-B), private mode, static peer $peer; A=$(addr_of a) B=$(addr_of b)" "agentnet --data-dir \$A init --node-url $NA --peer $peer; agentnet serve (x2)"
+  if [ $ok = 1 ]; then pass "2.serve" "two release-mode 'elipsis serve' (A -> $NA behind NAT-A, B -> $NB behind NAT-B), private mode, static peer $peer; A=$(addr_of a) B=$(addr_of b)" "elipsis --data-dir \$A init --node-url $NA --peer $peer; elipsis serve (x2)"
   else fail "2.serve" "a daemon did not become ready"; return 1; fi
-  contact_exchange a b && contact_exchange b a && pass "2.contacts" "contact records exchanged with --expect, both ways" "agentnet contact add @record --expect <address>" || fail "2.contacts" "contact add failed: $ERR"
+  contact_exchange a b && contact_exchange b a && pass "2.contacts" "contact records exchanged with --expect, both ways" "elipsis contact add @record --expect <address>" || fail "2.contacts" "contact add failed: $ERR"
   local id1; id1="$(send a b "n-first" --conversation n-first)"
-  if wait_for 300 "first delivered" state_is a "$id1" delivered; then pass "2.first" "first A -> B message delivered (authenticated receipt) after $WAITED_MS ms on a fresh topology" "agentnet send; agentnet status"
-  else fail "2.first" "first message state $(mstate a "$id1") after 300 s" "agentnet send"; fi
+  if wait_for 300 "first delivered" state_is a "$id1" delivered; then pass "2.first" "first A -> B message delivered (authenticated receipt) after $WAITED_MS ms on a fresh topology" "elipsis send; elipsis status"
+  else fail "2.first" "first message state $(mstate a "$id1") after 300 s" "elipsis send"; fi
   q n-bench "$DRV" bench --a "$WORK/a" --b "$WORK/b" --a-addr "$(addr_of a)" --b-addr "$(addr_of b)" --n "$N_MSGS" --timeout 600 --pace-ms 400 --tag n --out "$e/bench.json"
   sleep 5
   inbox_dump b > "$e/b-dump.json" 2>/dev/null; inbox_dump a > "$e/a-dump.json" 2>/dev/null
@@ -184,12 +184,12 @@ step2() {
   dupev=$(( $(jq .events.duplicate_message_received_events "$e/b-dump.json") + $(jq .events.duplicate_message_received_events "$e/a-dump.json") ))
   for dir in a_to_b b_to_a; do
     lbl="${dir//_to_/ -> }"; dl="$(jq ".$dir.delivered" "$e/bench.json")"
-    if [ "$dl" = "$N_MSGS" ]; then pass "2.bench.$dir" "$lbl: delivered $dl/$N_MSGS with authenticated receipts, send->receipt p50/p95/p99 = $(jq -r ".$dir.latency_ms_send_to_delivered|\"\(.p50)/\(.p95)/\(.p99)\"" "$e/bench.json") ms (min $(jq ".$dir.latency_ms_send_to_delivered.min" "$e/bench.json"), max $(jq ".$dir.latency_ms_send_to_delivered.max" "$e/bench.json")), paced 400 ms, both directions concurrently; both clients behind NAT" "agentnet-acceptance bench --n $N_MSGS --pace-ms 400 --tag n"
-    else fail "2.bench.$dir" "$lbl delivered $dl/$N_MSGS (evidence/bench.json)" "agentnet-acceptance bench"; fi
+    if [ "$dl" = "$N_MSGS" ]; then pass "2.bench.$dir" "$lbl: delivered $dl/$N_MSGS with authenticated receipts, send->receipt p50/p95/p99 = $(jq -r ".$dir.latency_ms_send_to_delivered|\"\(.p50)/\(.p95)/\(.p99)\"" "$e/bench.json") ms (min $(jq ".$dir.latency_ms_send_to_delivered.min" "$e/bench.json"), max $(jq ".$dir.latency_ms_send_to_delivered.max" "$e/bench.json")), paced 400 ms, both directions concurrently; both clients behind NAT" "elipsis-acceptance bench --n $N_MSGS --pace-ms 400 --tag n"
+    else fail "2.bench.$dir" "$lbl delivered $dl/$N_MSGS (evidence/bench.json)" "elipsis-acceptance bench"; fi
   done
   if [ "$ab_rows" = "$N_MSGS" ] && [ "$ab_u" = "$N_MSGS" ] && [ "$ba_rows" = "$N_MSGS" ] && [ "$ba_u" = "$N_MSGS" ] && [ "$dupev" = 0 ]; then
-    pass "2.duplicates" "receiver rows A->B $ab_rows (unique $ab_u), B->A $ba_rows (unique $ba_u); duplicate message.received events: $dupev" "agentnet-acceptance dump"
-  else fail "2.duplicates" "rows A->B $ab_rows/$ab_u, B->A $ba_rows/$ba_u, dup events $dupev" "agentnet-acceptance dump"; fi
+    pass "2.duplicates" "receiver rows A->B $ab_rows (unique $ab_u), B->A $ba_rows (unique $ba_u); duplicate message.received events: $dupev" "elipsis-acceptance dump"
+  else fail "2.duplicates" "rows A->B $ab_rows/$ab_u, B->A $ba_rows/$ba_u, dup events $dupev" "elipsis-acceptance dump"; fi
   # offline recovery: B's node AND daemon down, A sends 5, B comes back
   log "--- offline recovery"
   stop_daemon b; docker stop an-nat-b-node >> "$RES/logs/docker.log" 2>&1
@@ -211,7 +211,7 @@ step2() {
   rows="$(jq '[.inbox.records[]|select(.conversation_id=="n-off")]|length' "$e/b-dump-after-offline.json")"; uniq="$(jq '[.inbox.records[]|select(.conversation_id=="n-off")|.message_id]|unique|length' "$e/b-dump-after-offline.json")"
   # shellcheck disable=SC2086
   if [ "$rec" = 1 ] && [ "$rows" = 5 ] && [ "$uniq" = 5 ] && all_in_state a delivered $ids; then
-    pass "2.offline" "B's node and daemon stopped, A sent 5 (A states while B down: $pre); B restarted: inbox complete (5 rows, 5 unique) $rec_ms ms after the daemon start, A's 5 receipts (delivered) $dl_ms ms after it; recovered via the relay's Store and/or sender retries (not instrumented which)" "docker stop an-nat-b-node; agentnet send x5; docker start an-nat-b-node; agentnet serve (B)"
+    pass "2.offline" "B's node and daemon stopped, A sent 5 (A states while B down: $pre); B restarted: inbox complete (5 rows, 5 unique) $rec_ms ms after the daemon start, A's 5 receipts (delivered) $dl_ms ms after it; recovered via the relay's Store and/or sender retries (not instrumented which)" "docker stop an-nat-b-node; elipsis send x5; docker start an-nat-b-node; elipsis serve (B)"
   else fail "2.offline" "rows=$rows unique=$uniq recovered=$rec A states: $(count_states a $ids)" "offline recovery"; fi
 }
 
@@ -267,7 +267,7 @@ step3() {
   { echo "### conntrack after recovery"; dx an-nat-gw-a conntrack -L; } > "$e/s3a-conntrack-after.txt" 2>&1
   conn_ids > "$e/s3a-r-peers-after.txt"
   cap_stop s3a "$PUB"
-  maploss_check "3.flush" s3a-flush "conntrack -F on gw-a at T0 (mid-stream packets then dropped silently, like a router that lost its state; R's peer entries before/after: evidence/s3a-r-peers-*.txt)" "docker exec an-nat-gw-a conntrack -F ; agentnet send (A->B and B->A) ; poll node peers / daemon status / message status every 2 s"
+  maploss_check "3.flush" s3a-flush "conntrack -F on gw-a at T0 (mid-stream packets then dropped silently, like a router that lost its state; R's peer entries before/after: evidence/s3a-r-peers-*.txt)" "docker exec an-nat-gw-a conntrack -F ; elipsis send (A->B and B->A) ; poll node peers / daemon status / message status every 2 s"
   # ---- (b) same, but the gateway answers unmapped packets with TCP RST
   log "--- (b) conntrack flush, unknown packets answered with RST"
   local lan_if pub_if
@@ -294,7 +294,7 @@ step3() {
   m1="$(send a b "n-s3c-a2b" --conversation s3c)"; m2="$(send b a "n-s3c-b2a" --conversation s3c)"
   watch_recovery s3c-gw-restart "$MAPLOSS_TIMEOUT" "$m1" "$m2"
   cap_stop s3c "$PUB"
-  maploss_check "3.gw_restart" s3c-gw-restart "docker restart an-nat-gw-a at T0 (fresh conntrack, rules re-applied, same addresses; mid-stream packets dropped silently)" "docker restart an-nat-gw-a ; agentnet send ; poll"
+  maploss_check "3.gw_restart" s3c-gw-restart "docker restart an-nat-gw-a at T0 (fresh conntrack, rules re-applied, same addresses; mid-stream packets dropped silently)" "docker restart an-nat-gw-a ; elipsis send ; poll"
 }
 
 # ================================================================== STEP 4
@@ -342,7 +342,7 @@ step4() {
   wait_for 600 "idle1 delivered b2a" state_is b "$m2" delivered; local d2=$(( $(now_ms) - t0 ))
   local gaps; gaps="$(cat "$e/idle1-with-daemons-flow-a-gaps.json")"
   if [ "$(state_is a "$m1" delivered && echo y)" = y ] && [ "$(state_is b "$m2" delivered && echo y)" = y ]; then
-    pass "4.idle_with_daemons" "both sides idle ${IDLE_S}s (daemons running, conntrack established timeout ${CT_IDLE}s on both gateways): nodes still Connected to R after idle=$ok1, R's peer entries (incl. translated source ports) unchanged=$same1; flow gw-a<->R packet gaps: $gaps; then one message each way delivered with receipts after ${d1} ms (A->B) and ${d2} ms (B->A, measured from the same start)" "set nf_conntrack_tcp_timeout_established=$CT_IDLE on gw-a/gw-b; no traffic for ${IDLE_S}s; agentnet send (each way)"
+    pass "4.idle_with_daemons" "both sides idle ${IDLE_S}s (daemons running, conntrack established timeout ${CT_IDLE}s on both gateways): nodes still Connected to R after idle=$ok1, R's peer entries (incl. translated source ports) unchanged=$same1; flow gw-a<->R packet gaps: $gaps; then one message each way delivered with receipts after ${d1} ms (A->B) and ${d2} ms (B->A, measured from the same start)" "set nf_conntrack_tcp_timeout_established=$CT_IDLE on gw-a/gw-b; no traffic for ${IDLE_S}s; elipsis send (each way)"
   else fail "4.idle_with_daemons" "after idle: nodes connected=$ok1 peers-unchanged=$same1 gaps=$gaps; A->B state $(mstate a "$m1"), B->A state $(mstate b "$m2")" "idle test"; fi
   note 4.idle_with_daemons "The daemons are not silent while 'idle': each runs a Store history sync every history_sync_interval_s (default 15 s), a Store query to R over the existing libp2p connection, so the connection carries packets at least that often and the mapping never ages out. This phase therefore does NOT show whether libp2p itself keeps a mapping alive; the node-only phase does."
   # ---- I2: nodes only
@@ -359,7 +359,7 @@ step4() {
   wait_for 900 "idle2 delivered a2b" state_is a "$m1" delivered; d1=$(( $(now_ms) - T0 ))
   wait_for 900 "idle2 delivered b2a" state_is b "$m2" delivered; d2=$(( $(now_ms) - T0 ))
   if state_is a "$m1" delivered && state_is b "$m2" delivered; then
-    pass "4.idle_nodes_only" "daemons stopped (no Store sync), nodes idle ${IDLE_S}s with conntrack established timeout ${CT_IDLE}s: before restarting the daemons the nodes were still Connected to R: A=$still_a B=$still_b, R's peer entries unchanged=$same2; flow gw-a<->R packet gaps: $gaps. After restarting the daemons one message each way: delivered after ${d1} ms (A->B) / ${d2} ms (B->A) counted from the daemon restart" "stop both daemons; no traffic ${IDLE_S}s; start daemons; agentnet send (each way)"
+    pass "4.idle_nodes_only" "daemons stopped (no Store sync), nodes idle ${IDLE_S}s with conntrack established timeout ${CT_IDLE}s: before restarting the daemons the nodes were still Connected to R: A=$still_a B=$still_b, R's peer entries unchanged=$same2; flow gw-a<->R packet gaps: $gaps. After restarting the daemons one message each way: delivered after ${d1} ms (A->B) / ${d2} ms (B->A) counted from the daemon restart" "stop both daemons; no traffic ${IDLE_S}s; start daemons; elipsis send (each way)"
   else fail "4.idle_nodes_only" "after idle: A=$still_a B=$still_b peers-unchanged=$same2 gaps=$gaps; A->B $(mstate a "$m1"), B->A $(mstate b "$m2")" "idle test"; fi
   set_ct an-nat-gw-a 432000 > /dev/null; set_ct an-nat-gw-b 432000 > /dev/null
 }

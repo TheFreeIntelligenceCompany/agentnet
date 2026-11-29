@@ -3,7 +3,7 @@ name = "vodozemac-eval"
 version = "0.0.1"
 edition = "2021"
 publish = false
-description = "Spike A1 (fallback): in-process runtime evaluation of vodozemac (Olm) for AgentNet. Disposable. No network use."
+description = "Spike A1 (fallback): in-process runtime evaluation of vodozemac (Olm) for Elipsis. Disposable. No network use."
 
 # Standalone crate: keep it out of any parent workspace.
 [workspace]

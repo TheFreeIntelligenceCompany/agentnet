@@ -1,18 +1,18 @@
 [package]
-name = "agentnet-interop-rpgp"
+name = "elipsis-interop-rpgp"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
 publish = false
-description = "Independent interoperability check: rPGP (pure Rust, no LGPL, no OpenSSL) against AgentNet's OpenPGP frames. Test-only; never linked into the agentnet binary."
+description = "Independent interoperability check: rPGP (pure Rust, no LGPL, no OpenSSL) against Elipsis's OpenPGP frames. Test-only; never linked into the elipsis binary."
 
 # Standalone: not a member of the main workspace (also listed in its `exclude`), own Cargo.lock.
 # The shipped dependency graph (and cargo-deny on it) is unaffected by anything here.
 [workspace]
 
 [dependencies]
-agentnet-core = { path = "../../crates/core", features = ["test-support"] }
+elipsis-core = { path = "../../crates/core", features = ["test-support"] }
 # The independent implementation under test. Exact pins; MIT OR Apache-2.0, pure Rust.
 pgp = { version = "=0.21.1", default-features = false }
 # rpgpie is the OpenPGP-semantics layer over rPGP (binding signatures, expiry, revocation); "experimental" per its README.

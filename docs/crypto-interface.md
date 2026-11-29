@@ -17,15 +17,15 @@ cryptographic review is required before any production use involving sensitive i
 ## 1. The boundary
 
 Everything that touches `sequoia-openpgp`, `openssl` (through it) or `age` lives in
-`crates/core/src/crypto/`. The rest of `agentnet-core` (`ingest`, `send`, `system`, `node`,
-`api_impl`, `store`, `guard`, `migrate`), `agentnet-transport`, `agentnet-mcp`, `agentnet-daemon`
-and `agentnet-cli` reference only the types below. Enforced by `crates/core/tests/architecture.rs`:
+`crates/core/src/crypto/`. The rest of `elipsis-core` (`ingest`, `send`, `system`, `node`,
+`api_impl`, `store`, `guard`, `migrate`), `elipsis-transport`, `elipsis-mcp`, `elipsis-daemon`
+and `elipsis-cli` reference only the types below. Enforced by `crates/core/tests/architecture.rs`:
 
 * no source file outside `crates/core/src/crypto/` (and `crates/core/tests/{vectors,architecture}.rs`)
   mentions `sequoia_openpgp`, `openssl`, `openssl_sys`, or `age` (`::` paths or `use`/`extern crate`
   imports across `src/`, `tests/`, and `examples/` of all crates);
 * the manifests of `transport`, `mcp`, `daemon` and `cli` do not list those crates, and
-  `crates/transport/Cargo.toml` does not depend on `agentnet-core`;
+  `crates/transport/Cargo.toml` does not depend on `elipsis-core`;
 * the engine files do not call the free `protection::seal`/`open` wrappers or name
   `OpenPgpProtection`; they go through the trait;
 * `hmac_is_used_only_for_the_webhook_request_signature`: forbids `hmac` in `core`, `transport`,
@@ -35,7 +35,7 @@ and `agentnet-cli` reference only the types below. Enforced by `crates/core/test
 *(Transport-layer security in `crates/transport` (`waku-native` feature) uses libp2p Noise XX /
 Ed25519 / Secp256k1 / rustls (`ring`), independent of message-protection crypto in `crates/core/src/crypto/`.)*
 
-Public surface of `agentnet_core::crypto`:
+Public surface of `elipsis_core::crypto`:
 
 | Item | Role |
 |---|---|
@@ -112,7 +112,7 @@ The libchat/MLS candidate is covered in `docs/spike/notes-libchat-and-crypto.md`
    backup of a ratchet is a rollback: a send after restore reuses a message key).
    **Not implemented.**
 4. **One-time-key and fallback-key publication.** Offline first contact needs
-   one-time (and fallback) pre-keys from the recipient. AgentNet has no directory
+   one-time (and fallback) pre-keys from the recipient. Elipsis has no directory
    or server to hand out single-use keys, so a static signed contact record can
    only carry a *fallback* key (reusable, weaker forward secrecy for the first
    flight); real one-time keys need a claim mechanism with single-use semantics
