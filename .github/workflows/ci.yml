@@ -73,6 +73,16 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      - name: Assert zero openssl-sys and zero bindgen in crypto-rust graph
+        run: |
+          if cargo tree --locked -p agentnet-cli --no-default-features --features crypto-rust -i openssl-sys 2>/dev/null; then
+            echo "ERROR: openssl-sys leaked into crypto-rust dependency graph!" >&2
+            exit 1
+          fi
+          if cargo tree --locked -p agentnet-cli --no-default-features --features crypto-rust -i bindgen 2>/dev/null; then
+            echo "ERROR: bindgen leaked into crypto-rust dependency graph!" >&2
+            exit 1
+          fi
       - name: Clippy (crypto-rust)
         run: cargo clippy -p agentnet-core -p agentnet-mcp -p agentnet-daemon -p agentnet-cli --all-targets --no-default-features --features crypto-rust --locked -- -D warnings
       - name: Test core + CLI zero-Docker E2E (crypto-rust)
@@ -99,7 +109,18 @@ jobs:
         run: |
           cargo build --release --locked --target x86_64-unknown-linux-musl -p agentnet-cli --no-default-features --features crypto-rust
           BIN=target/x86_64-unknown-linux-musl/release/agentnet
-          file "$BIN" | tee /dev/stderr | grep -q "statically linked"
+          file "$BIN"
+          # Verify true static linking (works for both static and static-pie ELF binaries):
+          # must have NO PT_INTERP program header and NO DT_NEEDED dynamic library entries.
+          readelf -lW "$BIN" | grep -q "LOAD"
+          if readelf -lW "$BIN" | grep -q "INTERP"; then
+            echo "ERROR: binary has a PT_INTERP dynamic linker!" >&2
+            exit 1
+          fi
+          if readelf -dW "$BIN" 2>/dev/null | grep -q "(NEEDED)"; then
+            echo "ERROR: binary has DT_NEEDED shared library dependencies!" >&2
+            exit 1
+          fi
       - name: Smoke-test static binary end-to-end (relay + 2 agents)
         run: |
           set -euo pipefail
@@ -209,9 +230,8 @@ jobs:
       - name: Relay-gated tests
         env:
           AGENTNET_RELAY_TESTS: "1"
-        # Only the relay-gated tests are #[ignore]d in this workspace, so `--ignored` selects exactly them. The tests that
-        # restart containers need the cargo feature `disruptive-tests` and AGENTNET_RELAY_DISRUPTIVE=1 and are not run here.
-        run: cargo test --workspace --locked -- --ignored --nocapture
+        # Run only the spike/relay-backed ignored suites (not nwaku native interop tests, which use AGENTNET_NWAKU_INTEROP=1).
+        run: cargo test --locked -p agentnet-transport --test logos_rest_relay -- --ignored --nocapture
       - name: Node logs on failure
         if: failure()
         run: docker logs an-r1 --tail 100; docker logs an-na --tail 100; docker logs an-nb --tail 100

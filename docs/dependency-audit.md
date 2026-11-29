@@ -63,7 +63,7 @@ Resolved version, licence as declared in the crate's metadata (SPDX-like strings
 
 | Crate | Version | Licence (crate metadata) | Declared MSRV | Used by (kind) |
 |---|---|---|---|---|
-| `age` | 0.12.1 | MIT OR Apache-2.0 | 1.74 | core (normal) |
+| `age` | 0.11.5 | MIT OR Apache-2.0 | 1.74 | core (normal; pinned from 0.12.1 to resolve `kem 0.3` conflict with opt-in `sequoia-openpgp/crypto-rust`, identical age v1 scrypt wire format) |
 | `anyhow` | 1.0.105 | MIT OR Apache-2.0 | 1.68 | cli (dev), mcp (dev) |
 | `async-trait` | 0.1.92 | MIT OR Apache-2.0 | 1.71 | core (normal), daemon (normal), mcp (dev), transport (normal) |
 | `axum` | 0.8.9 | MIT | 1.80 | daemon (dev), mcp (normal) |
@@ -151,8 +151,8 @@ excluded from the workspace, has its own `Cargo.lock` and is not linked into any
 | `sequoia-openpgp 2.5.0`, `buffered-reader`, `memsec 0.7.0` | Rust with `unsafe` (memory locking/zeroing, FFI to OpenSSL); not audited here | Yes | not reviewed |
 
 `unsafe_code = "forbid"` applies to the workspace crates only. Dependencies contain `unsafe` as usual, and the OpenSSL backend adds FFI `unsafe` and
-non-Rust memory to the process. The pure-Rust Sequoia backend (`crypto-rust`) was rejected by ADR 0004 because Sequoia flags it not production-ready and not
-constant-time (`docs/spike/notes-openpgp.md` 2.3). TLS root certificates come from `webpki-roots` (CDLA-Permissive-2.0).
+non-Rust memory to the process. The pure-Rust Sequoia backend (`crypto-rust`) was rejected as the default by ADR 0004 because Sequoia flags it not production-ready and not
+constant-time (`docs/spike/notes-openpgp.md` 2.3); it is available as an opt-in Cargo feature (`--no-default-features --features crypto-rust`, requiring `allow-experimental-crypto` and `allow-variable-time-crypto`) for zero-OpenSSL / static Linux musl sandbox builds ([ADR 0005](adr/0005-native-waku-transport.md)). TLS root certificates come from `webpki-roots` (CDLA-Permissive-2.0).
 
 ## 6. Advisories
 

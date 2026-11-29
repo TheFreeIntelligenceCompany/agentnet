@@ -384,18 +384,24 @@ async fn resumes_from_its_cursor_after_a_restart_without_loss_or_repeat() {
     let (a, mut b) = setup(&w, addr, "/hook", 3).await;
     trigger(&b, &a, false).await;
     let m1 = a.send(&b, "one").await;
-    wait_until("first delivered", || async {
-        rx.calls.lock().unwrap().len() == 1
-    })
-    .await;
-    wait_until("cursor persisted", || async {
-        b.d().webhook_stats().unwrap().cursor.is_some()
+    wait_until("first delivered and cursor persisted", || async {
+        let st = b.d().webhook_stats().unwrap();
+        st.delivered == 1 && st.cursor.is_some()
     })
     .await;
     b.daemon.take().unwrap().shutdown().await;
 
     // An event is created while the daemon is down (catch-up via history on restart).
     let m2 = a.send(&b, "two while down").await;
+    // Ensure A actually published m2 to the transport while B is down.
+    wait_until("m2 published while B is down", || async {
+        a.remote
+            .get_message_status(m2.clone())
+            .await
+            .map(|s| s.state != agentnet_core::api::DeliveryState::Queued)
+            .unwrap_or(false)
+    })
+    .await;
     b.daemon = Some(w.start(&b.path, wh_cfg(addr, "/hook", 3)).await);
     // The trigger survived the restart; B recovers m2 from history.
     wait_until("second delivered", || async {

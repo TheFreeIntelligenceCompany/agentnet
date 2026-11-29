@@ -11,6 +11,8 @@ targets = [
     "aarch64-apple-darwin",
     "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
 ]
 all-features = true
 
@@ -18,17 +20,18 @@ all-features = true
 version = 2
 # Advisory database as fetched at check time. Ignored advisories, each with justification:
 #  1. RUSTSEC-2026-0387 (crypto-bigint 0.5.5, timing variability in constant-time integer operations).
-#     Path: crypto-bigint 0.5.5 <- elliptic-curve 0.13.8 <- {p256, p384, p521} <- sequoia-openpgp/crypto-rust.
-#     AgentNet enforces RFC 9580 v6 Ed25519/X25519 only (`crates/core/src/crypto/pgp.rs`) and does not
-#     generate, import, or accept NIST P-256/P-384/P-521 keys. Also absent in default `crypto-openssl` builds.
+#     Path: crypto-bigint 0.5.5 <- elliptic-curve 0.13.8 <- {p256, p384, p521} and cx448 <- sequoia-openpgp/crypto-rust.
+#     AgentNet generates only RFC 9580 v6 Ed25519 primary / X25519 encryption subkeys and filters
+#     decryption/encryption subkeys to X25519 (`crates/core/src/crypto/pgp.rs`); NIST curves and X448 are
+#     never generated or used. Also absent in default `crypto-openssl` builds.
 #     No semver-compatible fix is reachable (`elliptic-curve 0.13.8` requires `crypto-bigint ^0.5`).
 #  2. RUSTSEC-2023-0071 (rsa 0.9.10, Marvin Attack timing side-channel).
 #     Path: rsa 0.9.10 <- sequoia-openpgp/crypto-rust (opt-in pure-Rust backend only; absent in default
-#     `crypto-openssl` builds). AgentNet enforces v6 Ed25519/X25519 only and rejects RSA keys; no fixed
-#     `rsa` release exists on crates.io yet.
+#     `crypto-openssl` builds). AgentNet never generates RSA secret keys and filters local decryption keys
+#     explicitly to X25519 (`crates/core/src/crypto/pgp.rs`); no fixed `rsa` release exists on crates.io yet.
 ignore = [
-    { id = "RUSTSEC-2026-0387", reason = "only via opt-in sequoia-openpgp/crypto-rust -> p256/p384/p521 -> elliptic-curve 0.13.8; agentnet enforces Ed25519/X25519 only; no semver-compatible fix" },
-    { id = "RUSTSEC-2023-0071", reason = "only via opt-in sequoia-openpgp/crypto-rust -> rsa 0.9.10; agentnet enforces v6 Ed25519/X25519 only and rejects RSA keys; no fixed release yet" },
+    { id = "RUSTSEC-2026-0387", reason = "only via opt-in sequoia-openpgp/crypto-rust -> {p256,p384,p521,cx448}; agentnet uses v6 Ed25519/X25519 only; no semver-compatible fix" },
+    { id = "RUSTSEC-2023-0071", reason = "only via opt-in sequoia-openpgp/crypto-rust -> rsa 0.9.10; agentnet filters local decryption keys explicitly to X25519; no fixed release yet" },
 ]
 
 [licenses]

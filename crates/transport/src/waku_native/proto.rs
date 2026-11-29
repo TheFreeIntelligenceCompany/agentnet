@@ -28,6 +28,8 @@ pub const MAX_METADATA_BYTES: usize = 64 * 1024;
 pub const MAX_STORE_REQUEST_BYTES: usize = 1024 * 1024;
 /// Maximum encoded size for a `/vac/waku/store-query/3.0.0` response (16 MiB).
 pub const MAX_STORE_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum byte length of `WakuMessage.meta` (matches `nwaku` `MaxMetaAttrLength = 64`).
+pub const MAX_WAKU_META_BYTES: usize = 64;
 
 /// 14/WAKU2-MESSAGE protobuf wire structure.
 #[derive(Clone, PartialEq, Message)]
@@ -224,8 +226,17 @@ where
             format!("frame length {len} exceeds maximum {max_len}"),
         ));
     }
-    let mut buf = vec![0u8; len];
-    io.read_exact(&mut buf).await?;
+    // Cap initial allocation so a malicious varint header cannot trigger a
+    // multi-megabyte allocation before the peer actually sends bytes.
+    let mut buf = Vec::with_capacity(len.min(64 * 1024));
+    let mut limited = io.take(len as u64);
+    limited.read_to_end(&mut buf).await?;
+    if buf.len() != len {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("truncated frame: expected {len} bytes, got {}", buf.len()),
+        ));
+    }
     M::decode(buf.as_slice()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
 }
 
@@ -234,13 +245,16 @@ where
     T: AsyncWrite + Unpin,
     M: Message,
 {
-    let body = msg.encode_to_vec();
-    if body.len() > max_len {
+    let encoded_len = msg.encoded_len();
+    if encoded_len > max_len {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("frame length {} exceeds maximum {max_len}", body.len()),
+            format!("frame length {encoded_len} exceeds maximum {max_len}"),
         ));
     }
+    let mut body = Vec::with_capacity(encoded_len);
+    msg.encode(&mut body)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
     let mut header = Vec::with_capacity(10);
     encode_varint(body.len() as u64, &mut header);
     io.write_all(&header).await?;

@@ -3,6 +3,7 @@
 use std::iter;
 use std::time::Duration;
 
+use libp2p::connection_limits::{self, ConnectionLimits};
 use libp2p::gossipsub;
 use libp2p::identify;
 use libp2p::identity::Keypair;
@@ -27,13 +28,14 @@ use crate::TransportError;
 /// or `Toggle(None)` when open (plain public mode / open relay).
 pub(crate) type GateBehaviour = Toggle<AllowBlockBehaviour<AllowedPeers>>;
 
-/// Composed Waku v2 libp2p behaviour: preventive peer allowlist, Ping
-/// keepalive, Identify, Waku Relay (GossipSub on `/vac/waku/relay/2.0.0`),
-/// Waku Metadata (`/vac/waku/metadata/1.0.0`), and Waku Store v3
-/// (`/vac/waku/store-query/3.0.0`).
+/// Composed Waku v2 libp2p behaviour: preventive peer allowlist, connection
+/// limits, Ping keepalive, Identify, Waku Relay (GossipSub on
+/// `/vac/waku/relay/2.0.0`), Waku Metadata (`/vac/waku/metadata/1.0.0`), and
+/// Waku Store v3 (`/vac/waku/store-query/3.0.0`).
 #[derive(NetworkBehaviour)]
 pub(crate) struct WakuBehaviour {
     pub gate: GateBehaviour,
+    pub limits: connection_limits::Behaviour,
     pub ping: ping::Behaviour,
     pub identify: identify::Behaviour,
     pub gossipsub: gossipsub::Behaviour,
@@ -59,8 +61,24 @@ pub(crate) fn build_behaviour(
         None => Toggle::from(None),
     };
 
-    // Active Ping keepalive detects silently dropped / half-open TCP paths in
-    // ~30 s, avoiding nwaku's idle stale-socket lockout.
+    let conn_limits = if is_relay {
+        ConnectionLimits::default()
+            .with_max_pending_incoming(Some(64))
+            .with_max_pending_outgoing(Some(32))
+            .with_max_established_per_peer(Some(4))
+            .with_max_established(Some(256))
+    } else {
+        ConnectionLimits::default()
+            .with_max_pending_incoming(Some(16))
+            .with_max_pending_outgoing(Some(32))
+            .with_max_established_per_peer(Some(4))
+            .with_max_established(Some(64))
+    };
+    let limits = connection_limits::Behaviour::new(conn_limits);
+
+    // Active Ping keepalive; ping failures are explicitly handled in the event
+    // loops via `swarm.close_connection(connection)` (libp2p-ping 0.48 does not
+    // auto-close connections on ping failure).
     let ping = ping::Behaviour::new(
         ping::Config::new()
             .with_interval(Duration::from_secs(15))
@@ -72,9 +90,12 @@ pub(crate) fn build_behaviour(
     } else {
         concat!("agentnet-native-client/", env!("CARGO_PKG_VERSION"))
     };
+    // Disable Identify's address cache (`with_cache_size(0)`) so self-reported
+    // peer addresses cannot steer private clients toward public IPs.
     let identify = identify::Behaviour::new(
         identify::Config::new("/ipfs/id/1.0.0".into(), keypair.public())
-            .with_agent_version(agent_version.into()),
+            .with_agent_version(agent_version.into())
+            .with_cache_size(0),
     );
 
     // GossipSub configured to Waku Relay 2.0.0 wire spec:
@@ -83,9 +104,11 @@ pub(crate) fn build_behaviour(
     // - Anonymous messages (no libp2p from/seqno/signature; matches nwaku)
     // - flood_publish(true) for immediate delivery on small private meshes
     // - message_id_fn = SHA-256(message.data) matching waku_relay/message_id.nim
-    // - max_transmit_size has room for protobuf overhead above max_message_bytes
+    // - on relays, `validate_messages()` requires explicit acceptance before
+    //   forwarding so oversize or malformed Waku frames are rejected, not forwarded.
     let max_transmit = max_message_bytes.saturating_add(64 * 1024).max(256 * 1024);
-    let gs_cfg = gossipsub::ConfigBuilder::default()
+    let mut gs_builder = gossipsub::ConfigBuilder::default();
+    gs_builder
         .protocol_id(RELAY_PROTOCOL, gossipsub::Version::V1_1)
         .validation_mode(gossipsub::ValidationMode::Anonymous)
         .message_id_fn(gossipsub_message_id)
@@ -95,7 +118,11 @@ pub(crate) fn build_behaviour(
         .mesh_n_low(1)
         .mesh_n(2)
         .mesh_n_high(12)
-        .mesh_outbound_min(0)
+        .mesh_outbound_min(0);
+    if is_relay {
+        gs_builder.validate_messages();
+    }
+    let gs_cfg = gs_builder
         .build()
         .map_err(|e| TransportError::Protocol(format!("gossipsub config: {e}")))?;
 
@@ -107,7 +134,9 @@ pub(crate) fn build_behaviour(
             StreamProtocol::new(METADATA_PROTOCOL),
             ProtocolSupport::Full,
         )),
-        request_response::Config::default().with_request_timeout(request_timeout),
+        request_response::Config::default()
+            .with_request_timeout(request_timeout)
+            .with_max_concurrent_streams(16),
     );
 
     let store_support = if is_relay {
@@ -117,11 +146,14 @@ pub(crate) fn build_behaviour(
     };
     let store = request_response::Behaviour::new(
         iter::once((StreamProtocol::new(STORE_PROTOCOL), store_support)),
-        request_response::Config::default().with_request_timeout(request_timeout),
+        request_response::Config::default()
+            .with_request_timeout(request_timeout)
+            .with_max_concurrent_streams(16),
     );
 
     Ok(WakuBehaviour {
         gate,
+        limits,
         ping,
         identify,
         gossipsub,

@@ -604,6 +604,9 @@ backend = "native"
 mode = "{mode}"
 # Static peers: multiaddrs of your own relay/store node(s), ending in /p2p/<peerId>.
 {peers_line}
+# Persistent libp2p node key (mode 0600, relative to data_dir) so your peer ID
+# stays stable across restarts for relay --allow-peer allowlists.
+node_key_file = "node.key"
 # Cluster ids 1, 2, 3 and 16 select public presets and are rejected.
 cluster_id = 66
 public_discovery = false

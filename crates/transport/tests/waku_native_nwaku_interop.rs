@@ -192,9 +192,8 @@ async fn native_rust_client_interoperates_with_real_nwaku_over_websocket() {
     if std::env::var("AGENTNET_NWAKU_INTEROP").as_deref() != Ok("1") {
         return;
     }
-    let Ok(ws_peer) = std::env::var("AGENTNET_NWAKU_WS_PEER") else {
-        return;
-    };
+    let ws_peer = std::env::var("AGENTNET_NWAKU_WS_PEER")
+        .expect("AGENTNET_NWAKU_INTEROP=1 requires AGENTNET_NWAKU_WS_PEER for WebSocket interop");
     let rest_url =
         std::env::var("AGENTNET_NWAKU_INTEROP_REST").unwrap_or_else(|_| DEFAULT_REST.to_owned());
 
@@ -284,9 +283,8 @@ async fn nwaku_client_dials_native_rust_relay_and_queries_rust_store_v3() {
     if std::env::var("AGENTNET_NWAKU_INTEROP").as_deref() != Ok("1") {
         return;
     }
-    let Ok(host_ip) = std::env::var("AGENTNET_HOST_IP") else {
-        return;
-    };
+    let host_ip = std::env::var("AGENTNET_HOST_IP")
+        .expect("AGENTNET_NWAKU_INTEROP=1 requires AGENTNET_HOST_IP for reverse interop");
     let rest_url =
         std::env::var("AGENTNET_NWAKU_INTEROP_REST").unwrap_or_else(|_| DEFAULT_REST.to_owned());
 

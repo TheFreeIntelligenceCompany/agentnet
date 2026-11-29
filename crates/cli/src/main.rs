@@ -248,10 +248,15 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 "contact_record": rep.identity.contact_record,
                 "peers_configured": !rep.peers_missing,
                 "backend": if native { "native" } else { "logos_rest" },
+                "peer_id": rep.peer_id,
             });
             emit(json, &out, |_| {
+                let peer_line = match &rep.peer_id {
+                    Some(pid) => format!("Native libp2p peer ID: {pid}\n"),
+                    None => String::new(),
+                };
                 let mut s = format!(
-                    "Created {} (directory 0700, files 0600)\nAddress: {}\nPublic certificate (share it with peers; they must verify the address out of band):\n{}\n",
+                    "Created {} (directory 0700, files 0600)\nAddress: {}\n{peer_line}Public certificate (share it with peers; they must verify the address out of band):\n{}\n",
                     dir.display(),
                     rep.identity.agent_id,
                     rep.identity.contact_record
@@ -296,9 +301,14 @@ async fn run(cli: Cli) -> CliResult<i32> {
             if embedded {
                 let d = Daemon::start(&dir).await?;
                 let api = d.api();
-                let r = agentnet_mcp::serve_stdio(api).await;
+                let r = tokio::select! {
+                    r = agentnet_mcp::serve_stdio(api) => Some(r),
+                    _ = d.shutdown_requested() => None,
+                };
                 d.shutdown().await;
-                r.map_err(|e| CliError::other(e.to_string()))?;
+                if let Some(r) = r {
+                    r.map_err(|e| CliError::other(e.to_string()))?;
+                }
             } else {
                 agentnet_mcp::serve_stdio(Arc::new(remote()))
                     .await
@@ -976,6 +986,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 cluster_id,
                 node_key_file,
                 allow_peer,
+                open,
                 retention_seconds,
                 retention_capacity,
             } => {
@@ -984,7 +995,19 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 } else {
                     listen
                 };
-                let (node_key_hex, store_db_path) = if memory_only {
+                // Fail closed on non-loopback listen addresses without --allow-peer
+                // unless the operator explicitly opted into --open.
+                let has_non_loopback = listen_addrs.iter().any(|a| {
+                    agentnet_transport::waku_native::multiaddr_str_is_loopback(a) == Some(false)
+                });
+                if has_non_loopback && allow_peer.is_empty() && !open {
+                    return Err(CliError::new(
+                        exit::INVALID,
+                        "invalid_argument",
+                        "refusing to listen on a non-loopback address without --allow-peer <PEER_ID> (fail-closed default); pass --allow-peer for each authorized agent peer ID (printed by `agentnet init --native`), or pass --open to explicitly admit any peer matching cluster/shard",
+                    ));
+                }
+                let (_relay_lock, node_key_hex, store_db_path) = if memory_only {
                     let key = match node_key_file {
                         Some(p) => {
                             let b = read_secret_file(&p)?;
@@ -1003,33 +1026,53 @@ async fn run(cli: Cli) -> CliResult<i32> {
                         }
                         None => None,
                     };
-                    (key, None)
+                    (None, key, None)
                 } else {
                     let rdir = relay_dir.unwrap_or_else(|| dir.join("relay"));
                     let dd = agentnet_daemon::DataDir::new(&rdir);
                     dd.create_private()?;
-                    let key_path = node_key_file.unwrap_or_else(|| rdir.join("relay.key"));
-                    let key_hex = if key_path.exists() {
-                        let b = read_secret_file(&key_path)?;
-                        String::from_utf8(b)
-                            .map_err(|_| {
-                                CliError::new(
-                                    exit::INVALID,
-                                    "invalid_argument",
-                                    "relay key file is not UTF-8",
-                                )
-                            })?
-                            .trim()
-                            .to_owned()
-                    } else {
-                        let (k, _) = agentnet_transport::waku_native::generate_node_key();
-                        agentnet_daemon::datadir::create_secret_file(
-                            &key_path,
-                            format!("{k}\n").as_bytes(),
-                        )?;
-                        k
+                    let lock = dd.acquire_lock()?;
+                    let key_hex = match node_key_file {
+                        Some(explicit_path) => {
+                            // Explicit --node-key-file must already exist (never silently generate
+                            // a new key on a typo).
+                            let b = read_secret_file(&explicit_path)?;
+                            String::from_utf8(b)
+                                .map_err(|_| {
+                                    CliError::new(
+                                        exit::INVALID,
+                                        "invalid_argument",
+                                        "relay key file is not UTF-8",
+                                    )
+                                })?
+                                .trim()
+                                .to_owned()
+                        }
+                        None => {
+                            let key_path = rdir.join("relay.key");
+                            if key_path.exists() {
+                                let b = read_secret_file(&key_path)?;
+                                String::from_utf8(b)
+                                    .map_err(|_| {
+                                        CliError::new(
+                                            exit::INVALID,
+                                            "invalid_argument",
+                                            "relay key file is not UTF-8",
+                                        )
+                                    })?
+                                    .trim()
+                                    .to_owned()
+                            } else {
+                                let (k, _) = agentnet_transport::waku_native::generate_node_key();
+                                agentnet_daemon::datadir::create_secret_file(
+                                    &key_path,
+                                    format!("{k}\n").as_bytes(),
+                                )?;
+                                k
+                            }
+                        }
                     };
-                    (Some(key_hex), Some(rdir.join("store.sqlite3")))
+                    (Some(lock), Some(key_hex), Some(rdir.join("store.sqlite3")))
                 };
 
                 let cfg = agentnet_transport::waku_native::NativeRelayConfig {

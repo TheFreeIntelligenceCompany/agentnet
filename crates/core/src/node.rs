@@ -727,7 +727,9 @@ impl Node {
         match &frames {
             Ok(_) => {
                 self.last_live_poll_at.store(self.now(), Ordering::SeqCst);
-                if !self.transport_was_ok.swap(true, Ordering::SeqCst) {
+                if !self.transport_was_ok.swap(true, Ordering::SeqCst)
+                    || self.transport.take_recovery_needed()
+                {
                     self.metrics.inc("transport.recovered");
                     self.history_kick.notify_one();
                 }
@@ -1023,7 +1025,27 @@ impl Node {
         let poll_every = Duration::from_millis(self.config.delivery.poll_interval_ms);
         let hist_every = Duration::from_secs(self.config.delivery.history_sync_interval_s);
 
+        // Establish the live subscription BEFORE spawning `history` so there is
+        // no startup gap where frames arrive between initial history sync and
+        // the first live subscribe. Failures are retried by `poll_frames`.
+        if !self.subscribed.load(Ordering::SeqCst) {
+            let sub = tokio::select! {
+                _ = shutdown.cancelled() => {
+                    self.store.close();
+                    return;
+                }
+                r = self.transport.subscribe(&self.topic) => r,
+            };
+            if sub.is_ok() {
+                self.subscribed.store(true, Ordering::SeqCst);
+            }
+        }
+
         let receive = async {
+            let mut tick = tokio::time::interval(poll_every);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await; // first poll runs immediately at loop top
+            let mut push_supported = true;
             loop {
                 let frames: Vec<InboundFrame> = tokio::select! {
                     _ = shutdown.cancelled() => return,
@@ -1036,18 +1058,25 @@ impl Node {
                     }
                 }
                 // Event-driven wakeup for push-capable transports (e.g. NativeWakuTransport),
-                // falling back to periodic polling on poll_every for REST/Mock transports and
-                // periodic health/recovery checks.
-                tokio::select! {
-                    _ = shutdown.cancelled() => return,
-                    _ = tokio::time::sleep(poll_every) => {}
-                    pushed = self.transport.wait_inbound() => {
-                        if !pushed {
-                            tokio::select! {
-                                _ = shutdown.cancelled() => return,
-                                _ = tokio::time::sleep(poll_every) => {}
+                // preserving the exact `interval(poll_every)` cadence for REST/Mock transports.
+                if push_supported {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return,
+                        _ = tick.tick() => {}
+                        pushed = self.transport.wait_inbound() => {
+                            if !pushed {
+                                push_supported = false;
+                                tokio::select! {
+                                    _ = shutdown.cancelled() => return,
+                                    _ = tick.tick() => {}
+                                }
                             }
                         }
+                    }
+                } else {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => return,
+                        _ = tick.tick() => {}
                     }
                 }
             }

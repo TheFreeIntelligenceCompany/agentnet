@@ -20,15 +20,16 @@ mod relay;
 pub mod store_db;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
 use libp2p::gossipsub;
+use libp2p::ping;
 use libp2p::request_response::{self, OutboundRequestId};
-use libp2p::swarm::SwarmEvent;
+use libp2p::swarm::{ConnectionId, SwarmEvent};
 use libp2p::PeerId;
 use prost::Message;
 use tokio::sync::{mpsc, oneshot, Notify};
@@ -36,13 +37,19 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 pub use config::{
-    generate_node_key, keypair_from_hex_or_random, NativeRelayConfig, NativeWakuConfig,
+    generate_node_key, keypair_from_hex_or_random, multiaddr_is_loopback,
+    multiaddr_str_is_loopback, NativeRelayConfig, NativeWakuConfig,
 };
 pub use relay::NativeWakuRelay;
 
 use behaviour::{build_behaviour, build_swarm, WakuBehaviourEvent};
 use config::ValidatedPeer;
-use proto::{StoreQueryRequest, StoreQueryResponse, WakuMessage, WakuMetadataMessage};
+use proto::{
+    StoreQueryRequest, StoreQueryResponse, WakuMessage, WakuMetadataMessage, MAX_WAKU_META_BYTES,
+};
+
+/// Shared aggregate byte budget across all live inbound topic queues (16 MiB).
+const MAX_TOTAL_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 
 use crate::waku_common::{
     hex, max_payload_for, next_timestamp_ns, parse_hash, waku_message_hash, NetworkMode,
@@ -72,6 +79,7 @@ enum Cmd {
 struct SharedQueues {
     subscribed: HashSet<ContentTopic>,
     queues: HashMap<ContentTopic, VecDeque<InboundFrame>>,
+    total_bytes: usize,
 }
 
 /// Counters exposed by [`NativeWakuTransport::metrics`].
@@ -103,6 +111,7 @@ pub struct NativeWakuTransport {
     cmd_tx: mpsc::Sender<Cmd>,
     shared: Arc<StdMutex<SharedQueues>>,
     inbound_notify: Arc<Notify>,
+    recovery_needed: Arc<AtomicBool>,
     counters: Arc<Counters>,
     req_seq: AtomicU64,
     cancel: CancellationToken,
@@ -150,6 +159,7 @@ impl NativeWakuTransport {
 
         let shared = Arc::new(StdMutex::new(SharedQueues::default()));
         let inbound_notify = Arc::new(Notify::new());
+        let recovery_needed = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(Counters::default());
         let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>(256);
         let cancel = CancellationToken::new();
@@ -165,6 +175,7 @@ impl NativeWakuTransport {
             cmd_rx,
             shared: shared.clone(),
             inbound_notify: inbound_notify.clone(),
+            recovery_needed: recovery_needed.clone(),
             counters: counters.clone(),
             cancel: cancel.clone(),
         }));
@@ -176,6 +187,7 @@ impl NativeWakuTransport {
             cmd_tx,
             shared,
             inbound_notify,
+            recovery_needed,
             counters,
             req_seq: AtomicU64::new(1),
             cancel,
@@ -226,6 +238,7 @@ struct SwarmCtx {
     cmd_rx: mpsc::Receiver<Cmd>,
     shared: Arc<StdMutex<SharedQueues>>,
     inbound_notify: Arc<Notify>,
+    recovery_needed: Arc<AtomicBool>,
     counters: Arc<Counters>,
     cancel: CancellationToken,
 }
@@ -233,24 +246,58 @@ struct SwarmCtx {
 fn push_frame(
     shared: &StdMutex<SharedQueues>,
     inbound_notify: &Notify,
+    recovery_needed: &AtomicBool,
     counters: &Counters,
     max_queue: usize,
     frame: InboundFrame,
 ) {
+    let mut dropped = 0u64;
     let pushed = {
         let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
         if !g.subscribed.contains(&frame.topic) {
             false
         } else {
-            let q = g.queues.entry(frame.topic.clone()).or_default();
-            if q.len() >= max_queue {
-                q.pop_front();
-                counters.queue_dropped.fetch_add(1, Ordering::Relaxed);
+            let incoming_bytes = frame.payload.len();
+            // Enforce shared aggregate byte budget across all topic queues first.
+            while g.total_bytes.saturating_add(incoming_bytes) > MAX_TOTAL_QUEUE_BYTES {
+                let victim_topic = g
+                    .queues
+                    .iter()
+                    .find(|(_, q)| !q.is_empty())
+                    .map(|(t, _)| t.clone());
+                let Some(vt) = victim_topic else {
+                    break;
+                };
+                if let Some(evicted) = g.queues.get_mut(&vt).and_then(VecDeque::pop_front) {
+                    g.total_bytes = g.total_bytes.saturating_sub(evicted.payload.len());
+                    dropped += 1;
+                }
+            }
+            let topic = frame.topic.clone();
+            let q = g.queues.entry(topic).or_default();
+            let mut evicted_bytes = 0usize;
+            while q.len() >= max_queue {
+                if let Some(evicted) = q.pop_front() {
+                    evicted_bytes = evicted_bytes.saturating_add(evicted.payload.len());
+                    dropped += 1;
+                }
             }
             q.push_back(frame);
+            g.total_bytes = g
+                .total_bytes
+                .saturating_sub(evicted_bytes)
+                .saturating_add(incoming_bytes);
             true
         }
     };
+    if dropped > 0 {
+        counters.queue_dropped.fetch_add(dropped, Ordering::Relaxed);
+        recovery_needed.store(true, Ordering::SeqCst);
+        tracing::warn!(
+            dropped,
+            "native transport live inbound queue overflow; scheduling history recovery"
+        );
+    }
     if pushed {
         inbound_notify.notify_one();
     }
@@ -271,7 +318,7 @@ fn dial_static_peers(ctx: &mut SwarmCtx, connected: &HashSet<PeerId>) {
             .add_peer_address(peer.peer_id, peer.dial_addr.clone());
         let opts = libp2p::swarm::dial_opts::DialOpts::peer_id(peer.peer_id)
             .addresses(vec![peer.dial_addr.clone()])
-            .condition(libp2p::swarm::dial_opts::PeerCondition::Disconnected)
+            .condition(libp2p::swarm::dial_opts::PeerCondition::DisconnectedAndNotDialing)
             .build();
         if ctx.swarm.dial(opts).is_ok() {
             ctx.counters.dials.fetch_add(1, Ordering::Relaxed);
@@ -279,9 +326,33 @@ fn dial_static_peers(ctx: &mut SwarmCtx, connected: &HashSet<PeerId>) {
     }
 }
 
+fn sanitize_dial_err(e: &impl std::fmt::Display) -> String {
+    e.to_string()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(120)
+        .collect()
+}
+
+fn mark_verified(
+    verified_peers: &mut HashSet<PeerId>,
+    peer: PeerId,
+    recovery_needed: &AtomicBool,
+    inbound_notify: &Notify,
+) {
+    let was_empty = verified_peers.is_empty();
+    verified_peers.insert(peer);
+    if was_empty {
+        recovery_needed.store(true, Ordering::SeqCst);
+        inbound_notify.notify_one();
+    }
+}
+
 async fn run_swarm_loop(mut ctx: SwarmCtx) {
     let mut connected: HashSet<PeerId> = HashSet::new();
     let mut verified_peers: HashSet<PeerId> = HashSet::new();
+    let mut ping_failures: HashMap<ConnectionId, u8> = HashMap::new();
+    let mut last_dial_error: Option<String> = None;
     let mut pending_store: HashMap<
         OutboundRequestId,
         oneshot::Sender<Result<StoreQueryResponse, TransportError>>,
@@ -306,9 +377,9 @@ async fn run_swarm_loop(mut ctx: SwarmCtx) {
                 let Some(cmd) = cmd else { break };
                 match cmd {
                     Cmd::Publish { data, reply } => {
-                        if connected.is_empty() {
+                        if verified_peers.is_empty() {
                             let _ = reply.send(Err(TransportError::Unavailable(
-                                "no connected relay peers".into()
+                                "no metadata-verified relay peers".into()
                             )));
                             continue;
                         }
@@ -341,12 +412,18 @@ async fn run_swarm_loop(mut ctx: SwarmCtx) {
                             .or_else(|| {
                                 ctx.static_peers
                                     .iter()
-                                    .find(|p| connected.contains(&p.peer_id))
+                                    .find(|p| verified_peers.contains(&p.peer_id))
                                     .map(|p| p.peer_id)
                             })
-                            .or_else(|| connected.iter().next().copied());
+                            .or_else(|| {
+                                if ctx.cfg.audits_peers() {
+                                    None
+                                } else {
+                                    verified_peers.iter().next().copied()
+                                }
+                            });
                         match target {
-                            Some(pid) if connected.contains(&pid) => {
+                            Some(pid) if verified_peers.contains(&pid) => {
                                 let id = ctx.swarm
                                     .behaviour_mut()
                                     .store
@@ -355,7 +432,7 @@ async fn run_swarm_loop(mut ctx: SwarmCtx) {
                             }
                             _ => {
                                 let _ = reply.send(Err(TransportError::HistoryUnavailable(
-                                    "no connected Store peer".into()
+                                    "no verified Store peer connected".into()
                                 )));
                             }
                         }
@@ -388,12 +465,14 @@ async fn run_swarm_loop(mut ctx: SwarmCtx) {
                             format!("native libp2p isolation violation: {v}")
                         } else if ready {
                             format!(
-                                "native libp2p ready ({} connected peer(s), {})",
-                                connected.len(),
+                                "native libp2p ready ({} verified peer(s), {})",
+                                verified_peers.len(),
                                 ctx.pubsub
                             )
                         } else if !connected.is_empty() {
                             "native libp2p connected; awaiting Waku metadata handshake".into()
+                        } else if let Some(ref err) = last_dial_error {
+                            format!("native libp2p waiting for relay peer (last dial error: {err})")
                         } else {
                             "native libp2p waiting for relay peer connection".into()
                         };
@@ -410,44 +489,97 @@ async fn run_swarm_loop(mut ctx: SwarmCtx) {
                 match event {
                     SwarmEvent::ConnectionEstablished { peer_id, .. } => {
                         connected.insert(peer_id);
+                        last_dial_error = None;
                         ctx.swarm.behaviour_mut().metadata.send_request(
                             &peer_id,
                             WakuMetadataMessage::single(ctx.cfg.cluster_id, ctx.cfg.shard),
                         );
                     }
-                    SwarmEvent::ConnectionClosed { peer_id, num_established, .. } => {
+                    SwarmEvent::ConnectionClosed { peer_id, connection_id, num_established, .. } => {
+                        ping_failures.remove(&connection_id);
                         if num_established == 0 {
                             connected.remove(&peer_id);
                             verified_peers.remove(&peer_id);
                         }
                     }
-                    SwarmEvent::Behaviour(WakuBehaviourEvent::Metadata(
-                        request_response::Event::Message { peer, message, .. }
-                    )) => {
-                        match message {
-                            request_response::Message::Request { request, channel, .. } => {
-                                let ok = request.supports(ctx.cfg.cluster_id, ctx.cfg.shard);
-                                let _ = ctx.swarm.behaviour_mut().metadata.send_response(
-                                    channel,
-                                    WakuMetadataMessage::single(ctx.cfg.cluster_id, ctx.cfg.shard),
+                    SwarmEvent::OutgoingConnectionError { peer_id, error, .. } => {
+                        let msg = sanitize_dial_err(&error);
+                        tracing::debug!(?peer_id, error = %msg, "native libp2p dial failed");
+                        last_dial_error = Some(msg);
+                    }
+                    SwarmEvent::Behaviour(WakuBehaviourEvent::Ping(ping::Event {
+                        peer,
+                        connection,
+                        result,
+                    })) => match result {
+                        Ok(_) => {
+                            ping_failures.remove(&connection);
+                        }
+                        Err(err) => {
+                            let count = ping_failures.entry(connection).or_insert(0);
+                            *count = count.saturating_add(1);
+                            let is_timeout = matches!(err, ping::Failure::Timeout);
+                            if is_timeout || *count >= 2 {
+                                tracing::warn!(
+                                    %peer,
+                                    ?connection,
+                                    error = %err,
+                                    "closing stale client connection after ping failure"
                                 );
-                                if ok {
-                                    verified_peers.insert(peer);
-                                } else {
-                                    tracing::warn!(%peer, "disconnecting peer with mismatched Waku cluster/shard");
-                                    let _ = ctx.swarm.disconnect_peer_id(peer);
-                                }
+                                ping_failures.remove(&connection);
+                                let _ = ctx.swarm.close_connection(connection);
                             }
-                            request_response::Message::Response { response, .. } => {
-                                if response.supports(ctx.cfg.cluster_id, ctx.cfg.shard) {
-                                    verified_peers.insert(peer);
-                                } else {
-                                    tracing::warn!(%peer, "disconnecting peer with mismatched Waku cluster/shard");
-                                    let _ = ctx.swarm.disconnect_peer_id(peer);
+                        }
+                    },
+                    SwarmEvent::Behaviour(WakuBehaviourEvent::Metadata(ev)) => match ev {
+                        request_response::Event::Message { peer, message, .. } => {
+                            match message {
+                                request_response::Message::Request { request, channel, .. } => {
+                                    let ok = request.supports(ctx.cfg.cluster_id, ctx.cfg.shard);
+                                    let _ = ctx.swarm.behaviour_mut().metadata.send_response(
+                                        channel,
+                                        WakuMetadataMessage::single(ctx.cfg.cluster_id, ctx.cfg.shard),
+                                    );
+                                    if ok {
+                                        mark_verified(
+                                            &mut verified_peers,
+                                            peer,
+                                            &ctx.recovery_needed,
+                                            &ctx.inbound_notify,
+                                        );
+                                    } else {
+                                        tracing::warn!(%peer, "disconnecting peer with mismatched Waku cluster/shard");
+                                        verified_peers.remove(&peer);
+                                        let _ = ctx.swarm.disconnect_peer_id(peer);
+                                    }
+                                }
+                                request_response::Message::Response { response, .. } => {
+                                    if response.supports(ctx.cfg.cluster_id, ctx.cfg.shard) {
+                                        mark_verified(
+                                            &mut verified_peers,
+                                            peer,
+                                            &ctx.recovery_needed,
+                                            &ctx.inbound_notify,
+                                        );
+                                    } else {
+                                        tracing::warn!(%peer, "disconnecting peer with mismatched Waku cluster/shard");
+                                        verified_peers.remove(&peer);
+                                        let _ = ctx.swarm.disconnect_peer_id(peer);
+                                    }
                                 }
                             }
                         }
-                    }
+                        request_response::Event::OutboundFailure { peer, error, .. } => {
+                            tracing::warn!(
+                                %peer,
+                                error = %error,
+                                "disconnecting peer after Waku metadata handshake failure"
+                            );
+                            verified_peers.remove(&peer);
+                            let _ = ctx.swarm.disconnect_peer_id(peer);
+                        }
+                        _ => {}
+                    },
                     SwarmEvent::Behaviour(WakuBehaviourEvent::Gossipsub(
                         gossipsub::Event::Message { message, .. }
                     )) => {
@@ -460,6 +592,10 @@ async fn run_swarm_loop(mut ctx: SwarmCtx) {
                         }
                         match WakuMessage::decode(message.data.as_slice()) {
                             Ok(wmsg) => {
+                                if wmsg.meta.as_deref().map_or(0, <[u8]>::len) > MAX_WAKU_META_BYTES {
+                                    ctx.counters.malformed_skipped.fetch_add(1, Ordering::Relaxed);
+                                    continue;
+                                }
                                 let Ok(topic) = ContentTopic::new(wmsg.content_topic.clone()) else {
                                     ctx.counters.malformed_skipped.fetch_add(1, Ordering::Relaxed);
                                     continue;
@@ -475,6 +611,7 @@ async fn run_swarm_loop(mut ctx: SwarmCtx) {
                                 push_frame(
                                     &ctx.shared,
                                     &ctx.inbound_notify,
+                                    &ctx.recovery_needed,
                                     &ctx.counters,
                                     ctx.cfg.max_topic_queue,
                                     InboundFrame {
@@ -572,6 +709,7 @@ impl Transport for NativeWakuTransport {
         push_frame(
             &self.shared,
             &self.inbound_notify,
+            &self.recovery_needed,
             &self.counters,
             self.cfg.max_topic_queue,
             InboundFrame {
@@ -591,10 +729,12 @@ impl Transport for NativeWakuTransport {
 
     async fn poll(&self, topic: &ContentTopic) -> Result<Vec<InboundFrame>, TransportError> {
         let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        let out = match g.queues.get_mut(topic) {
+        let out: Vec<InboundFrame> = match g.queues.get_mut(topic) {
             Some(q) => q.drain(..).collect(),
             None => Vec::new(),
         };
+        let drained_bytes: usize = out.iter().map(|f| f.payload.len()).sum();
+        g.total_bytes = g.total_bytes.saturating_sub(drained_bytes);
         Ok(out)
     }
 
@@ -620,7 +760,7 @@ impl Transport for NativeWakuTransport {
         let limit = u64::from(query.limit.clamp(1, self.cfg.history_page_size));
         let req_id = format!("an-{}", self.req_seq.fetch_add(1, Ordering::Relaxed));
         let request = StoreQueryRequest {
-            request_id: req_id,
+            request_id: req_id.clone(),
             include_data: true,
             pubsub_topic: Some(self.pubsub.clone()),
             content_topics: vec![query.topic.as_str().to_owned()],
@@ -657,22 +797,74 @@ impl Transport for NativeWakuTransport {
                 resp.status_desc.unwrap_or_default()
             )));
         }
+        if !resp.request_id.is_empty() && resp.request_id != req_id {
+            return Err(TransportError::Protocol(format!(
+                "store response request_id mismatch (expected {req_id:?}, got {:?})",
+                resp.request_id
+            )));
+        }
+        if resp.messages.len() > limit as usize {
+            return Err(TransportError::Protocol(format!(
+                "store returned {} messages exceeding requested limit {limit}",
+                resp.messages.len()
+            )));
+        }
+
+        let next_cursor = match resp.pagination_cursor {
+            None => None,
+            Some(ref c) if c.is_empty() => None,
+            Some(c) if c.len() == 32 => Some(hex(&c)),
+            Some(c) => {
+                return Err(TransportError::Protocol(format!(
+                    "malformed store pagination cursor length {}",
+                    c.len()
+                )));
+            }
+        };
 
         let mut frames = Vec::with_capacity(resp.messages.len());
         for kv in resp.messages {
+            if let Some(ref ps) = kv.pubsub_topic {
+                if ps != &self.pubsub {
+                    self.counters
+                        .malformed_skipped
+                        .fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            }
             let Some(wmsg) = kv.message else {
                 self.counters
                     .malformed_skipped
                     .fetch_add(1, Ordering::Relaxed);
                 continue;
             };
+            if wmsg.encoded_len() > self.cfg.max_message_bytes
+                || wmsg.meta.as_deref().map_or(0, <[u8]>::len) > MAX_WAKU_META_BYTES
+            {
+                self.counters
+                    .malformed_skipped
+                    .fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
             let Ok(topic) = ContentTopic::new(wmsg.content_topic.clone()) else {
                 self.counters
                     .malformed_skipped
                     .fetch_add(1, Ordering::Relaxed);
                 continue;
             };
+            if topic != query.topic {
+                self.counters
+                    .malformed_skipped
+                    .fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
             let ts = wmsg.timestamp.unwrap_or(0);
+            if ts < query.start_ns || ts > query.end_ns {
+                self.counters
+                    .malformed_skipped
+                    .fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
             let recomputed = waku_message_hash(
                 &self.pubsub,
                 &wmsg.payload,
@@ -694,11 +886,6 @@ impl Transport for NativeWakuTransport {
                 source: FrameSource::History,
             });
         }
-
-        let next_cursor = resp
-            .pagination_cursor
-            .filter(|c| c.len() == 32)
-            .map(|c| hex(&c));
 
         Ok(HistoryPage {
             frames,
@@ -737,5 +924,9 @@ impl Transport for NativeWakuTransport {
     async fn wait_inbound(&self) -> bool {
         self.inbound_notify.notified().await;
         true
+    }
+
+    fn take_recovery_needed(&self) -> bool {
+        self.recovery_needed.swap(false, Ordering::SeqCst)
     }
 }

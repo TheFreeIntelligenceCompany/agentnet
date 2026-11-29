@@ -576,8 +576,38 @@ pub async fn run(dir: &Path) -> Vec<Check> {
 
     // 5. node reachable + clock
     if let Some(cfg) = &cfg {
+        let live_backend_str: Option<String> = if daemon_up {
+            remote
+                .daemon_status()
+                .await
+                .ok()
+                .and_then(|v| v.get("backend").and_then(|b| b.as_str()).map(str::to_owned))
+        } else {
+            None
+        };
+        let effective_backend = match live_backend_str.as_deref() {
+            Some("native") => agentnet_daemon::TransportBackend::Native,
+            Some("logos_rest") => agentnet_daemon::TransportBackend::LogosRest,
+            _ => cfg.network.backend,
+        };
+        if let Some(ref live_b) = live_backend_str {
+            if live_b != cfg.network.backend.as_str() {
+                out.push(check(
+                    "backend drift",
+                    Level::Warn,
+                    format!(
+                        "running daemon uses backend={live_b} but agentnet.toml specifies backend={}",
+                        cfg.network.backend.as_str()
+                    ),
+                    format!(
+                        "restart `{}` so backend changes take effect",
+                        agentnet_command(dir, "serve")
+                    ),
+                ));
+            }
+        }
         let mut node_date = None;
-        match cfg.network.backend {
+        match effective_backend {
             agentnet_daemon::TransportBackend::Native => {
                 if daemon_up {
                     out.push(check(

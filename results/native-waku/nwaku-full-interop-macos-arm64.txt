@@ -14,4 +14,3 @@ test native_rust_client_interoperates_with_real_nwaku_relay_and_store_v3 ... ok
 test nwaku_client_dials_native_rust_relay_and_queries_rust_store_v3 ... ok
 
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.49s
-

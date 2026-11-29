@@ -319,6 +319,17 @@ async fn wait_inbound_wakes_immediately_on_live_frame() {
     let topic_b = ContentTopic::new("/agentnet/1/inbox-wake/proto").unwrap();
     b.subscribe(&topic_b).await.unwrap();
 
+    // Case 0: initial verified-peer connection signals recovery_needed and wakes wait_inbound.
+    assert!(
+        b.take_recovery_needed(),
+        "initial verified peer connection should flag prompt history recovery"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), b.wait_inbound())
+            .await
+            .expect("initial recovery wakeup permit should resolve immediately")
+    );
+
     // Case 1: publish arrives while wait_inbound() is already awaiting.
     let waiter = tokio::spawn({
         let b_topic = topic_b.clone();
@@ -474,4 +485,145 @@ async fn wss_dial_initiates_tls_client_hello_and_fails_closed() {
         !client.status().await.ready,
         "wss client must fail closed when TLS handshake does not complete"
     );
+}
+
+#[tokio::test]
+async fn config_validation_rejects_ws_in_private_mode_wss_relay_and_zero_redial() {
+    let (_, pid) = generate_node_key();
+    let pid_s = pid.to_string();
+
+    // Private mode rejects /ws and /wss peers (TCP-only private stack).
+    for bad_peer in [
+        format!("/ip4/127.0.0.1/tcp/8000/ws/p2p/{pid_s}"),
+        format!("/ip4/10.0.0.5/tcp/8000/wss/p2p/{pid_s}"),
+    ] {
+        let cfg = NativeWakuConfig {
+            mode: NetworkMode::Private,
+            static_peers: vec![bad_peer.clone()],
+            ..Default::default()
+        };
+        assert!(
+            cfg.validate().is_err(),
+            "private mode must reject {bad_peer}"
+        );
+    }
+
+    // Private mode rejects wildcard 0.0.0.0 listen_addr.
+    let wildcard_cfg = NativeWakuConfig {
+        mode: NetworkMode::Private,
+        static_peers: vec![format!("/ip4/127.0.0.1/tcp/60000/p2p/{pid_s}")],
+        listen_addrs: vec!["/ip4/0.0.0.0/tcp/0".into()],
+        ..Default::default()
+    };
+    assert!(wildcard_cfg.validate().is_err());
+
+    // Zero redial_interval must be rejected before spawning swarm.
+    let zero_redial = NativeWakuConfig {
+        mode: NetworkMode::Private,
+        static_peers: vec![format!("/ip4/127.0.0.1/tcp/60000/p2p/{pid_s}")],
+        redial_interval: Duration::ZERO,
+        ..Default::default()
+    };
+    assert!(zero_redial.validate().is_err());
+
+    // Relay rejects /wss listen_addr (must listen on /ws behind TLS edge).
+    let wss_relay = NativeRelayConfig {
+        listen_addrs: vec!["/ip4/127.0.0.1/tcp/8443/wss".into()],
+        ..Default::default()
+    };
+    assert!(wss_relay.validate().is_err());
+
+    // Debug output redacts node_key_hex.
+    let (secret_hex, _) = generate_node_key();
+    let dbg_client = format!(
+        "{:?}",
+        NativeWakuConfig {
+            node_key_hex: Some(secret_hex.clone()),
+            ..Default::default()
+        }
+    );
+    assert!(!dbg_client.contains(&secret_hex));
+    let dbg_relay = format!(
+        "{:?}",
+        NativeRelayConfig {
+            node_key_hex: Some(secret_hex.clone()),
+            ..Default::default()
+        }
+    );
+    assert!(!dbg_relay.contains(&secret_hex));
+}
+
+#[tokio::test]
+async fn evicted_store_cursor_returns_error_not_empty_page() {
+    // Small capacity (3) so we can evict page 1's cursor anchor before page 2.
+    let relay = NativeWakuRelay::start(NativeRelayConfig {
+        listen_addrs: vec!["/ip4/127.0.0.1/tcp/0".into()],
+        retention_capacity: 3,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let relay_maddr = relay.multiaddrs()[0].clone();
+
+    let a = NativeWakuTransport::start(client_cfg(&relay_maddr))
+        .await
+        .unwrap();
+    wait_ready(&a, Duration::from_secs(10)).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let topic = ContentTopic::new("/agentnet/1/inbox-evict/proto").unwrap();
+    let mut min_ts = i64::MAX;
+    let mut max_ts = i64::MIN;
+    for i in 0..3u32 {
+        let rec = a
+            .publish(&topic, format!("msg-{i}").as_bytes())
+            .await
+            .unwrap();
+        min_ts = min_ts.min(rec.timestamp_ns);
+        max_ts = max_ts.max(rec.timestamp_ns);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Fetch page 1 (limit 1) -> gets msg-0 and a cursor pointing at msg-0.
+    let p1 = a
+        .history(&HistoryQuery {
+            topic: topic.clone(),
+            start_ns: min_ts - 5_000_000_000,
+            end_ns: max_ts + 5_000_000_000,
+            cursor: None,
+            limit: 1,
+        })
+        .await
+        .unwrap();
+    assert_eq!(p1.frames.len(), 1);
+    let evicted_cursor = p1.next_cursor.expect("expected continuation cursor");
+
+    // Publish 2 more messages so retention_capacity=3 evicts msg-0!
+    for i in 3..5u32 {
+        let rec = a
+            .publish(&topic, format!("msg-{i}").as_bytes())
+            .await
+            .unwrap();
+        max_ts = max_ts.max(rec.timestamp_ns);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Page 2 with the evicted cursor MUST fail with HistoryUnavailable (status 400),
+    // never returning an empty 200 page that would advance the client watermark.
+    let err = a
+        .history(&HistoryQuery {
+            topic,
+            start_ns: min_ts - 5_000_000_000,
+            end_ns: max_ts + 5_000_000_000,
+            cursor: Some(evicted_cursor),
+            limit: 2,
+        })
+        .await
+        .expect_err("evicted cursor must return error");
+    assert!(
+        matches!(err, TransportError::HistoryUnavailable(_)),
+        "expected HistoryUnavailable, got {err:?}"
+    );
+
+    relay.shutdown().await;
 }
