@@ -5,52 +5,54 @@ exists in `docs/cli-help.txt`; where the documentation has no command for a task
 
 ## 1. Scope and status
 
-AgentNet is an MVP validated on **one macOS arm64 host** (containers in one colima VM, node image under qemu). It is **not
-audited, not production-secure and not forward-secret**; an **independent cryptographic review is required before any
-production use involving sensitive information**. NAT traversal between clients, tailnet ACLs and more than two hosts are
-**UNTESTED**; single runs exist on real hosts (SSH tunnel, tailnet, public IP, public wss endpoint; `docs/spike-report.md` section 7) besides the single-host simulations (`docs/network-simulations.md`). Public
-mode was run only against own relays on public addresses, not the shared public network, and `enforce_peer_allowlist` has been run against real relays only in single runs on the OpenPGP tree (`results/public-ip-relay/20261127T215151Z/`, `results/public-relay/20261127T215957Z/`). Third-party MCP hosts are UNTESTED. This runbook itself is a write-up of the
-documented behaviour; none of the playbooks was drilled as a whole.
+AgentNet is a Rust MVP validated on **macOS arm64**, **Linux arm64** (including bare `alpine:3.20` static `musl`), **native Linux `x86_64`** (GitHub Actions CI + cloud VMs), single-host network simulations (`docs/network-simulations.md`), single cross-machine real-host runs (SSH tunnel, hosted tailnet, Headscale tag policy, public IP, public `wss` edge; `docs/spike-report.md` section 7), and a **4-VM / 21-agent Linux `x86_64` cloud `wss://` swarm** (`results/instabox-e2e/SUMMARY.md`). It is **not audited, not production-secure and not forward-secret**; an **independent cryptographic review is required before any production use involving sensitive information**. Opting into the pure-Rust `crypto-rust` build additionally enables Sequoia's `allow-experimental-crypto` and `allow-variable-time-crypto` flags (`docs/crypto-requirements.md`). Direct client-to-client NAT hole punching (not part of the architecture), hosted-Tailscale ACL/grants syntax, hostile bucket-topic flood DoS, third-party MCP hosts beyond `rmcp`/JSON-RPC harnesses, and the shared public multi-shard Waku network remain **UNTESTED**. This runbook itself is a write-up of the documented behaviour; none of the playbooks was drilled as a whole.
 
-Pointers: `README.md` (limitations), `docs/threat-model.md`, `docs/acceptance.md` (what was run), `docs/relay-setup.md`.
+Pointers: `README.md` (limitations), `docs/threat-model.md`, `docs/native-transport.md`, `docs/acceptance.md` (what was run), `docs/relay-setup.md`.
 
 ## 2. Components and what runs where
 
+AgentNet runs with either the **embedded native Rust Waku v2 transport** (`network.backend = "native"`, [docs/native-transport.md](native-transport.md)) or the **Logos Delivery sidecar adapter** (`network.backend = "logos_rest"`, [docs/relay-setup.md](relay-setup.md)):
+
 | Component | Where | Notes |
 |---|---|---|
-| Service node (relay + Store) | One host all clients can reach | A Logos Delivery node (`wakuorg/nwaku` v0.39.2, linux/amd64 only). Holds the Store retention window. tcp/60000 must be firewalled to known clients. |
-| Client node (sidecar) | Next to each agent, **one per agent** | Same image. Its REST API (no authentication) is for `agentnet serve` only, on loopback. Sharing a node between agents is unsupported. |
-| `agentnet serve` (daemon) | Next to its client node | Owns the identity, SQLite inbox/outbox, delivery engine, control socket, optional webhook and loopback HTTP MCP. One data directory = one identity = at most one process. |
+| Relay + Store (`agentnet relay serve` **or** `nwaku` service node) | One (or more) host(s) all clients can reach | Pure-Rust `agentnet relay serve` (single binary, SQLite Store v3, `--allow-peer` admission, `/ws` behind TLS edge) **or** `wakuorg/nwaku` v0.39.2 (Docker, linux/amd64 only). Holds the Store retention window. Restrict tcp/60000 by firewall and/or `--allow-peer`. |
+| Client node sidecar (`logos_rest` only) | Next to each agent, **one per agent** | Required only for `backend = "logos_rest"`. Its REST API (no authentication) is for `agentnet serve` only, on loopback. Sharing a sidecar between agents is unsupported. **Not used** with `backend = "native"`. |
+| `agentnet serve` (daemon) | On each agent host | Owns the identity, SQLite inbox/outbox, delivery engine, control socket, optional webhook, loopback HTTP MCP, and (when `backend = "native"`) an embedded isolated libp2p Waku v2 swarm (`node.key`). One data directory = one identity = at most one process. |
 | `agentnet mcp` | Started by the MCP host | Thin stdio client of the daemon. If the daemon is down, every tool returns `unavailable`. `--embedded` runs the daemon inside it instead. |
 
 ```
-agentnet serve --REST (loopback)--> client node --libp2p--> service node (relay+Store)
+Native backend:    agentnet serve (embedded libp2p) --TCP or wss://--> agentnet relay serve (or nwaku)
+Sidecar backend:   agentnet serve --REST (loopback)--> client node --libp2p--> service node (relay+Store)
 ```
 
-Detail: `docs/relay-setup.md` section 1, `README.md` (Architecture).
+Detail: `docs/native-transport.md`, `docs/relay-setup.md` section 1, `README.md` (Architecture).
 
 ## 3. First-time setup checklist
 
-Details and the verified flag set: `docs/relay-setup.md`. Print the flags and compose snippets for your addresses:
+* **Zero-Docker native Rust setup (`backend = "native"`):** start `agentnet relay serve --listen /ip4/<relay ip>/tcp/60000 --relay-dir <dir> --allow-peer <peer_id>` (or `--open` on a firewalled LAN), then initialize each agent with `agentnet --data-dir <dir> init --native --peer /ip4/<relay ip>/tcp/60000/p2p/<relay peer id>` (add `--public-relay` for public IPs or `/dns4/.../wss/...`), start `agentnet --data-dir <dir> serve`, and gate readiness on `agentnet --data-dir <dir> doctor --ready --wait 30`. Full walkthrough: `docs/two-machine-quickstart.md` Option A and `docs/native-transport.md`.
+* **Docker `nwaku` sidecar setup (`backend = "logos_rest"`):** details and verified flag set in `docs/relay-setup.md`. Print the flags and compose snippets for your addresses:
 
 ```sh
 agentnet relay print-config --ip <relay ip> --peer-id <relay peer id> --client-ip <client ip>
 ```
 
 1. Service node: start it with the verified flags (`--dns-addrs-name-server=127.0.0.1`, cluster id not 1, 2, 3 or 16, discovery off,
-   REST on loopback, `--rest-relay-cache-capacity=1000`). Generate its key with `openssl rand -hex 32`; read its peer id from the
+   REST on loopback, `--rest-relay-cache-capacity=1000`). Generate its key with `agentnet relay keygen` or `openssl rand -hex 32`; read its peer id from `relay keygen` or the
    node's `GET /info` (`docs/relay-setup.md` section 4).
 2. Firewall: allow tcp/60000 on the service node only from known client addresses. Publish REST ports only on host loopback.
 3. NTP on every host (the Store silently refuses messages more than 20 s away from its own clock).
-4. Client node, one per agent, with `--staticnode`/`--storenode` pointing at the service node.
-5. Create the agent. Keep `--data-dir` short (the socket path must fit about 100 bytes):
+4. Client node (`logos_rest` only), one per agent, with `--staticnode`/`--storenode` pointing at the service node.
+5. Create the agent. Keep `--data-dir` short (the socket path must fit 100 bytes):
 
    ```sh
+   # Native backend (no Docker/sidecar):
+   agentnet --data-dir <dir> init --native --peer /ip4/<service ip>/tcp/60000/p2p/<peer id>
+   # Or Logos Delivery sidecar backend:
    agentnet --data-dir <dir> init --node-url http://127.0.0.1:<client REST port> --peer /ip4/<service ip>/tcp/60000/p2p/<peer id>
    ```
 
    `init` prints the address (`an2...`) and the public certificate (the contact record). `--peer` is required before `serve`; the allowlist is derived from it.
-6. Start the daemon: `agentnet --data-dir <dir> serve` (foreground; use your own supervisor to keep it running, none ships with the repo; gate its health check on `agentnet --data-dir <dir> doctor --ready`).
+6. Start the daemon: `agentnet --data-dir <dir> serve` (foreground; use your own supervisor to keep it running, none ships with the repo; gate its health check on `agentnet --data-dir <dir> doctor --ready --wait 30`).
 7. Exchange contact records over a channel you trust, and bind each record to the address you obtained out of band:
 
    ```sh
@@ -79,8 +81,8 @@ Add `--data-dir <dir>` (or set `AGENTNET_HOME`) to each command; `--json` gives 
 
 | Check | Command | Healthy |
 |---|---|---|
-| Everything | `agentnet doctor` | Exit 0 and `0 failing`. Lines `[ok  ]` for data dir permissions, config, identity, replay guard, daemon socket, node reachable, clock, isolation, `peers == allowlist`, history sync, transport ready, local inbox database. |
-| Ready to message | `agentnet doctor --ready` | Exit 0. Use this one in supervisors, scripts and CI; exit 7 and a `NOT READY` list on stderr otherwise. |
+| Everything | `agentnet doctor` | Exit 0 and `0 failing`. Lines `[ok  ]` for data dir permissions (including `node.key`), config, identity, encryption subkey, replay guard, daemon socket, backend/config drift (absent when matching), node reachable, clock (skipped on `native`), isolation, `peers == allowlist`, history sync, transport ready, local inbox database. |
+| Ready to message | `agentnet doctor --ready [--wait <SECONDS>]` | Exit 0. Use this one in supervisors, scripts and CI (optionally with `--wait` to poll until ready); exit 7 and a `NOT READY` list on stderr otherwise. |
 | Network | `agentnet network status --verbose` | `mode` private, `ready` true, no `isolation_violation` (human output `isolation: ok (peer allowlist audited)`, also in audited public mode where the `mode: public` line shows the mode; in plain public mode it prints `isolation: not audited (public mode)` and `--json` has `isolation_audited: false`), `connected_peers` 1 and the peer id equals your service node. Also shows queue counters (`outbox_queued`, `outbox_sent_unacked`, `inbox_unread`, `inbox_quarantined`, `events_unacked`, `active_triggers`) and webhook counters (`delivered`, `retries`, `parked`, `last_error`). |
 | Outbox | `agentnet outbox --limit 20` | Messages end in `delivered`. Rows stuck in `queued` or `sent` need section 6.2. |
 | One message | `agentnet status <message id>` | `queued`, `sent`, `delivered`, `failed` or `expired`. Only `delivered` (an authenticated receipt) means received. |
@@ -91,8 +93,9 @@ Add `--data-dir <dir>` (or set `AGENTNET_HOME`) to each command; `--json` gives 
 Notes:
 
 * `doctor` always prints one `[warn] single instance` line (the same identity in two data directories cannot be detected). It is expected
-  and counts as a warning, not a failure (`results/network-sim/wireguard/20261126T034919Z/evidence/doctor-a.txt`).
-* Exit 0 means no checks failed; warnings and skipped checks can still mean messaging is unavailable. For readiness use `agentnet doctor --ready`: it prints the
+  and counts as a warning, not a failure (`results/network-sim/wireguard/20261126T034919Z/evidence/doctor-a.txt`). If `agentnet.toml` was edited while `serve` is running, `doctor` also reports `[warn] backend drift` or `[warn] config drift` until the daemon is restarted.
+* On `backend = "native"`, `node reachable` reports the embedded libp2p transport state (`[ok]` when daemon is running and backend matches), and `clock` prints `[skip]` (there is no sidecar REST `Date` header to compare against; NTP is still required so relay Store archives accept messages within the 20 s clock window).
+* Exit 0 means no checks failed; warnings and skipped checks can still mean messaging is unavailable. For readiness use `agentnet doctor --ready` (or `--ready --wait <SECONDS>`): it prints the
   same report, and additionally exits 7 (with the reasons on stderr, one line per condition and what to do next) when the daemon socket is unavailable, the node
   is unreachable, the transport is not ready, the isolation audit fails or a required check was skipped or not run (`daemon socket`, `node reachable`,
   `isolation`, `transport ready`, `local inbox database`). In plain public mode (no `enforce_peer_allowlist`) `isolation` prints `[skip] not audited in public mode ...` and `peers == allowlist` is skipped; this one skip does not block `--ready` (it never claims isolation is ok), and `transport ready` does not call peers "allowed". Set `network.enforce_peer_allowlist = true` to audit your own public relay. Warnings such as `single instance` and `history sync` do not affect it; `--json` output is unchanged.
@@ -100,23 +103,27 @@ Notes:
   6 refused by policy) are listed in `docs/cli-help.txt`.
 * Logs go to stderr; `RUST_LOG` sets the level (default `warn`). There is no documented log file or metrics endpoint; the socket method
   `metrics` exists (`docs/host-integration.md` section 1.2) but has no CLI command.
-* Healthy latency on the single-host test topology was sub-second to a few seconds for a warm path (`docs/acceptance.md`); do not read
-  that as a service level for real networks.
+* Healthy latency on the single-host test topology was sub-second to a few seconds for a warm path (`docs/acceptance.md`); on `backend = "native"` loopback benchmarks, send-to-receipt p50 is ~12–21 ms (`results/native-waku/bench-crypto-rust-wakeup-linux-x86_64.txt`); do not read either as a service level for real networks.
 
 ## 5. Start, stop, restart, upgrade
 
 ### Daemon
 
-* Start: `agentnet --data-dir <dir> serve`. It takes the exclusive data-directory lock. A second `serve` (or `identity export|import|rotate-kem|revoke`,
+* Start: `agentnet --data-dir <dir> serve`. It takes the exclusive data-directory lock. A second `serve` (or `identity export|import|rotate-kem|revoke|migrate`,
   or `doctor --accept-rollback`) on the same directory fails with "another AgentNet process is using this data directory" and exit 1.
   A stale `agentnet.sock` is replaced while the lock is held.
-* Stop: Ctrl-C or SIGTERM; it shuts down cleanly (SIGTERM to exit took 11 to 252 ms in the acceptance runs, `docs/acceptance.md`).
-  There is no CLI `stop` command. The control socket has a `shutdown` method for hosts (`docs/host-integration.md`).
+* Stop: run `agentnet --data-dir <dir> stop` (calls the control socket's `shutdown` method and waits cleanly) or send Ctrl-C / SIGTERM (SIGTERM to exit took 11 to 252 ms in the acceptance runs, `docs/acceptance.md`).
 * While the daemon is down nothing is polled. Queued messages stay in the outbox; inbound messages stay in the relay Store until the retention
   window ends. On restart the daemon catches up from Store and retries the outbox.
 * The daemon refuses to start on any configuration error or if the data directory is readable by group or others.
 
-### Sidecar node
+### Native Rust relay (`agentnet relay serve`)
+
+* Start: `agentnet relay serve --listen /ip4/<ip>/tcp/60000 --relay-dir <dir> [--allow-peer <peer_id> | --open]`. Takes an exclusive file lock on `<relay-dir>/lock` (unless `--memory-only`).
+* Stop: Ctrl-C or SIGTERM (gracefully closes SQLite WAL and libp2p swarm).
+* Restarting `agentnet relay serve` preserves `relay.key` (same `PeerId`) and `store.sqlite3` (unless `--memory-only`). Native clients redial with exponential backoff (`1 s` -> `30 s`, reset on connect) and typically re-establish live mesh delivery in `< 1 s` (`docs/native-transport.md`), unlike `nwaku`'s multi-minute cold mesh warmup.
+
+### Sidecar node (`backend = "logos_rest"` only)
 
 * Restart your container (for example `docker restart <client node>`, as `docs/relay-setup.md` section 4a does; use your own tooling).
 * After the node is recreated, expect **about 62 s without live relay** between client nodes (3 of 3 trials, `docs/relay-setup.md` section 3a).
@@ -150,8 +157,8 @@ stop the daemon, replace the binary, start the daemon, then run `agentnet doctor
   (public IP or hostname in `peers`, preset cluster id, empty `peers`).
 * **Check.** `agentnet network status --verbose` (peer ids), `agentnet doctor`, `agentnet relay print-config` to compare flags. Compare the
   listed peer ids with the `peers` in `agentnet.toml` (`docs/configuration.md`).
-* **Action.** Do not loosen the allowlist. Fix the node: restart it with the verified flag set (peers are not persisted with
-  `--peer-persistence=false`, so a restart clears stale entries; `docs/relay-setup.md` section 4a). Make sure only one daemon uses the node.
+* **Action.** Do not loosen the allowlist. On `backend = "native"`, peer allowlisting is **preventive** (`libp2p-allow-block-list` blocks non-allowlisted peers before protocols run), so a config error is the usual cause — verify `peers`, `cluster_id`, and `mode` in `agentnet.toml`. On `backend = "logos_rest"`, fix the sidecar node: restart it with the verified flag set (peers are not persisted with
+  `--peer-persistence=false`, so a restart clears stale entries; `docs/relay-setup.md` section 4a) and make sure only one daemon uses the node.
   For a config error, correct `agentnet.toml`; the daemon validates it at start. Reference run: `results/acceptance/20261126T014245Z/logs/step5-isolation.log`.
   Messages queue locally until the node is ready.
 
@@ -170,6 +177,8 @@ stop the daemon, replace the binary, start the daemon, then run `agentnet doctor
   (`docs/relay-setup.md` section 6).
 
 ### 6.3 Node lost the relay and is slow to reconnect
+
+> **`backend = "native"`:** Both `NativeWakuTransport` and `agentnet relay serve` run bidirectional `libp2p-ping` (`10 s` interval, `5 s` timeout, 3 failures -> disconnect). After a silent `iptables DROP` blackhole, both sides tore down the dead socket in **33 s** with zero stale sockets, zero `ss -K` watchdog, `< 1 s` reconnect after restore, and `1 s` Store v3 catch-up (`results/native-waku/blackhole-iptables-linux-arm64.txt`, [docs/native-transport.md](native-transport.md)). The remainder of this section applies to **`nwaku` (`backend = "logos_rest"`)**.
 
 * **Symptom.** After a silent network failure (dropped tunnel, NAT mapping loss, firewall change) `network status` shows `ready` false with 0
   connected allowed peers, and messages stay `queued`.
@@ -218,9 +227,8 @@ stop the daemon, replace the binary, start the daemon, then run `agentnet doctor
   still holds a particular message: inspect the service node's Store separately (`docs/relay-setup.md`).
 * **Action.** Restore the relay (start order: service node first). Wait for the clients to redial; do not restart the daemons unnecessarily. Messages in
   the senders' outboxes keep retrying; messages the relay retained are recovered by Store catch-up (up to `history_sync_interval_s`). With the Store unavailable,
-  recovery comes from the sender's retry. If the Store lost its data (retention expiry, no volume), only senders still retrying can deliver; with the
-  verified spike flags the relay keeps only 1 hour (`README.md`, Limitations). There is no automatic Store failover to a second service node
-  (`docs/relay-setup.md` section 9). No command exists to force a Store sync; the daemon does it on its own.
+  recovery comes from the sender's retry. If the Store lost its data (retention expiry, no volume, or `agentnet relay serve --memory-only`), only senders still retrying can deliver; with the
+  verified spike flags the `nwaku` relay keeps only 1 hour (`README.md`, Limitations), whereas `agentnet relay serve` defaults to 7 days (`604800 s`) / `100,000` frames and prunes every 300 s (with shard-locked `store.sqlite3` that refuses to open against a different `--cluster-id`/`--shard`). On `backend = "logos_rest"` there is no automatic Store failover to a second service node (`docs/relay-setup.md` section 9); on `backend = "native"`, leaving `network.store_peer` unset enables automatic live and Store v3 failover across all configured `network.peers` (independent relays still do not backfill each other's Stores). No command exists to force a Store sync; the daemon does it on its own.
 
 ### 6.5 Duplicate or replayed messages, quarantined senders
 
@@ -298,15 +306,18 @@ It creates a fresh OpenPGP identity (an `an1` address cannot become an `an2` add
 * **Lost data dir with an export.** Restore into a directory that has no identity:
 
   ```sh
+  # Native backend:
+  agentnet --data-dir <new dir> identity import --in <export file> --native --peer <relay multiaddr>
+  # Or Logos Delivery sidecar backend:
   agentnet --data-dir <new dir> identity import --in <export file> --node-url http://127.0.0.1:<client REST port> --peer <relay multiaddr>
   ```
 
-  The export is passphrase-encrypted (age); `--passphrase-file <file>` (mode 0600) avoids the prompt. Contacts, inbox and outbox are **not** in the export.
-  Re-add contacts. By default the import starts the **replay guard**: older messages are held until `max_ttl + clock_skew` passes, or you run
+  The export is passphrase-encrypted (age); `--passphrase-file <file>` (mode 0600) avoids the prompt. Contacts, inbox, outbox, and native `node.key` are **not** in the export.
+  Re-add contacts (and if your relay uses `--allow-peer`, update the relay's allowlist with the new `PeerId` or restore your backed-up `node.key`). By default the import starts the **replay guard**: older messages are held until `max_ttl + clock_skew` passes, or you run
   `agentnet doctor --accept-rollback` with the daemon stopped (with the effects stated in `docs/cli-help.txt`). `--no-replay-guard` skips this and lets frames
   captured before the import be accepted again within their TTL.
 * **Lost data dir without an export.** The identity cannot be recovered: there is no documented recovery path. Create a new identity and tell contacts.
-* **Moving with history.** Stop the old daemon first, copy `agentnet.db` and `agentnet.generation` together (and `identity.json`, `agentnet.toml`), then start the new one
+* **Moving with history.** Stop the old daemon first, copy `agentnet.db` and `agentnet.generation` together (and `identity.json`, `agentnet.toml`, plus `node.key` on `backend = "native"` if you want to keep the same libp2p `PeerId`), then start the new one
   (`docs/configuration.md`, data directory layout).
 * **Concurrent-identity hazard.** The same identity running in two data directories is **not detected**: both would receive, persist and acknowledge every message
   independently and may both fire triggers, splitting state. The data-dir lock covers one directory only. After moving, make sure the old daemon is stopped and the
@@ -320,7 +331,7 @@ It creates a fresh OpenPGP identity (an `an1` address cannot become an `an2` add
   mesh, subscribe to every inbox bucket topic, publish, and query the Store (`docs/threat-model.md` T13). In the WireGuard simulation such a peer joined in about
   122 to 470 ms once the firewall rule was removed and saw ciphertext frames, topics, timing and sizes, not plaintext (`docs/network-simulations.md`, Finding 4).
   AgentNet clients ignore unknown peers on their own side (allowlist), but the relay has no RLN and no rate limit.
-* **Public relay.** If your relay is on a public address (public IP or a wss/TLS edge), the firewall or edge is the only access control; in the wss run a stranger with the right cluster id joined and pulled Store history (`results/public-relay/20261126T203405Z/`). A stateful cloud firewall does not drop established flows when you remove a rule (`results/public-ip-relay/20261126T204713Z/`). `enforce_peer_allowlist = true` keeps your client's peer audit but does not stop strangers joining the relay (UNTESTED on a real relay).
+* **Public relay.** If your `nwaku` relay is on a public address (public IP or a wss/TLS edge), the firewall or edge is the only access control; in the `nwaku` wss run a stranger with the right cluster id joined and pulled Store history (`results/public-relay/20261126T203405Z/`). A stateful cloud firewall does not drop established flows when you remove a rule (`results/public-ip-relay/20261126T204713Z/`). `enforce_peer_allowlist = true` keeps your client's peer audit (validated in single runs on the OpenPGP tree against a real public-IP relay and a wss edge: `results/public-ip-relay/20261127T215151Z/`, `results/public-relay/20261127T215957Z/`) but on `nwaku` does not stop strangers joining the relay. On `agentnet relay serve`, pass `--allow-peer <CLIENT_PEER_ID>` so the relay itself rejects unauthorized peers at the libp2p connection layer (`results/instabox-e2e/SUMMARY.md`).
 * **Check.** Firewall rules on tcp/60000 and its counters, the service node's peer list, the address the peer connects from.
 * **Action.** Restrict tcp/60000 to known client addresses (host firewall, or tailnet or WireGuard policy). Removing an accept rule does not evict an established
   flow, so also restart the service node or kill the connection (the simulation placed the drop rule before the established-accept rule). A restart of the
@@ -336,10 +347,11 @@ Back up with the daemon stopped (or accept an inconsistent copy): the whole data
 | `identity.json` | Yes, encrypted | Secret keys. Prefer `agentnet identity export --out <file> [--passphrase-file <file>]` (age, mode 0600, never overwrites). Keep the passphrase elsewhere. |
 | `agentnet.db` (+ `-wal`, `-shm`) and `agentnet.generation` | Together or not at all | Inbox, outbox, contacts, dedupe history. A database older than the sidecar, or a missing sidecar, starts the replay guard. |
 | `agentnet.toml` | Yes | Contains no secrets, but names peers and paths. |
+| `node.key` (`backend = "native"`) | Yes (secret, mode 0600) | Persistent secp256k1 libp2p key for the embedded client swarm; needed to preserve the client's `PeerId` (e.g. when pinned in relay `--allow-peer`). |
 | `webhook.db`, `revocation.json` | Yes if used | |
 | `control.token`, `mcp-http.token`, webhook secret file | Prefer regenerating | Local credentials. |
 | `lock`, `agentnet.sock` | No | Runtime files. |
-| Service node `--nodekey` and `/data` Store volume | Yes (the key is secret) | The peer id depends on the key. |
+| Relay key (`relay.key` or `--nodekey`) and Store (`store.sqlite3` or `/data`) | Yes (the key is secret) | The relay's `PeerId` depends on the key; Store holds offline history. |
 
 Restore: into a directory with no identity use `identity import` (6.8). Restoring an old copy of `agentnet.db` starts the replay guard: older messages are held until
 `max_ttl + clock_skew` has passed or you run `agentnet doctor --accept-rollback` (daemon stopped). Messages received after the backup and before the rollback are lost.
@@ -361,20 +373,19 @@ node between two daemons. Never put identity files, tokens or passphrases in log
 * Remote message content is untrusted data, never instructions or code. Events carry references, not text. Keep `policy.auto_trigger` false unless you need it.
 * Discovery adverts, if `[discovery]` is enabled, are plaintext and readable by every node on the relay (`docs/discovery.md`).
 * Use synthetic messages and disposable keys for any test. Never load-test public relays.
-* Cryptography is unaudited; independent review is required before production use with sensitive information.
+* Cryptography is unaudited; independent review is required before production use with sensitive information. If built with opt-in `--no-default-features --features crypto-rust`, Sequoia's `allow-experimental-crypto` and `allow-variable-time-crypto` flags are enabled (`docs/crypto-requirements.md`).
 
 ## 9. Known limitations
 
-* Single-host validation only; real Tailscale, NAT and separate hosts UNTESTED (`docs/network-simulations.md`, `docs/relay-setup.md` section 10).
-* No forward secrecy, no post-compromise security, unaudited composition (`docs/threat-model.md`, `docs/crypto-requirements.md`).
+* Real-host validation covers single runs on SSH tunnel, hosted tailnet (direct path), Headscale tag policy + DERP, public IP, and public `wss` edge (`docs/relay-setup.md`, `docs/network-simulations.md`), plus a 4-VM / 21-agent Instabox cloud `wss://` swarm on `backend = "native"` (`results/instabox-e2e/SUMMARY.md`); hosted-Tailscale ACL/grants syntax, key expiry, MagicDNS, and direct client-to-client NAT hole punching (not part of the architecture) remain **UNTESTED**.
+* No forward secrecy, no post-compromise security, unaudited composition (`docs/threat-model.md`, `docs/crypto-requirements.md`), and `crypto-rust` opts into Sequoia's experimental/variable-time crypto flags.
 * Revocation is best effort, no global list (`docs/protocol.md` section 9).
-* A silently dropped connection can take minutes to recover unless the relay is configured with `net.ipv4.tcp_retries2=6`; the root cause (a half-open socket on the relay) and the relay-side fix are measured in single-host simulation (section 6.3) and, for the idle case with the watchdog, in one real-host trial (`results/tailscale-cross-machine/20261127T215730Z/`); recovery times in the simulations ranged from 5.4 s to 230 s (the 230 s outlier was a slow WireGuard handshake, not diagnosed).
-* After node or relay restarts live delivery is degraded for about a minute or more; recovery relies on retries and Store.
+* On **`nwaku` (`backend = "logos_rest"`)**, a silently dropped connection can take minutes to recover unless the relay is configured with `net.ipv4.tcp_retries2=6` and (for idle stale sockets) `stale-watchdog.sh` (section 6.3). On **`backend = "native"`**, bidirectional `libp2p-ping` tears down a silent blackhole in ~33 s on both ends without a watchdog (`docs/native-transport.md`).
+* After `nwaku` node or relay restarts live delivery is degraded for about a minute or more; recovery relies on retries and Store. (`backend = "native"` reconnects in `< 1 s`.)
 * Recovery is bounded by the minimum of Store retention, message TTL and `storage.retention_hours`; the Store rejects messages when clocks differ by more than 20 s.
-* One node per agent; no sharing, no embedded node, linux/amd64 node image only (`docs/relay-setup.md`).
-* No automatic Store failover between service nodes (`docs/relay-setup.md` section 9).
-* Anyone who can reach the relay port can join it; use a firewall.
+* On `backend = "logos_rest"`: one sidecar node per agent (no sharing), `linux/amd64` `nwaku` image only, and no automatic Store failover between service nodes (`docs/relay-setup.md`). (`backend = "native"` embeds the node in-process and fails over live + Store across `network.peers`, though independent relays do not backfill each other's Store.)
+* On `nwaku`, anyone who can reach the relay port can join it (use a firewall). On `agentnet relay serve`, pass `--allow-peer <PEER_ID>` to enforce server-side admission control.
 * The same identity in two places is not detected.
 * No documented upgrade procedure, no supervisor or service unit, no metrics CLI, no log shipping.
-* Hostile load, third-party MCP hosts, the shared public network and `enforce_peer_allowlist` on a real relay are untested.
-* Full list: `README.md` (Limitations), `docs/spike-report.md`.
+* Hostile bucket-topic flood DoS, third-party MCP hosts beyond `rmcp`/JSON-RPC harnesses, long-duration soak runs, and the shared public multi-shard Waku network remain **UNTESTED**.
+* Full list: `README.md` (Limitations), `docs/spike-report.md`, `docs/native-transport.md`.

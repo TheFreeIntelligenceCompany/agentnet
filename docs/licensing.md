@@ -13,9 +13,9 @@ AgentNet's own source is **MIT** (`LICENSE`, `license = "MIT"` in `Cargo.toml`).
 so the repository's source licence is unaffected by them. A distributed **binary** is a different object: Cargo links Rust dependencies
 statically, so the `agentnet` binary contains Sequoia's code. Its licence is the one that matters in section 2.
 
-What the binary links (macOS arm64 debug build, `otool -L target/debug/agentnet`): `libssl.3.dylib` and `libcrypto.3.dylib` (OpenSSL 3,
-dynamic), `Security.framework`, `CoreFoundation.framework`, `libiconv`, `libSystem`. Everything else, including `sequoia-openpgp`,
-`buffered-reader`, `ossl`/`openssl-sys` bindings, SQLite (bundled C source) and `ring`, is compiled in.
+What the binary links depends on the Cargo feature:
+* **Default (`crypto-openssl`):** dynamically links OpenSSL 3 (`libssl.3.dylib` / `libcrypto.3.dylib` on macOS; `libssl.so.3` / `libcrypto.so.3` on Linux, verified on Linux arm64 and x86_64 CI) plus OS frameworks/libc; `sequoia-openpgp`, `buffered-reader`, `ossl`/`openssl-sys`, bundled SQLite, `libp2p`, and `ring` are compiled in.
+* **Opt-in zero-OpenSSL (`--no-default-features --features crypto-rust`):** OpenSSL 3 is **not linked** at all (enforced by CI `pure-rust` and `static-musl`). When built for `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`, the output is a 100% static binary (zero `PT_INTERP`, zero `DT_NEEDED`) that statically links **musl libc** (MIT) along with `sequoia-openpgp`, `buffered-reader`, bundled SQLite, `libp2p`, and `ring`. Because `sequoia-openpgp` and `buffered-reader` (`LGPL-2.0-or-later`) are still statically linked, **all Section 2 LGPL obligations apply equally to `crypto-rust` and static-musl binaries** (rebuild recipe: `cargo build --release --locked --no-default-features --features crypto-rust`), and static-musl releases must also include musl libc's MIT notice (a statically bundled libc is not covered by the LGPL Section 6 "major OS component" exception).
 
 ## 2. LGPL-2.0-or-later: `sequoia-openpgp 2.5.0` and `buffered-reader 1.4.1`
 
@@ -90,12 +90,9 @@ on which the executable runs, unless that component itself accompanies the execu
 `cargo deny check licenses` and is re-reviewed. The `openssl-sys` ban is lifted only for the direct dependents `ossl` and
 `sequoia-openpgp`. `cargo deny check`: advisories ok, bans ok, licenses ok, sources ok (`results/adr0004/cargo-deny.txt`).
 
-## 3. OpenSSL 3
+## 3. OpenSSL 3 (default `crypto-openssl` builds only)
 
-`openssl-sys 0.9.118` (MIT) and `ossl 1.5.5` (Apache-2.0) are Rust bindings. The OpenSSL library itself is a system library, linked
-**dynamically** (macOS check above; Linux: `libssl.so.3`, UNTESTED here). OpenSSL 3.x is licensed under the **Apache License 2.0**
-(`LICENSE.txt` of the installation used: "Apache License, Version 2.0, January 2004"; the version used for the local build was
-OpenSSL 3.6.4).
+`openssl-sys 0.9.118` (MIT) and `ossl 1.5.5` (Apache-2.0) are Rust bindings used only under the default `crypto-openssl` feature (absent in `--no-default-features --features crypto-rust` builds). The OpenSSL library itself is a system library, linked **dynamically** (macOS: `libssl.3.dylib`; Linux: `libssl.so.3`, verified on Linux arm64 and x86_64). OpenSSL 3.x is licensed under the **Apache License 2.0** (`LICENSE.txt` of the installation used: "Apache License, Version 2.0, January 2004"; local macOS build used OpenSSL 3.6.4).
 
 * If the release does **not** include OpenSSL (the user installs `libssl3`/Homebrew `openssl@3`): state the requirement in the
   release notes; no OpenSSL licence text is required from us because we do not redistribute it.
@@ -114,12 +111,14 @@ Counts and expressions: `docs/dependency-audit.md`. In short: almost everything 
 | Component | Licence (as declared in its manifest) | Note |
 |---|---|---|
 | SQLite (bundled by `libsqlite3-sys 0.40.0`, SQLite 3.54.1) | wrapper `MIT`; the SQLite source states "The author disclaims copyright to this source code" with a blessing (read in `sqlite3/sqlite3.c`) | public-domain dedication |
-| `ring 0.17.14` (rustls) | `Apache-2.0 AND ISC`; its tree also has `LICENSE-BoringSSL`, `LICENSE-other-bits` | include in notices |
+| `ring 0.17.14` (`rustls` in `reqwest`/`libp2p-websocket`, and `snow` in `libp2p-noise`) | `Apache-2.0 AND ISC`; its tree also has `LICENSE-BoringSSL`, `LICENSE-other-bits` | include in notices |
+| `libp2p 0.57.1`, `libp2p-allow-block-list 0.7.0`, `prost 0.14.6` (`waku-native`) | `MIT` / `Apache-2.0` | permissive |
 | `webpki-roots` | `CDLA-Permissive-2.0` | Mozilla root certificate data |
 | `age 0.11.5` | `MIT OR Apache-2.0` | passphrase-encrypted identity export only (age v1 scrypt) |
+| `musl` libc (static `*-unknown-linux-musl` builds only) | `MIT` | include MIT notice when distributing static musl binaries |
 | `bindgen`, `clang-sys`, `lalrpop` ... | build-time only, not linked | permissive; not in the binary |
 | `Unicode-3.0` crates | data tables | include licence text |
-| `OR LGPL-2.1-or-later`, `OR GPL-2.0-only` alternatives (3 crates) | dual-licensed with a permissive option | the permissive option is the one used |
+| `self_cell 1.3.0` (`Apache-2.0 OR GPL-2.0-only`, 1 active Unix crate) | dual-licensed with a permissive option | the Apache-2.0 option is the one used |
 
 The rPGP crates used by the interoperability test (`pgp`, `rpgpie`, `tests/interop-rpgp`) are **not** linked into the shipped
 binary (workspace-excluded crate) and are `MIT OR Apache-2.0`.
@@ -127,14 +126,12 @@ binary (workspace-excluded crate) and are `MIT OR Apache-2.0`.
 ## 5. Release checklist (to be satisfied before any binary is distributed)
 
 1. Repository holder's approval to publish (AGENTS.md).
-2. Build with `cargo build --release --locked` from a tagged commit; record the commit hash, OS, architecture and the OpenSSL version.
+2. Build with `cargo build --release --locked` (or `--no-default-features --features crypto-rust` / `--target x86_64-unknown-linux-musl` for static musl) from a tagged commit; record the commit hash, OS, architecture, crypto backend, and (for `crypto-openssl`) the OpenSSL version.
 3. Ship in the release: the binary; `LICENSE` (MIT); `THIRD-PARTY-NOTICES.md`; the LGPL text (copy of
-   `sequoia-openpgp-2.5.0/LICENSE.txt`); licence texts for any other bundled component (and the Apache-2.0 text plus attributions
-   if OpenSSL itself is bundled); the AgentNet source reference (public repository URL, tag and commit); the build instructions
-   (README prerequisites: OpenSSL 3 headers, libclang, pkg-config; `OPENSSL_DIR`).
+   `sequoia-openpgp-2.5.0/LICENSE.txt`); licence texts for any other bundled component (Apache-2.0 + attributions if OpenSSL is bundled; musl MIT notice for static musl binaries); the AgentNet source reference (public repository URL, tag and commit); and the matching build instructions (`README.md`).
 4. State in the release notes: that Sequoia (LGPL-2.0-or-later) is linked, where its source is, and how to rebuild with a modified
    Sequoia (section 2.2 step 2); how to obtain the source (designated place) and for how long it will stay available.
-5. Run `cargo deny check` (expect `ok` for all four) and attach the output; regenerate the licence list if `Cargo.lock` changed
+5. Run `cargo deny check --all-features --locked` (expect `ok` for all four) and attach the output; regenerate the licence list if `Cargo.lock` changed
    (`docs/dependency-audit.md`), and review any new advisory against `sequoia-openpgp`/`buffered-reader` before tagging.
 6. Do not add terms that restrict modification or reverse engineering of the binary. Do not describe the product as audited.
 7. Container images: apply the same list to every layer that contains OpenSSL or other copyleft components.

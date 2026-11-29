@@ -55,8 +55,7 @@ pub struct LogosRestConfig {
     /// Only valid with `mode = public`: keep the peer-id allowlist audit for a
     /// user-owned relay on a public address. Peers may then be public IPs or
     /// dns4/dns6 names (tcp, optional tls/ws/wss, one /p2p/ id, no relay hops).
-    /// Private mode always audits and rejects this flag. UNTESTED against a
-    /// real public relay.
+    /// Private mode always audits and rejects this flag.
     pub enforce_peer_allowlist: bool,
 }
 

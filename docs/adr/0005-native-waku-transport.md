@@ -18,18 +18,18 @@ ADR 0001 selected a separately running Logos Delivery (`wakuorg/nwaku` v0.39.2) 
 
 Add an opt-in pure-Rust `waku-native` transport backend (`crates/transport/src/waku_native/`) using `rust-libp2p` (`0.57.1`) and `prost` (`0.14.6`), implementing the Waku v2 wire protocols directly inside the `agentnet` binary:
 
-1. **Transport & Security:** TCP + Noise XX + Yamux + Identify (`/ipfs/id/1.0.0`) + active Ping (`/ipfs/ping/1.0.0`).
-   - In **private mode**, `libp2p-dns` is omitted from the transport stack entirely (zero DNS egress by construction).
+1. **Transport & Security:** TCP + Noise XX + Yamux + Identify (`/ipfs/id/1.0.0`, `with_cache_size(0)` so remote addresses cannot steer private clients toward public IPs) + active Ping (`/ipfs/ping/1.0.0`).
+   - In **private mode**, `libp2p-dns` and `libp2p-websocket` are omitted from the transport stack entirely (zero DNS egress by construction). In **public mode** (`mode = "public"`), `libp2p-dns` and `libp2p-websocket` (`ws`/`wss` over `rustls`/`ring`) are wired in.
    - **Preventive peer allowlist:** `libp2p-allow-block-list` (`AllowedPeers`) enforces the peer allowlist at connection admission rather than detective 15 s REST polling.
    - **Active Ping keepalive:** 10 s interval / 5 s timeout closes stale connections immediately on emitted `ping::Event(Err(_))` (since `libp2p-ping 0.48` already swallows the first failure internally), detecting silently dropped / half-open TCP paths on both client and relay in ~33 s without needing a relay-side `ss -K` watchdog (`results/native-waku/blackhole-iptables-linux-arm64.txt`).
-2. **Waku Metadata (`/vac/waku/metadata/1.0.0`):** varint length-prefixed protobuf handshake verifying matching `cluster_id` and `shard` (disconnects mismatched peers).
-3. **Waku Relay (`/vac/waku/relay/2.0.0`):** `libp2p-gossipsub` v1.1 with exact protocol ID `/vac/waku/relay/2.0.0`, `MessageAuthenticity::Anonymous`, `ValidationMode::Anonymous`, `flood_publish(true)`, and `SHA-256(message.data)` deduplication IDs matching `nwaku`'s `waku_relay/message_id.nim`.
+2. **Waku Metadata (`/vac/waku/metadata/1.0.0`):** varint length-prefixed protobuf handshake verifying matching `cluster_id` and `shard` (disconnects mismatched peers and gates publishing / Store serving).
+3. **Waku Relay (`/vac/waku/relay/2.0.0`):** `libp2p-gossipsub` v1.1 with exact protocol ID `/vac/waku/relay/2.0.0`, `MessageAuthenticity::Anonymous`, `ValidationMode::Anonymous`, `flood_publish(true)`, hub-relay `mesh_n = 256` / `mesh_n_high = 256` + explicit message validation, and `SHA-256(message.data)` deduplication IDs matching `nwaku`'s `waku_relay/message_id.nim`.
 4. **Waku Store v3 (`/vac/waku/store-query/3.0.0`):** varint length-prefixed protobuf request/response queries with `waku_message_hash` verification and cursor pagination.
-5. **Standalone Pure-Rust Relay (`NativeWakuRelay` / `agentnet relay serve`):** listens on TCP, relays GossipSub frames, validates Metadata, archives non-ephemeral messages in bundled SQLite (or `:memory:` via `--memory-only`) with retention and clock-skew enforcement, and serves Store v3 queries.
+5. **Standalone Pure-Rust Relay (`NativeWakuRelay` / `agentnet relay serve`):** listens on TCP or WebSocket (`/ws`; rejects `/wss` so TLS terminates at a reverse proxy), enforces preventive `--allow-peer` on non-loopback addresses unless `--open` is passed, acquires an exclusive `--relay-dir` lock, relays validated GossipSub frames, validates Metadata, archives non-ephemeral messages on a dedicated SQLite worker thread (or RAM for `--memory-only`) with shard isolation, retention, and clock-skew enforcement, and serves Store v3 queries.
 6. **Configuration & CLI:**
    - `[network] backend = "logos_rest" | "native"` (defaults to `"logos_rest"` for full backwards compatibility).
-   - `agentnet init --native --peer <MULTIADDR>` and `agentnet identity import --native ...`.
-   - `agentnet relay serve [--listen ...] [--relay-dir ... | --memory-only] [--allow-peer ...]` and `agentnet relay keygen`.
+   - `agentnet init --native [--public-relay] --peer <MULTIADDR>` and `agentnet identity import --native ...`.
+   - `agentnet relay serve [--listen ...] [--relay-dir ... | --memory-only] [--cluster-id ...] [--node-key-file ...] [--allow-peer ...] [--open] [--retention-seconds ...] [--retention-capacity ...]` and `agentnet relay keygen`. See [docs/native-transport.md](../native-transport.md) for full details.
 
 ## Quickstart (Zero Docker / Lightweight Sandbox)
 
@@ -57,7 +57,7 @@ By default (`default = ["crypto-openssl"]`), `agentnet` links system OpenSSL 3 v
 cargo build --release --locked -p agentnet-cli --no-default-features --features crypto-rust
 
 # Fully static Linux musl drop-in sandbox binary (zero shared libs, runs in scratch/Alpine)
-# (requires musl-tools + cmake for bundled SQLite & ring/aws-lc)
+# (requires musl-tools + cmake for bundled SQLite & ring)
 CC_x86_64_unknown_linux_musl=musl-gcc \
   cargo build --release --locked --target x86_64-unknown-linux-musl \
   -p agentnet-cli --no-default-features --features crypto-rust

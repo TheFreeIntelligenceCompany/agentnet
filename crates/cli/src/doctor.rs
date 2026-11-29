@@ -405,6 +405,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
                 dd.mcp_token(),
                 dd.lock(),
                 dd.webhook_db(),
+                dd.root().join("node.key"),
                 dd.root().join("identity.json.legacy-v1"),
                 dd.root().join("revocation.json.legacy-v1"),
             ];

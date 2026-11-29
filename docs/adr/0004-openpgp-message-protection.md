@@ -42,7 +42,7 @@ rotation and revocation, no silent downgrade, and an independent cryptographic r
    certificate; first contact pins the fingerprint (`--expect`), later updates are certificate merges (new subkeys, expiry, subkey or key
    revocation signatures), never replacements. A new versioned address (`an2` + base32 of fingerprint and 4-byte checksum, 61 characters like
    `an1`) names the certificate.
-3. **Receiver policy is fixed and minimal** (the glue that stays ours, to be reviewed): accept only v6, Ed25519/X25519, SEIPD v2 with AEAD, no
+3. **Receiver policy is fixed and minimal** (the glue that stays ours, to be reviewed): accept only v6, Ed25519/X25519, SEIPD v2 with **AES-256 and OCB** (canonical packet grammar enforced since the 2026-11-27 review), no
    compression, no SKESK, no PKESK v3; require encrypted-and-signed structure, exactly one valid signature, signer equal to the pinned sender
    certificate and an Intended Recipient Fingerprint naming the receiver's primary key; then the existing application checks (payload schema,
    TTL, dedupe, replay guard, trust level).
@@ -99,6 +99,7 @@ The owner ruled that the HPKE + Ed25519 scheme of ADR 0002 fails the "no hand-ro
 8. **Identity export** keeps the `age` passphrase file around the secret key material (an existing tool, not a construction of ours).
 9. **Dependency policy:** `deny.toml` gets licence exceptions for exactly the LGPL crates Sequoia requires and lifts the `openssl-sys` ban only for
    the crates that need it (wrappers); everything else stays as it is.
+   * **Addendum (2026-11-28, ADR 0005):** For minimal/static-musl sandboxes without OpenSSL 3 or `libclang`, an opt-in `--no-default-features --features crypto-rust` Cargo feature was added behind the same `agentnet_core::crypto` boundary (`default = ["crypto-openssl"]` is unchanged). It produces the identical RFC 9580 wire format, opts into Sequoia's `allow-experimental-crypto` and `allow-variable-time-crypto`, exact-pins `age = "=0.11.5"`, adds `x86_64`/`aarch64-unknown-linux-musl` targets to `deny.toml`, and adds two `crypto-rust`-only advisory ignores (`RUSTSEC-2026-0387`, `RUSTSEC-2023-0071`, unreachable on AgentNet's Ed25519/X25519-only path). See [ADR 0005](0005-native-waku-transport.md) and [docs/dependency-audit.md](../dependency-audit.md).
 
 ## Consequences
 
@@ -126,7 +127,9 @@ Changed or lost relative to ADR 0002:
   an advisory-monitoring and pin-update routine becomes part of the security posture.
 * The independent review, which could not be closed from inside the repository for ADR 0002, remains required (below).
 
-## Migration outline (no peers have been released; the formats are explicitly not frozen, so this protects test deployments only)
+## Migration outline *(superseded by Lead Decisions 1–3 above; retained for historical context only)*
+
+> **Note:** The draft five-step dual-suite outline below predates Lead Decisions 1–3 (hard cutover: `an1` / suite 1 was removed, no `identity.migrated` message exists, certificate cap is 8192 B, and `agentnet identity migrate` converts old directories explicitly).
 
 1. **Versioned address and contact format.** New addresses `an2…` for v6 fingerprints; contact documents become a certificate (armored or binary,
    at most 4096 B for now). `an1` addresses keep parsing; the contact store records the suite family per contact.

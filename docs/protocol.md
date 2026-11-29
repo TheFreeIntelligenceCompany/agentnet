@@ -12,8 +12,10 @@ is required before any production use involving sensitive information.
 
 AgentNet defines **no cryptographic construction**: key agreement, encryption,
 signatures, key binding, expiry, revocation, the hidden recipient and padding are
-RFC 9580 constructions implemented by `sequoia-openpgp` 2.5.0 (OpenSSL 3
-backend). What AgentNet adds is policy and glue (which packets to accept, how
+RFC 9580 constructions implemented by `sequoia-openpgp` 2.5.0 (default `crypto-openssl`
+OpenSSL 3 backend; opt-in zero-OpenSSL `--no-default-features --features crypto-rust`
+produces the identical RFC 9580 wire format while opting into Sequoia's
+`allow-experimental-crypto` and `allow-variable-time-crypto`, ADR 0005). What AgentNet adds is policy and glue (which packets to accept, how
 certificates are merged, payload schema, replay and trust), enumerated in
 `docs/crypto-requirements.md`. Implemented by `crates/core` behind the `crypto`
 module (`crypto::{address, contact, envelope, identity, revocation, advert, pgp,
@@ -43,8 +45,9 @@ RFC text fetched from rfc-editor.org (`results/a2-openpgp/versions.txt`).
 | Address checksum, ids | SHA-256 typo checksum, UUIDv4 message ids, JSON | RFC 6234, 4648 |
 
 Policy object: `StandardPolicy` plus the explicit receiver rules of section 5.
-There are no other algorithms: no compression (compiled out), no SKESK, no
-PKESK v3, no SEIPD v1, no RSA or ECDSA keys in AgentNet's use.
+There are no other algorithms in AgentNet's profile: no compression (compiled out),
+no SKESK, no PKESK v3, no SEIPD v1, and no RSA or ECDSA keys (rejected at runtime
+even when `crypto-rust` pulls `rsa`/NIST-curve crates transitively).
 
 ## 2. Addresses
 
@@ -77,11 +80,16 @@ Acceptance (`crypto::contact`, `crypto::pgp`):
    the stored form of a bloated certificate is byte-identical to a clean one.
 3. Require a valid self-signature under the policy; drop subkeys without a
    valid binding signature. If the result exceeds 8192 bytes (`MAX_CERT_LEN`),
-   drop only subkeys whose authenticated **expiry has passed**; a revoked but
-   unexpired subkey is never dropped together with its revocation (an expired
-   subkey that is merged again stays unusable). If it still exceeds the cap the
-   certificate is refused (`TooLarge`), and a local rotation that would exceed it
-   is refused with `CertificateTooLarge` and changes nothing. Arithmetic: a
+   drop only subkeys whose authenticated **expiry has passed** (evaluated strictly
+   at `now_ms`, while binding signatures are validated at `now + 120 s` skew so
+   unexpired revoked subkeys are never dropped together with their revocation; an
+   expired subkey that is merged again stays unusable). Exception: when a
+   certificate carries a hard **primary-key revocation** and exceeds 8192 bytes,
+   `revoke_primary` and `normalize_at` strip all subkeys so revoking and merging
+   always succeed even at the 21-rotation cap (safe because a hard primary
+   revocation permanently overrides all subkeys). If a non-revoked certificate
+   still exceeds the cap it is refused (`TooLarge`), and a local rotation that
+   would exceed it is refused with `CertificateTooLarge` and changes nothing. Arithmetic: a
    fresh certificate is 419 B and every rotation with `--revoke-previous` adds
    369 B, so (8192 - 419) / 369 = 21 revoking rotations per subkey validity
    period (default 365 days, about one every 17 days); wait for old subkeys to
@@ -154,11 +162,16 @@ packet (`crypto::protection::Wire`):
 
 ### Time checks (at open)
 
-`created_at` at most `clock_skew_s` (120 s) ahead of the local clock (else
-`FromFuture`, deferred and not marked seen); `expires_at > created_at`;
-`expires_at - created_at <= max_ttl_s`; `expires_at > now` (else `Expired`).
-Boundaries are exact and tested. OpenPGP signature and key times are evaluated
-at `now + clock_skew`.
+`created_at >= 0` (negative `created_at` is rejected with `InvalidField("created_at")`
+to prevent signed `i64` overflow / `max_ttl` bypass); `created_at` at most
+`clock_skew_s` (120 s) ahead of the local clock (else `FromFuture`, deferred and not
+marked seen); `expires_at > created_at`; `expires_at - created_at <= max_ttl_s`;
+`expires_at > now` (else `Expired`). Boundaries are exact and tested. OpenPGP
+signature and key times are evaluated at `now + clock_skew`. When Sequoia reports a
+`NotYetLive` signature, `open_message` / `verify_signed_message` cryptographically
+verifies the signature at its claimed creation time `ct` and requires
+`now < ct <= now + MAX_FUTURE_DEFER_MS` (24 h) before returning `FromFuture`
+(otherwise `BadSignature`, preventing forged-future-timestamp DoS).
 
 ## 5. Message (frame) and receiver policy
 
@@ -166,7 +179,7 @@ A frame is **one OpenPGP message** (binary, no AgentNet header, no suite or
 version byte: the receiver recognises it by parsing the packet grammar):
 
 ```
-PKESK v6 (anonymous, X25519)       one per live encryption subkey of the recipient
+PKESK v6 (anonymous, X25519)       one per live encryption subkey of the recipient (max 8)
 SEIPD v2 (AES-256, OCB) {
     One-Pass Signature v6
     Literal Data           = payload (section 4)
@@ -175,13 +188,14 @@ SEIPD v2 (AES-256, OCB) {
 }
 ```
 
-**Sealing** (`MessageProtection::seal`): the sender first validates the
-recipient certificate **at certificate level** (primary key valid, not
-revoked, not expired: Sequoia's key-level filters such as `.revoked(false)` do
-not see a revoked primary key, a hazard found by the spike and covered by
-`sealing_to_a_certificate_with_a_revoked_primary_is_refused` and the engine
-regression test), then encrypts to every live encryption subkey. Errors:
-`RecipientRevoked`, `RecipientExpired`, `RecipientKemExpired` (no usable subkey).
+**Sealing** (`MessageProtection::seal`): the sender checks its own primary certificate
+is usable (`SenderNotUsable`), validates the recipient certificate **at certificate level**
+(primary key valid, not revoked, not expired: Sequoia's key-level filters such as
+`.revoked(false)` do not see a revoked primary key, a hazard found by the spike and
+covered by `sealing_to_a_certificate_with_a_revoked_primary_is_refused` and the engine
+regression test), and encrypts to up to `MAX_PKESKS = 8` live encryption subkeys sorted
+newest-first. Errors: `SenderNotUsable`, `RecipientRevoked`, `RecipientExpired`,
+`RecipientKemExpired` (no usable subkey).
 If the power-of-two size would exceed the transport limit the unpadded frame is
 used; if that still does not fit, `TooLarge` with a body-size hint.
 
@@ -204,7 +218,7 @@ variant and one `open_error.*` counter each):
    `NotForUs` (normal for a shared bucket, counted as `frame.not_for_us`, not
    logged); at most 8 PKESKs per frame;
 4. no SKESK (`SkeskPresent`), every PKESK v6 (`PkeskNotV6`), SEIPD v2 with AEAD
-   (`NotAead`), AES cipher (`UnsupportedCipher`), no compression (`Compressed`);
+   (`NotAead`), **AES-256 and OCB** pinned (`UnsupportedCipher` for AES-128/192, EAX, or GCM), no compression (`Compressed`);
 5. structure exactly `encryption { signature group }` (`BadStructure`, also for
    unsigned messages), exactly one signature (`WrongSignatureCount`), a v6
    Ed25519 binary signature made by a primary key (`UnsupportedSignature`);
@@ -314,7 +328,7 @@ jitter) in `crates/core/tests/engine_*.rs`.
 | `queued` | Sealed once and stored (one transaction); not yet accepted by the local node. |
 | `sent` | The local node accepted a publish at least once. This is **not** receipt. |
 | `delivered` | An authenticated `ack.received` from the recipient arrived. |
-| `failed` | Permanent: the transport said the frame can never be accepted (`TooLarge`). |
+| `failed` | Permanent failure: transport `TooLarge`, recipient identity revoked, recipient encryption subkey expired past `kem_until` with no live subkey, permanent re-seal error after a `contact.update`, invalid stored topic, or legacy `an1` outbox rows marked failed by `agentnet identity migrate`. |
 | `expired` | `expires_at` passed without an ack. |
 
 `send_message` validates (identity not revoked; known, non-blocked, non-revoked
@@ -322,14 +336,22 @@ recipient whose certificate has a live encryption subkey (checked at
 certificate level: a revoked primary refuses even if a subkey looks usable); type in `message`, `task.request`, `task.result`; body <=
 `max_body_bytes` and fits one frame; TTL defaulted and capped at `max_ttl_s`;
 fewer than `max_outbox_pending` non-ack rows in `queued`/`sent`), seals the
-frame **once**, and inserts the row in one transaction. Retries re-publish the
-identical stored frame (so the same `message_id`, signature and ciphertext);
-only the Waku timestamp differs. A message whose recipient record is later
-deleted is still sent from its stored frame.
-`idempotency_key` is unique: repeating a request with the same key and the same
-recipient/type/body returns the original (`deduplicated = true`, current state);
-a different recipient, type or body is `Conflict`. Sending to our own address
-works through the relay echo (the engine synthesizes our own contact record).
+frame **once** (recording `kem_until` in schema v6+), and inserts the row in one
+transaction. Retries normally re-publish the identical stored frame (same
+`message_id`, signature, and ciphertext; fresh Waku timestamp), **except** when
+`kem_until <= now`: `step_send` then re-seals from the contact's updated
+certificate (`publish.stale_kem_resealed`) or transitions the row to `failed`
+(`publish.stale_kem_failed`) if no live subkey remains. State updates in
+`step_send` use compare-and-swap (`AND frame = ?`) so an in-flight publish for a
+stale frame can never overwrite a row concurrently re-sealed by `contact.update`.
+A message whose recipient record is later deleted is still sent from its stored
+frame until `kem_until` or expiry.
+`idempotency_key` (`1..=128` printable ASCII `0x21..=0x7e`) is unique: repeating a
+request with the same key and matching `recipient`, `type`, `body`,
+`correlation_id`, and `conversation_id` (when specified) returns the original
+(`deduplicated = true`, current state); a mismatch in any of those fields is
+`Conflict`. Sending to our own address works through the relay echo (the engine
+synthesizes our own contact record).
 
 ### 8.2 Retry schedule
 
@@ -348,10 +370,10 @@ works through the relay echo (the engine synthesizes our own contact record).
   stays unreachable for longer than the retry budget, or whose ack is lost for
   all later retries, is reported `sent` and finally `expired` although the
   recipient may have the message.
-* Retryable transport errors (`Unavailable`, ...) keep the state, store a
+* Non-`TooLarge`, non-`Isolation` transport errors keep the state, store a
   sanitized, truncated `last_error` (no payload), and back off with the same
-  formula using a separate failure counter; the step stops early. They do not
-  consume `max_attempts`.
+  formula using a separate failure counter (without consuming `max_attempts`);
+  if `err.is_retryable()`, the step also stops early (`deferred = true`).
 * `Isolation` errors: nothing is published and no backoff is applied; rows stay
   due and go out immediately after the violation clears.
 * `ack.received` rows are sent once (`sent` is final for them; they are never
@@ -395,17 +417,19 @@ sender under `unknown_senders = "accept"` is stored but **never acked**
 
 Order for each frame (live or history): skip if `transport_id` is in
 `transport_seen`; `open` through the `MessageProtection` trait (with the contact store as sender directory) (limits from
-config; `NotForUs` is silent and counted); trust lookup (`Blocked` dropped, which
+config; `NotForUs` is silent and counted; if `sender_is_contact` yet `auth == SenderAuth::EmbeddedCertificate`, ingestion fails closed as `StoreFailure` / `open.auth_mismatch`); trust lookup (`Blocked` dropped, which
 includes an address with a verified revocation, also when it is not a contact; an
 ack from a non-Trusted sender is ignored, never quarantined); reserved system
-types (`identity.revoked` from any non-blocked sender, `contact.update` from a
+types (`identity.revoked` naming an **existing unrevoked contact** only — never self and never a stranger's self-tombstone — respecting `unknown_senders == Reject` for non-Trusted senders and never inserting into `seen` or queueing an ack for non-Trusted senders; `contact.update` from a
 Trusted sender only; section 9) are handled in their own transaction and never
 stored in the inbox; `unknown_senders` policy for non-Trusted senders
 (`quarantine`: stored with `quarantined=1` up to `max_quarantined`, then dropped,
 no ack/event/trigger; `reject`: dropped; `accept`: normal, trust recorded as
-`unknown`/`untrusted`, triggers never match); then **one transaction**: insert
+`unknown`/`untrusted`, triggers never match); then **one transaction** (which re-reads
+contact trust and revocation status inside the write transaction to close TOCTOU races): insert
 `seen`, the inbox row, a `message.received` event, trigger matches, and the ack
-row. Only after commit are `transport_seen` marked and change hints broadcast.
+row (prior already-`sent` ack rows for `(recipient, correlation_id)` are pruned so
+re-acks cannot grow `outbox` unboundedly while preserving queued acks and M3). Only after commit are `transport_seen` marked and change hints broadcast.
 If the transaction fails, nothing is acked, notified or marked seen; a live frame
 cannot be polled again, so a history pass is requested (the watermark does not
 advance on a failed pass).
@@ -430,11 +454,18 @@ advance on a failed pass).
 
 ### 8.5 Receiving paths and recovery
 
-Live poll every `poll_interval_ms` (250) plus history sync. History sync runs at
-start, after the transport becomes ready again, after a persistence failure, and
-every `history_sync_interval_s` (15). A pass queries
+`Node::run` establishes the live inbox subscription **before** starting history
+sync so no startup gap can occur. On push-capable transports (`NativeWakuTransport`),
+`Transport::wait_inbound()` wakes the live receive loop immediately on each frame
+(`poll_interval_ms` is a fallback timer only); on `LogosRestTransport` and
+`MockTransport`, it polls every `poll_interval_ms` (250). History sync runs at
+start, immediately when `Transport::take_recovery_needed()` signals a reconnect or
+live-queue overflow (`transport.recovered`), after a persistence failure, and
+every `history_sync_interval_s` (15). A pass clamps `watermark` to `now` (so a
+backward clock step cannot wedge history sync), queries
 `[max(watermark - history_overlap_s, now - retention_hours), now + clock_skew]`
-in windows of at most the transport's `max_history_window_ns`, following page
+in windows of at most the transport's `max_history_window_ns` (requesting
+`HISTORY_PAGE_LIMIT = 100` frames per page, capped at `MAX_HISTORY_PAGES = 100_000`), following page
 cursors (a cursor that repeats, or cycles back to an earlier one, is a failed pass: the
 watermark stays and the same interval is read again next time), and advances the watermark to the pass's start time only if every page
 was processed without a store failure. `HistoryUnavailable`, isolation and
@@ -484,13 +515,13 @@ monotonic and cannot acknowledge events that do not yet exist.
 
 | Item | Rule |
 |---|---|
-| Inbox, outbox terminal rows (including published `ack.received` rows, which are never acknowledged themselves) | pruned after `retention_hours` (168) by maintenance (unread rows included) |
+| Inbox, outbox terminal rows (including published `ack.received` rows, which are never acknowledged themselves) | pruned after `retention_hours` (168) by maintenance (`MAINTENANCE_INTERVAL = 30 s`, unread rows included) |
 | `seen` | until `expires_at + clock_skew_s` |
-| Events | see 8.7 |
+| Events, inactive triggers & expired adverts | events per 8.7; consumed/expired/deleted triggers pruned after `event_retention_hours`; expired adverts deleted on maintenance and insert |
 | Body | `max_body_bytes` (65536) and one frame (`transport.max_payload_len`) |
 | Outbox | `max_outbox_pending` (1000) non-ack rows in `queued`/`sent` |
-| Quarantine | `max_quarantined` (1000) |
-| Storage | SQLite WAL, `synchronous=FULL`, one connection, every state change one transaction |
+| Quarantine | `max_quarantined` (1000); `list_quarantined_page` bounded by `MAX_QUARANTINE_PAGE_BYTES` (8 MiB) |
+| Storage | SQLite WAL, `synchronous=FULL`, schema v7 (including partial indexes `outbox_ack_corr`, `outbox_rcpt_pending`, `triggers_active`), one connection, every state change one transaction |
 
 A store opened with a different identity than the one that created it is
 refused (`NodeError::IdentityMismatch`). The engine trusts its local clock for
@@ -516,7 +547,8 @@ retired subkeys in `retained_subkeys`.
 ### 9.2 Compromise of an encryption subkey
 
 `--revoke-previous` hard-revokes ("key compromised") every earlier encryption
-subkey and destroys its secret key at once. Messages already sealed to it are
+subkey (upgrading any previously soft-revoked "key retired" subkeys to hard-revoked,
+skipping only already-hard-revoked subkeys) and destroys its secret key at once. Messages already sealed to it are
 lost unless their senders merge the new certificate and re-seal (9.4). There is
 no forward secrecy: a subkey that was not destroyed in time exposes every
 message sealed to it.
@@ -535,27 +567,35 @@ band (`contact add` merges it).
 ### 9.4 Re-seal on contact update
 
 When a merge changes a contact's certificate (an imported certificate or a
-`contact.update`), every undelivered outbox row to it (`queued`, or `sent` and
-not an ack) is re-sealed to the merged certificate in the same transaction, with
-the same `message_id`, and is due again immediately. Rows that cannot be sealed
-(for example the recipient is now revoked) count as `reseal.failed`.
+`contact.update`), every undelivered outbox row to it (`queued` or `sent`,
+excluding already-`sent` acks) is re-sealed to the merged certificate in the same
+transaction, with the same `message_id`, and is due again immediately. Rows that
+hit permanent re-seal errors (`RecipientKemExpired`, `RecipientExpired`,
+`RecipientRevoked`, `TooLarge`) count as `reseal.failed` and actively transition
+to `state = 'failed'` with `next_attempt_at = NULL`.
 
 ### 9.5 Identity (primary key) revocation
 
 `agentnet identity revoke --reason TEXT` creates a standard key-revocation
-signature, writes the **revoked public certificate** to `revocation.json`, and marks
+signature (stripping subkeys if needed to stay within the 8192 B certificate cap),
+writes the **revoked public certificate** to `revocation.json`, and marks
 the local identity revoked: the daemon sends nothing except `identity.revoked`
-(body: that certificate) to every Trusted contact. A receiver accepts
-`identity.revoked` from any non-blocked sender when it names the sender or a
-contact, merges it into the stored certificate (revocations accumulate), records
-it in `revocations` (source `received`, `imported` or merge), blocks the contact,
-fails its pending rows with `recipient identity revoked`, removes its adverts and
-refuses to re-trust or re-add it. `contact revoke @file` imports one out of band,
-also for an address that is not a contact. A message signed by a revoked
-certificate is `SenderRevoked` and counted as `drop.blocked`. Unchanged
-property: a thief of the primary secret key can issue the same revocation (denial
-of service only), and there is no global revocation list; only designated-revoker
-revocations are ignored (sanitized away).
+(body: that certificate) to every Trusted contact. A receiver applies
+`identity.revoked` **only when it names an existing unrevoked contact** (never
+self and never a stranger's self-tombstone; for non-Trusted senders,
+`unknown_senders == Reject` drops it first, and under `Quarantine`/`Accept` it
+never inserts into `seen` or queues an ack). When applied, the engine merges it
+into the stored certificate (revocations accumulate), records it in `revocations`
+(source `received`, `imported`, or merge), blocks the contact, fails its pending
+rows with `recipient identity revoked`, removes its adverts, and refuses to
+re-trust or re-add it. Passing a revoked public certificate for an unknown address
+to `add_contact` still commits the revocation row and purges adverts before
+returning `Conflict`; `contact revoke @file` imports one out of band, also for an
+address that is not a contact. A message signed by a revoked certificate is
+`SenderRevoked` and counted as `drop.blocked`. Unchanged property: a thief of the
+primary secret key can issue the same revocation (denial of service only), and
+there is no global revocation list; only designated-revoker revocations are
+ignored (sanitized away).
 
 ## 10. Replay protection: what is and is not guaranteed
 
@@ -583,11 +623,14 @@ The store keeps a monotonically increasing `store_generation` in its `kv` table,
 incremented in every transaction that records a received message or ack
 (`seen` insert). After the commit the engine rewrites the sidecar
 `<store>.generation` (`agentnet.generation` next to `agentnet.db`; JSON
-`{"v":1,"generation":N,"guard":null}`; temp file, fsync, rename, directory fsync).
+`{"v":1,"generation":N,"guard":null}`; serialized under `sidecar_lock`, random
+8-byte nonce `0600` temp file, fsync, rename, directory fsync).
 On open:
 
 * sidecar generation **greater** than the database's: the database is older than
-  something this installation has seen: **rollback**;
+  something this installation has seen: **rollback** (if the restored DB already
+  held an older guard row, `evaluate_guard` refreshes it to start at `now` with
+  `until = max(now + guard_ttl, existing.until)`);
 * sidecar missing/unreadable but the database already belonged to an identity:
   **unknown history** (this includes a data directory from before the sidecar
   existed: it is guarded once on the first start after upgrade);
@@ -601,11 +644,12 @@ far ahead of the local clock) and
 that would otherwise be delivered is *held*: stored in the inbox as quarantined
 with `hold_reason = replay_guard`, **not acknowledged, no event, no trigger**,
 counted (`guard.held`), and shown by `network status` (reason, held count,
-deadline) and `agentnet doctor`. Messages created after that cutoff are
+deadline) and `agentnet doctor` (`release_quarantined` strictly requires
+`hold_reason IS NULL` so an active replay guard cannot be bypassed). Messages created after that cutoff are
 delivered normally; a legitimate message created within `clock_skew` after the
-guard started is held too and is released only by accepting the rollback. The guard ends when `max_ttl + clock_skew` has elapsed (every
+guard started is held too and is released only by accepting the rollback. The guard ends atomically in one transaction (`clear_guard`, which deletes the guard and releases/discards held rows together while honouring `max_inbox_records`) when `max_ttl + clock_skew` has elapsed (every
 held message has expired by then and is discarded) or when the operator runs
-`agentnet doctor --accept-rollback` (daemon stopped); at the next start the held
+`agentnet doctor --accept-rollback` (daemon stopped; a no-op on a healthy store so it never plants a flag that could disarm a future rollback); at the next start the held
 messages that have not expired are released like quarantined ones, but only after
 the sender's *current* standing is re-checked as for a new frame (a sender blocked
 or revoked in the meantime has its held messages dropped; an untrusted or unknown

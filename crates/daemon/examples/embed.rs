@@ -4,19 +4,23 @@
 //!
 //! IMPORTANT: this example embeds the *engine* (`agentnet_core::Node`: identity,
 //! sealed envelopes, SQLite inbox/outbox, retries, triggers, events) on the
-//! deterministic in-memory `MockNetwork`. FULL embedding of the *node* is NOT
-//! available: the selected transport (ADR 0001) is an adapter to a separately
-//! running Logos Delivery node, i.e. a sidecar process that must be started next
-//! to the harness (`agentnet relay print-config` prints its flags). Embedding
-//! the node itself would need the native FFI path, which remains a future option
-//! behind the same `Transport` trait.
+//! deterministic in-memory `MockNetwork`. For a real network transport behind
+//! the same `Transport` trait, choose either:
 //!
-//! Swapping the mock for the real transport is a two-line change:
+//! * **Embedded pure-Rust libp2p Waku v2 (zero Docker, ADR 0005):**
+//!   `agentnet_transport::waku_native::NativeWakuTransport::start(cfg.to_native_config(node_key_hex)?)`
+//! * **External Logos Delivery (`nwaku`) sidecar over REST (ADR 0001, default):**
+//!   `agentnet_transport::logos_rest::LogosRestTransport::new(cfg.to_logos_config())?`
+//!
+//! Swapping the mock for a real transport is a two-line change:
 //!
 //! ```ignore
 //! use agentnet_daemon::DaemonConfig;
 //! let cfg = DaemonConfig::load(&data_dir.join("agentnet.toml"))?;   // validated, fail closed
-//! let transport = agentnet_transport::logos_rest::LogosRestTransport::new(cfg.to_logos_config())?;
+//! // Option A (embedded native libp2p Waku v2, zero Docker):
+//! let transport = agentnet_transport::waku_native::NativeWakuTransport::start(cfg.to_native_config(None)?).await?;
+//! // Option B (external Logos Delivery REST sidecar):
+//! // let transport = agentnet_transport::logos_rest::LogosRestTransport::new(cfg.to_logos_config())?;
 //! let node = Node::open(identity, &store_path, Arc::new(transport), cfg.to_node_config(), Arc::new(SystemClock))?;
 //! ```
 //!

@@ -9,11 +9,13 @@ forward secrecy). The cryptography has had no independent review: an independent
 cryptographic review is required before production use involving sensitive
 information.
 
-A long-running daemon (`agentnet serve`) owns the identity, the inbox/outbox and
-the connection to your Logos Delivery node. Every other command talks to that
-daemon over its control socket, except the commands that work directly on the
-data directory or print configuration (`init`, `identity`, `doctor`, `relay
-print-config`).
+A long-running daemon (`agentnet serve`) owns the identity, SQLite inbox/outbox
+and transport: either an embedded pure-Rust libp2p Waku v2 node (`init
+--native`, zero Docker) or a separate Logos Delivery sidecar (`logos_rest`,
+default). Every other command talks to that daemon over its control socket,
+except commands that run standalone or operate directly on the data directory
+(`init`, `identity`, `doctor`, `mcp --embedded`, `relay serve`, `relay keygen`,
+`relay print-config`).
 
 Usage: agentnet [OPTIONS] <COMMAND>
 
@@ -25,26 +27,30 @@ Commands:
   stop        Ask the running daemon for this data directory to shut down
               cleanly
   mcp         Serve MCP over stdio as a thin client of the running daemon
-  identity    Show, export, import and rotate the identity (daemon must be
-              stopped for all but `show`)
+  identity    Show, export, import, rotate, revoke and migrate the identity
+              (daemon must be stopped for all but `show` and `show-revocation`)
   contact     Manage contacts (verified peer records)
   quarantine  Inspect and release messages from unknown or untrusted senders
-  send        Send a message to a contact
+  send        Send a message to a contact and print its `message_id` (track with
+              `agentnet status <ID>`)
   inbox       Read received messages (cursor-paginated, oldest first)
   ack         Mark a received message as processed locally (idempotent;
               unrelated to the delivery receipt)
   status      Show the delivery state of a sent message (queued, sent,
               delivered, failed, expired)
-  outbox      List sent messages and their delivery state
+  outbox      List sent messages and their delivery state (cursor-paginated,
+              newest first)
   trigger     Manage triggers: durable predicates that turn matching inbound
               messages into events
   events      Follow the host-integration event stream
   discovery   Optional capability discovery: advertise this agent, withdraw,
               list others
   network     Network and queue status
-  doctor      Check permissions, config, node reachability, peer allowlist,
-              isolation, local inbox database, relay Store sync and clock
-  relay       Instructions for running your own relay/store node
+  doctor      Check permissions, config, encryption subkey, node reachability,
+              peer allowlist, isolation, backend/config drift, local inbox
+              database, relay Store sync and clock
+  relay       Run a standalone pure-Rust Waku v2 relay/Store server, generate
+              node keys, or print Docker nwaku configuration
   help        Print this message or the help of the given subcommand(s)
 
 Options:
@@ -61,6 +67,18 @@ Options:
 
   -V, --version
           Print version
+
+QUICKSTART (ZERO DOCKER, NATIVE RUST WAKU V2):
+  1. Relay:   agentnet relay serve --listen /ip4/127.0.0.1/tcp/60000
+  --memory-only
+  2. Init:    agentnet --data-dir /tmp/a init --native --peer <RELAY_MULTIADDR>
+  3. Serve:   agentnet --data-dir /tmp/a serve &
+  4. Ready:   agentnet --data-dir /tmp/a doctor --ready --wait 30
+  5. Contact: agentnet --data-dir /tmp/a contact add @b.cert --expect <B_ADDR>
+  6. Message: agentnet --data-dir /tmp/a send <B_ADDR> 'hi' | inbox | status
+  <ID>
+  Tip: pass `--json` on any command for machine output; `<cmd> --help` for
+  flags.
 
 EXIT CODES:
   0  success
@@ -96,7 +114,7 @@ Options:
 
       --node-url <URL>
           REST URL of your local Logos Delivery node (loopback or private
-          address)
+          address; ignored with `--native`)
           
           [default: http://127.0.0.1:8645]
 
@@ -116,7 +134,8 @@ Options:
 
       --native
           Use the embedded pure-Rust libp2p Waku v2 transport (`backend =
-          "native"`, no Docker sidecar)
+          "native"`, zero Docker; creates mode-0600 `node.key` and prints your
+          libp2p peer ID)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -143,13 +162,27 @@ Options:
   -h, --help
           Print help (see a summary with '-h')
 
+===== agentnet stop --help =====
+
+Ask the running daemon for this data directory to shut down cleanly
+
+Usage: agentnet stop [OPTIONS]
+
+Options:
+      --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: AGENTNET_HOME=]
+      --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help
+
 ===== agentnet mcp --help =====
 
 Serve MCP over stdio as a thin client of the running daemon.
 
-stdout carries only MCP protocol frames. If the daemon is not running the server
-still starts and every tool returns an `unavailable` error saying how to start
-it.
+Exposes 15 tools and `agentnet://inbox` resource subscriptions
+(`subscriptions/listen` / `resources/subscribe`). stdout carries only MCP
+protocol frames. If the daemon is not running the server still starts and every
+tool returns an `unavailable` error saying how to start it. For loopback
+Streamable HTTP MCP, enable `[mcp_http]` in `agentnet.toml`.
 
 Usage: agentnet mcp [OPTIONS]
 
@@ -171,8 +204,8 @@ Options:
 
 ===== agentnet identity --help =====
 
-Show, export, import and rotate the identity (daemon must be stopped for all but
-`show`)
+Show, export, import, rotate, revoke and migrate the identity (daemon must be
+stopped for all but `show` and `show-revocation`)
 
 Usage: agentnet identity [OPTIONS] <COMMAND>
 
@@ -240,13 +273,15 @@ Options:
 
 ===== agentnet send --help =====
 
-Send a message to a contact
+Send a message to a contact and print its `message_id` (track with `agentnet
+status <ID>`)
 
 Usage: agentnet send [OPTIONS] <RECIPIENT> <BODY>
 
 Arguments:
-  <RECIPIENT>  Recipient address (an2...). Must be a known contact
-  <BODY>       Message body; `-` reads it from stdin
+  <RECIPIENT>  Recipient address (an2...). Must be a known contact (`agentnet
+               contact list`)
+  <BODY>       Message body (UTF-8, up to 128 KiB; `-` reads it from stdin)
 
 Options:
       --conversation <ID>      Conversation id (default: a fresh one)
@@ -318,16 +353,17 @@ Options:
 
 ===== agentnet outbox --help =====
 
-List sent messages and their delivery state
+List sent messages and their delivery state (cursor-paginated, newest first)
 
 Usage: agentnet outbox [OPTIONS]
 
 Options:
-      --cursor <CURSOR>  Continue after this cursor
+      --cursor <CURSOR>  Continue after this cursor (`next_cursor` of the
+                         previous page)
       --data-dir <DIR>   Data directory (identity, config, database, socket,
                          tokens) [env: AGENTNET_HOME=]
       --json             Print machine-readable JSON instead of human text
-      --limit <N>        Maximum records
+      --limit <N>        Maximum records (default 50, maximum 200)
   -h, --help             Print help
 
 ===== agentnet trigger --help =====
@@ -417,8 +453,9 @@ Options:
 
 ===== agentnet doctor --help =====
 
-Check permissions, config, node reachability, peer allowlist, isolation, local
-inbox database, relay Store sync and clock.
+Check permissions, config, encryption subkey, node reachability, peer allowlist,
+isolation, backend/config drift, local inbox database, relay Store sync and
+clock.
 
 Prints an actionable line per check; exits 7 if any check fails. Also reports
 the replay guard (after a store rollback, an unknown store history or an
@@ -438,8 +475,9 @@ Options:
       --ready
           Readiness mode: also exit 7 (and say why on stderr) when the daemon
           socket is unavailable, the node is unreachable, the transport is not
-          ready, the isolation audit fails or a required check was skipped.
-          Output is unchanged
+          ready, the isolation audit fails, the local inbox database fails, the
+          identity is revoked, or a required check was skipped. Output is
+          unchanged
 
       --json
           Print machine-readable JSON instead of human text
@@ -460,7 +498,8 @@ Options:
 
 ===== agentnet relay --help =====
 
-Instructions for running your own relay/store node
+Run a standalone pure-Rust Waku v2 relay/Store server, generate node keys, or
+print Docker nwaku configuration
 
 Usage: agentnet relay [OPTIONS] <COMMAND>
 
@@ -671,12 +710,14 @@ Add a contact from its public OpenPGP certificate, or merge an update into a
 known one.
 
 First contact pins the certificate's fingerprint: pass --expect with the address
-obtained out of band. Without --expect the contact is added as untrusted (a
-warning says how to verify and raise trust) and --trust trusted is refused. An
-update for a known address is merged into the stored certificate (new subkeys,
-expiry, revocations); it never replaces it. Adding a known untrusted contact
-again with a matching --expect raises it to trusted (the output says so); a
-blocked contact is never raised and without --expect trust never changes.
+obtained out of band (a peer exports its certificate with `identity show
+--cert-only` and its address with `identity show --json`). Without --expect the
+contact is added as untrusted (a warning says how to verify and raise trust) and
+--trust trusted is refused. An update for a known address is merged into the
+stored certificate (new subkeys, expiry, revocations); it never replaces it.
+Adding a known untrusted contact again with a matching --expect raises it to
+trusted (the output says so); a blocked contact is never raised and without
+--expect trust never changes.
 
 Usage: agentnet contact add [OPTIONS] <RECORD>
 
@@ -1022,3 +1063,82 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+
+===== agentnet relay serve --help =====
+
+Run a standalone pure-Rust Waku v2 Relay + Store v3 server in the foreground
+(zero Docker).
+
+Listens on TCP or WebSocket (`/ws`; terminate TLS `/wss` at a reverse proxy).
+Prints the relay's peer ID and full dialable multiaddr(s) on stdout once
+listening. Non-loopback listeners fail closed unless `--allow-peer` or `--open`
+is passed. Stop with Ctrl-C or SIGTERM.
+
+Usage: agentnet relay serve [OPTIONS]
+
+Options:
+      --data-dir <DIR>
+          Data directory (identity, config, database, socket, tokens)
+          
+          [env: AGENTNET_HOME=]
+
+      --listen <MULTIADDR>
+          Listen multiaddr (repeatable, default: /ip4/127.0.0.1/tcp/60000). Use
+          `/tcp/0` for an ephemeral port or append `/ws` behind a TLS proxy
+          (rejects `/wss`)
+
+      --json
+          Print machine-readable JSON instead of human text
+
+      --relay-dir <DIR>
+          Directory for persistent relay key (`relay.key`), exclusive lock, and
+          shard-locked SQLite Store (`store.sqlite3`; default:
+          `<data_dir>/relay`)
+
+      --memory-only
+          Run entirely in memory (ephemeral node key and in-memory SQLite Store;
+          ideal for sandboxes/tests)
+
+      --cluster-id <ID>
+          Waku cluster id (default 66; public presets 1, 2, 3, 16 are rejected
+          by private-mode clients)
+          
+          [default: 66]
+
+      --node-key-file <FILE>
+          Optional path to an existing mode-0600 file containing a 64-hex
+          secp256k1 node key (create via `relay keygen`)
+
+      --allow-peer <PEER_ID>
+          Optional preventive peer-ID allowlist (repeatable; required when
+          listening on a non-loopback address unless `--open` is passed)
+
+      --open
+          Explicitly allow listening on a non-loopback address without
+          `--allow-peer` (admits any peer matching cluster/shard)
+
+      --retention-seconds <SECONDS>
+          Store retention horizon in seconds (default 604800 = 7 days)
+          
+          [default: 604800]
+
+      --retention-capacity <N>
+          Maximum stored frames (default 100000)
+          
+          [default: 100000]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+===== agentnet relay keygen --help =====
+
+Generate a fresh 32-byte secp256k1 node key and print its deterministic libp2p
+peer ID
+
+Usage: agentnet relay keygen [OPTIONS]
+
+Options:
+      --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: AGENTNET_HOME=]
+      --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help

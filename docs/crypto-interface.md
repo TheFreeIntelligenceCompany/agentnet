@@ -3,7 +3,9 @@
 Owner condition 12 (ADR 0002, kept by ADR 0004): the cryptographic implementation sits
 behind a narrow, well-defined interface so that replacing it requires no change to the
 Waku transport, the MCP server or the harness integration. ADR 0004 replaced the scheme
-behind it by a profile of **RFC 9580 OpenPGP** (`sequoia-openpgp` 2.5.0, OpenSSL 3 backend);
+behind it by a profile of **RFC 9580 OpenPGP** (`sequoia-openpgp` 2.5.0, default
+`crypto-openssl` OpenSSL 3 backend or opt-in zero-OpenSSL `crypto-rust` backend
+opting into `allow-experimental-crypto` + `allow-variable-time-crypto`, ADR 0005);
 the interface is reshaped where it leaked HPKE concepts (no suites, no key epochs).
 
 The current scheme is **not audited, not production-secure and not forward-secret** (no
@@ -18,25 +20,33 @@ Everything that touches `sequoia-openpgp`, `openssl` (through it) or `age` lives
 `api_impl`, `store`, `guard`, `migrate`), `agentnet-transport`, `agentnet-mcp`, `agentnet-daemon`
 and `agentnet-cli` reference only the types below. Enforced by `crates/core/tests/architecture.rs`:
 
-* no source file outside `crates/core/src/crypto/` (and the published-vector test
-  `crates/core/tests/vectors.rs`) mentions `sequoia_openpgp::`, `openssl::`, `openssl_sys::` or `age::`;
-* the manifests of `transport`, `mcp`, `daemon` and `cli` do not list those crates;
+* no source file outside `crates/core/src/crypto/` (and `crates/core/tests/{vectors,architecture}.rs`)
+  mentions `sequoia_openpgp`, `openssl`, `openssl_sys`, or `age` (`::` paths or `use`/`extern crate`
+  imports across `src/`, `tests/`, and `examples/` of all crates);
+* the manifests of `transport`, `mcp`, `daemon` and `cli` do not list those crates, and
+  `crates/transport/Cargo.toml` does not depend on `agentnet-core`;
 * the engine files do not call the free `protection::seal`/`open` wrappers or name
-  `OpenPgpProtection`; they go through the trait.
+  `OpenPgpProtection`; they go through the trait;
+* `hmac_is_used_only_for_the_webhook_request_signature`: forbids `hmac` in `core`, `transport`,
+  `mcp`, and `cli` manifests and confines `hmac` references in `crates/daemon/src/` strictly to
+  `webhook.rs` (standard HMAC-SHA256 webhook signature, not message protection).
+
+*(Transport-layer security in `crates/transport` (`waku-native` feature) uses libp2p Noise XX /
+Ed25519 / Secp256k1 / rustls (`ring`), independent of message-protection crypto in `crates/core/src/crypto/`.)*
 
 Public surface of `agentnet_core::crypto`:
 
 | Item | Role |
 |---|---|
 | `Address` | `an2` + base32(v6 fingerprint, checksum); inbox topic from the fingerprint |
-| `Identity` | one v6 certificate with its secrets: `generate`, `load`, `save`, `export_encrypted`, `import_encrypted`, `rotate_kem` / `rotate_kem_with(.., revoke_previous)`, `prune_retired`, `create_revocation`, `contact_record` |
-| `ContactRecord`, `VerifiedContact` | the public certificate and its parser: sanitize, validity, `merge` (merge only, never replace), `revocation`, `is_kem_expired` |
+| `Identity` | one v6 certificate with its secrets: `generate`, `load`, `save`, `export_encrypted`, `import_encrypted`, `rotate_kem` / `rotate_kem_with(.., revoke_previous)`, `prune_retired`, `create_revocation`, `create_advert`, `contact_record`, `decryption_key_count`, `previous_kem_count` |
+| `ContactRecord`, `VerifiedContact` | the public certificate and its parser: sanitize, validity, `parse_and_verify_allow_expired`, `same_record`, `merge` (merge only, never replace), `revocation`, `is_kem_expired` |
 | `SignedRevocation`, `VerifiedRevocation` | a primary-key revocation, distributed as the revoked certificate |
 | `Envelope` (+ `OpenLimits`, `OpenedEnvelope`, `SenderAuth`) | the application payload and the open result (`Pinned` or `EmbeddedCertificate`) |
-| `trait MessageProtection` | `seal(sender, recipient, envelope, now_ms, max_frame_len)`, `open(recipient, frame, now_ms, limits, senders: &dyn SenderDirectory)`, `max_body_len(..)` |
+| `trait MessageProtection` + `default_protection()` + `frame_digest` | `seal(sender, recipient, envelope, now_ms, max_frame_len)`, `open(recipient, frame, now_ms, limits, senders: &dyn SenderDirectory)`, `max_body_len(..)`, SHA-256 frame digest |
 | `SenderDirectory` | looks up the pinned certificate of a sender (the engine's contact store); `NoSenders` is the empty one |
 | `OpenPgpProtection` | the implementation (policy of `docs/protocol.md` section 5) |
-| `SignedAdvert`, `VerifiedAdvert` | discovery adverts: OpenPGP signed (not encrypted) messages |
+| `SignedAdvert`, `VerifiedAdvert`, `AdvertContent`, `AdvertLimits`, `Capability` | discovery adverts: OpenPGP signed (not encrypted) messages |
 
 `Node::open` uses `default_protection()`; `Node::open_with(.., NodeOptions { protection: Some(arc), .. })`
 injects another `Arc<dyn MessageProtection>`. The engine never looks inside a frame.

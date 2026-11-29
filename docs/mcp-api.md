@@ -45,7 +45,7 @@ returns a JSON-RPC result whose `contact_record` is the agent's base64url-encode
  "content":[{"type":"text","text":"{\"agent_id\":\"an2swo22...\",...}"}],
  "structuredContent":{"agent_id":"an2swo22teox3i4gcmc4od6xftmnvhzhzcvb4mdqq6bzakfyxzmxurhaxw3ga",
                       "contact_record":"xlgG...",
-                      "created_at":1795706642062,"inbox_topic":"/agentnet/1/inbox-02/proto","kem_expires_at":1827242642062,"revoked":false},
+                      "created_at":1795706642062,"inbox_topic":"/agentnet/1/inbox-02/proto","kem_expires_at":1827242642062},
  "isError":false}}
 ```
 
@@ -55,23 +55,25 @@ Sections 1 and 2 (Rust embedding entry points and version negotiation) are for e
 ## About this crate
 
 Crate `agentnet-mcp` (`crates/mcp`). rmcp `=3.11.0`, protocol 2026-07-28 with the SDK's legacy
-negotiation down to 2024-11-05. Evidence: `results/b-mcp/cargo-test.log` (62 tests; lines marked
-"measured" below come from it), spec text from `upstream/mcp-spec` (`2bbace5`).
+negotiation down to 2024-11-05. Evidence: `crates/mcp` unit/integration tests (**69** tests, verified on macOS arm64, Linux arm64, and Linux x86_64 CI; baseline Phase B log in `results/b-mcp/cargo-test.log`), spec text from `upstream/mcp-spec` (`2bbace5`).
 
 The server is a thin facade over `Arc<dyn AgentApi>` (`crates/core/src/api.rs`). It keeps no
 per-connection application state: everything durable is addressed by explicit ids, never by MCP
 session or process.
 
-## 1. Entry points
+## 1. Entry points & public exports
 
-| Function | Purpose |
+| Item | Purpose |
 |---|---|
 | `AgentNetMcp::new(api)` / `with_shutdown(api, token)` | the rmcp `ServerHandler` (embed it in any rmcp transport) |
+| `AgentNetMcp::session()` / `stats() -> McpStats` / `shutdown_token()` | per-session handle, live subscription/listener metrics, cancellation token |
 | `serve_stdio(api)` / `serve_io(api, reader, writer)` | stdio server; returns when stdin closes |
-| `http_router(api, HttpOptions)` / `http_router_with_shutdown(..)` | axum `Router` with `/mcp` |
+| `http_router(api, HttpOptions)` / `http_router_with_shutdown(..)` | axum `Router` with `/mcp` (`MCP_PATH`) |
 | `bind_http(addr, allow_non_loopback)` / `serve_http(listener, api, options, allow_non_loopback, shutdown)` | bind and serve; refuse unsafe configuration |
+| `HttpOptions::new(bearer)` / `validate()` | `HttpOptions { bearer_token, allowed_hosts, allowed_origins }` |
+| Constants & error helpers | `MCP_PATH`, `MIN_TOKEN_LEN` (`16`), `MAX_SUBSCRIPTION_URIS` (`256`), `INSTRUCTIONS`, `code_str`, `ToolFailure` |
 
-`HttpOptions { bearer_token, allowed_hosts, allowed_origins }`. Errors are `ServeError::{Refused, Io, Transport}`.
+Errors are `ServeError::{Refused, Io, Transport}`.
 
 ## 2. Version negotiation (measured, `cargo-test.log` VERSION lines)
 
@@ -115,7 +117,10 @@ Mapping implemented (tests: `tools.rs::every_api_error_code_maps_consistently`, 
 | `ApiError` `invalid_argument`, `too_large`, `conflict`, `policy_denied`, `not_found` | `isError: true`, `error.code` = the snake_case code | `-32602`, `data.code` = the code. `not_found` is `-32602` + `"Resource not found"`, or `-32002` if the negotiated version is older than 2026-07-28 |
 | `ApiError` `unavailable` | `isError: true`, `retryable: true` | `-32603`, `data.code = unavailable` |
 | `ApiError` `internal` | JSON-RPC `-32603` ("server errors" are protocol errors) | `-32603`, `data.code = internal` |
-| Unknown resource URI | n/a | not-found as above, `data = {uri, code: "not_found"}` |
+| Unknown resource URI / unsubscribable URI (legacy `resources/subscribe`) | n/a | not-found (`-32602` or `-32002` on pre-2026-07-28), `data = {uri, code: "not_found"}` |
+| Query params on non-paged resource (`identity`, `triggers`) or bad `%`-encoding | n/a | `-32602` (`Invalid Params`) |
+| `subscriptions/listen` exceeding `MAX_ACTIVE_LISTENERS` (`64`) | n/a | `-32600` (`Invalid Request`: `"too many concurrent subscription listeners"`) |
+| Legacy `resources/subscribe` exceeding `MAX_SUBSCRIPTION_URIS` (`256`) | n/a | `-32602` (`Invalid Params`: `"too many subscriptions on this session"`) |
 
 `isError` results carry one text block, JSON: `{"error": {"code": "...", "message": "...", "retryable": false}}`
 and no `structuredContent`. Only `ApiError.message` (already sanitized by the engine) is forwarded; this crate's
@@ -136,7 +141,7 @@ Limits (`crates/mcp/src/limits.rs`; the engine may be stricter and answers `too_
 | address (`recipient`, `sender`, `expected_address`) | `an2` + lowercase base32 `[a-z2-7]`, total 4 to 128 chars (loose syntax; the engine checks the checksum) |
 | ids (`conversation_id`, `correlation_id`, `idempotency_key`, `message_id`, `trigger_id`) | `[A-Za-z0-9._~-]{1,128}` |
 | cursors | 1 to 512 visible ASCII chars (opaque) |
-| `limit` | 1 to 200 (engine default 50) |
+| `limit` | 1 to 200 (default 50; `list_contacts` default 50 enforced in MCP layer) |
 | `ttl_seconds`, `expires_in_seconds` | 1 to 2592000 (30 days) |
 | `contact_record` | 1 to 16384 bytes |
 | `alias` | 1 to 64 chars, no control characters |
@@ -147,6 +152,9 @@ Limits (`crates/mcp/src/limits.rs`; the engine may be stricter and answers `too_
 | `capabilities` (advertise) | 1 to 64 entries (the host may allow fewer; default 16) |
 | `display_name` | 1 to 64 chars, no control characters |
 | HTTP request body | 1 MiB |
+| Concurrent `subscriptions/listen` streams | `MAX_ACTIVE_LISTENERS = 64` per server instance (65th returns JSON-RPC `-32600`) |
+| Subscribed URIs per listen / legacy session | `MAX_SUBSCRIPTION_URIS = 256` (`subscriptions/listen` truncates; legacy `resources/subscribe` returns `-32602`) |
+| Parked pending-listen receiver buffer | `MAX_PENDING = 32` (evicts oldest pending entry) |
 
 Ids not matching the id pattern (for example a remote sender's odd `conversation_id`) are still returned verbatim
 in inbox records, but cannot be used in tool arguments or in `agentnet://conversations/{id}`.
@@ -157,14 +165,14 @@ in inbox records, but cannot be used in tool arguments or in `agentnet://convers
 | `send_message` | `recipient`, `body`, `conversation_id?`, `correlation_id?`, `ttl_seconds?`, `idempotency_key?` | `message_id`, `status` (`queued`/`sent`/...), `conversation_id`, `expires_at`, `deduplicated` | additive, not idempotent, open-world | description states `queued`/`sent` is NOT receipt and that retries are bounded by the message TTL and the host's accepted-publish attempt limit, so a message can remain `sent` after retries stop (check `get_message_status`); `message_type` is not exposed (always `message`) |
 | `read_inbox` | `cursor?`, `limit?`, `unread_only?`, `conversation_id?`, `include_quarantined?` | `records[]`, `next_cursor?`, `has_more` | readOnly, closed-world | description and field docs mark bodies UNTRUSTED |
 | `get_message` | `message_id`, `sender?` | one inbox record (`cursor`, `message_id`, `sender`, `sender_trust`, `message_type`, `conversation_id?`, `correlation_id?`, timestamps, `body`, `acknowledged`, `quarantined`) | readOnly, closed-world | fetches the message a `message.received` event names. Same visibility as `read_inbox` without `include_quarantined`: quarantined and replay-guard-held messages are `not_found`. A sender-chosen id used by two senders is `conflict` until `sender` is given; a non-matching `sender` is `not_found`. Does not acknowledge. Description and field docs mark the content UNTRUSTED |
-| `acknowledge_message` | `message_id` | `message_id`, `newly_acknowledged` | idempotent | local state only; description says it sends nothing |
-| `get_message_status` | `message_id` | state, attempts, timestamps, `last_error?` | readOnly | only `delivered` means recipient receipt |
+| `acknowledge_message` | `message_id` | `message_id`, `newly_acknowledged` | additive, idempotent, closed-world | local state only; description says it sends nothing |
+| `get_message_status` | `message_id` | `message_id`, `recipient`, `message_type`, `conversation_id`, `state`, `attempts`, `created_at`, `expires_at`, `last_attempt_at?`, `next_attempt_at?`, `sent_at?`, `delivered_at?`, `last_error?` | readOnly, closed-world | only `delivered` means recipient receipt |
 | `list_contacts` | `limit?` (1 to 200, default 50), `offset?` | `contacts[{address, alias?, trust, inbox_topic, added_at, kem_expires_at?, revoked}]`, `total`, `has_more`, `next_offset?` | readOnly, closed-world | saved contacts in the order they were added; public contact data only, never key material or the certificate; `revoked` means the primary key is revoked |
 | `add_contact` | `contact_record`, `expected_address?`, `alias?`, `trust?` (`trusted`/`untrusted`/`blocked`) | `address`, `alias?`, `trust`, `inbox_topic`, `added_at`, `kem_expires_at?`, `updated`, `trust_changed`, `warning?` | destructive-annotated, idempotent; an existing contact's certificate is MERGED, never replaced | description: only for contacts the user verified; pass `expected_address` obtained out of band. Without it a new contact is added `untrusted` and `warning` says how to verify and raise trust; `trust: trusted` without `expected_address` is refused (`invalid_argument`). Re-adding an existing `untrusted` contact with the same certificate and a matching `expected_address` raises it to `trusted` and sets `trust_changed: true`; a `blocked` contact is never raised (`warning` says so) and without `expected_address` trust never changes |
-| `network_status` | `verbose?` | `mode`, `ready`, `connected_peers`, `isolation_violation?`, `isolation_audited` (false in plain public mode: nothing is audited, so a missing violation is not an isolation claim), `queue{...}`, poll/sync times, `detail`, `peers?` | readOnly | peers only if `verbose` |
-| `create_trigger` | `sender?`, `message_type?`, `conversation_id?`, `correlation_id?`, `target_session`, `once?`, `expires_in_seconds?`, `since_cursor?` | trigger record | additive | `policy_denied` when disabled by host policy |
-| `list_triggers` | `include_inactive?` | `triggers[]` | readOnly | |
-| `delete_trigger` | `trigger_id` | `trigger_id`, `deleted` | destructive, idempotent | `deleted=false` if absent |
+| `network_status` | `verbose?` | `mode`, `ready`, `connected_peers`, `isolation_violation?`, `isolation_audited` (false in plain public mode: nothing is audited, so a missing violation is not an isolation claim), `queue{...}`, poll/sync times, `detail`, `peers?` | readOnly, closed-world | peers only if `verbose` |
+| `create_trigger` | `sender?`, `message_type?`, `conversation_id?`, `correlation_id?`, `target_session`, `once?`, `expires_in_seconds?`, `since_cursor?` | `trigger_id`, `sender?`, `message_type?`, `conversation_id?`, `correlation_id?`, `target_session`, `once`, `state`, `match_count`, `created_at`, `expires_at` | additive, closed-world | `policy_denied` when disabled by host policy |
+| `list_triggers` | `include_inactive?` | `triggers[]` | readOnly, closed-world | |
+| `delete_trigger` | `trigger_id` | `trigger_id`, `deleted` | destructive, idempotent, closed-world | `deleted=false` if absent |
 | `advertise_agent` | `topic`, `capabilities[{name, description?}]`, `display_name?`, `ttl_seconds?` | `topic`, `seq`, `issued_at`, `expires_at`, `capabilities[]` | additive, not idempotent, open-world | **opt-in**: `policy_denied` unless the host enabled `[discovery]` and listed the topic. The advert is PLAINTEXT and readable by every node on the relay |
 | `withdraw_advert` | `topic` | `topic`, `withdrawn` | destructive, idempotent, open-world | `withdrawn=false` if nothing was advertised; `policy_denied` as above |
 | `discover_agents` | `topic`, `capability?` (exact name), `cursor?`, `limit?` | `agents[{address, display_name?, capabilities[], contact_record, issued_at, expires_at, is_contact, trust}]`, `next_cursor?`, `has_more` | readOnly, closed-world | **opt-in** as above; every field except `address`, `is_contact`, `trust` is an UNTRUSTED CLAIM by a remote party; never adds a contact |
@@ -215,7 +223,7 @@ and `resources/unsubscribe` (rmcp answers `-32601` to the wrong era's method; ve
 * Subscribable URIs are exactly: `agentnet://identity|inbox|outbox|triggers` and `agentnet://conversations/{id}`
   with a valid id; no query, no fragment. Everything else is silently dropped from the acknowledged filter
   (listen; spec: the acknowledgment is "the subset the server agreed to honor") or answered with not-found
-  (legacy subscribe). List-changed flags are never acknowledged. At most 256 URIs per listen / legacy session.
+  (legacy subscribe). List-changed flags are never acknowledged. At most `MAX_SUBSCRIPTION_URIS = 256` URIs per listen (`subscriptions/listen` silently truncates after 256) or legacy session (`resources/subscribe` returns `-32602`), and at most `MAX_ACTIVE_LISTENERS = 64` concurrent `subscriptions/listen` streams per server instance (exceeding returns `-32600`). Up to `MAX_PENDING = 32` parked receivers are buffered between filter acknowledgment and listen startup.
 * Source: `AgentApi::changes()`. `Inbox`, `Outbox`, `Triggers`, `Identity` map to their URIs,
   `Conversation{id}` to `agentnet://conversations/{id}`, `Events` is ignored.
 * Only subscribers that asked for a URI get its notification (verified for each hint kind, for conversation
@@ -244,18 +252,18 @@ Checks run in this order (measured):
 | Request | Result |
 |---|---|
 | no `Authorization` | 401, `WWW-Authenticate: Bearer` |
-| wrong token, token prefix, token + suffix, `Basic ...`, bare token, `Bearer ` (empty), `Bearer` | 401, `WWW-Authenticate: Bearer` |
+| wrong token, token prefix, token + suffix, `Basic ...`, bare token, `Bearer ` (empty), `Bearer`, duplicate `Authorization` headers | 401, `WWW-Authenticate: Bearer` |
 | `bearer <token>` / `Bearer <token>` | accepted (scheme is case-insensitive) |
 | valid token, `Origin: http://evil.example` or `Origin: null` | 403 `Forbidden: Origin header is not allowed` |
 | valid token, `Host: evil.example` (any port) | 403 `Forbidden: Host header is not allowed` |
 | valid token, no `Origin`, Host `127.0.0.1[:port]`, `localhost[:port]` | 200 |
 
-* The bearer token is compared with `subtle::ConstantTimeEq`; it must be at least 16 bytes (`serve_http` refuses
-  shorter ones; `http_router` fails closed, answering 401 to everything). `HttpOptions`'s `Debug` redacts it.
+* The bearer token is compared with `subtle::ConstantTimeEq`; it must be at least 16 bytes (`MIN_TOKEN_LEN`) of visible ASCII (`0x21..=0x7e`, no spaces or control characters; `serve_http` refuses invalid tokens and `http_router` fails closed answering 401 to everything). `HttpOptions`'s `Debug` redacts it.
   Token length is not hidden. Load the token from a file or environment, never argv.
 * `allowed_hosts` (host part, port ignored): empty means `localhost`, `127.0.0.1`, `::1`. `allowed_origins`:
   exact match; empty means no browser Origin is accepted. Requests with no `Origin` (non-browser clients) are
-  unaffected. Origin validation cannot be switched off.
+  unaffected. Origin validation cannot be switched off. *(Note: `agentnet serve` constructs `HttpOptions::new(bearer)` with empty `allowed_hosts` / `allowed_origins` and `allow_non_loopback = false`; custom allowlists are currently available only when embedding `agentnet-mcp` in Rust, not via `agentnet.toml`.)*
+* SSE responses send a keep-alive every **`15 s`**; graceful HTTP shutdown waits up to `SHUTDOWN_GRACE = 2 s` for in-flight requests.
 * `serve_http` / `bind_http` return `ServeError::Refused` for any non-loopback address (`0.0.0.0`, `[::]`,
   RFC 1918 ...) unless `allow_non_loopback = true`. Private-interface exposure (for example a Tailscale address)
   needs that explicit flag and logs a warning.
@@ -304,6 +312,5 @@ host may restart the process at will and must re-send `subscriptions/listen` aft
    `read_inbox` has no sender filter (use `get_message` with `sender` for a known id). Contacts are listed by the `list_contacts` tool; there is no contacts resource.
 7. Resource-update URIs are exact: a subscription to `agentnet://inbox` does not cover `agentnet://inbox?cursor=..`
    (which is only a read form).
-8. Interop was tested with the rmcp client only. No third-party MCP host (Claude Code, Inspector) was run:
-   UNTESTED. Linux and Windows are UNTESTED (developed and tested on macOS arm64, rustc 1.92).
+8. Interop was tested with the `rmcp` client and raw JSON-RPC harnesses only (including live loopback HTTP MCP on Debian 13 Linux `x86_64`, `results/instabox-e2e/SUMMARY.md`, and live stdio `--embedded` + daemon-attached E2E, `results/native-waku/resilience-ha-store-mcp-macos-arm64.txt`). All `agentnet-mcp` tests run on macOS arm64, Linux arm64, and Linux x86_64 CI (`ubuntu-latest`). Third-party MCP hosts (Claude Code, Claude Desktop, Cursor, MCP Inspector) and Windows remain **UNTESTED**.
 9. IPv6 loopback bind is allowed by the function but only attempted (not asserted) in tests.

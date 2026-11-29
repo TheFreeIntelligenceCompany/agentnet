@@ -8,8 +8,9 @@
 # cannot configure the node: discovery, bootstrap nodes, RLN and rate limits are
 # flags of the Logos Delivery node you run yourself.
 #
-# Known limitation: the REST adapter supports only single-shard networks
-# (num_shards = 1, shard 0), which the shared public networks are not.
+# Known limitation: both transport backends (`logos_rest` and `native`) support
+# only single-shard networks (num_shards = 1, shard 0), which the shared public
+# Waku networks are not.
 
 [network]
 mode = "public"

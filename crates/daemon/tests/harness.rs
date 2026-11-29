@@ -330,6 +330,10 @@ fn documented_sample_configs_match_the_code() {
             "native-private.toml",
             agentnet_daemon::sample_native_config(),
         ),
+        (
+            "native-public-relay.toml",
+            agentnet_daemon::sample_native_public_relay_config(),
+        ),
     ];
     for (name, text) in want {
         let p = root.join(name);
