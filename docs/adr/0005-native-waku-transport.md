@@ -21,7 +21,7 @@ Add an opt-in pure-Rust `waku-native` transport backend (`crates/transport/src/w
 1. **Transport & Security:** TCP + Noise XX + Yamux + Identify (`/ipfs/id/1.0.0`) + active Ping (`/ipfs/ping/1.0.0`).
    - In **private mode**, `libp2p-dns` is omitted from the transport stack entirely (zero DNS egress by construction).
    - **Preventive peer allowlist:** `libp2p-allow-block-list` (`AllowedPeers`) enforces the peer allowlist at connection admission rather than detective 15 s REST polling.
-   - **Active Ping keepalive:** 15 s interval / 10 s timeout detects silently dropped / half-open TCP paths without needing a relay-side `ss -K` watchdog.
+   - **Active Ping keepalive:** 10 s interval / 5 s timeout closes stale connections immediately on emitted `ping::Event(Err(_))` (since `libp2p-ping 0.48` already swallows the first failure internally), detecting silently dropped / half-open TCP paths on both client and relay in ~33 s without needing a relay-side `ss -K` watchdog (`results/native-waku/blackhole-iptables-linux-arm64.txt`).
 2. **Waku Metadata (`/vac/waku/metadata/1.0.0`):** varint length-prefixed protobuf handshake verifying matching `cluster_id` and `shard` (disconnects mismatched peers).
 3. **Waku Relay (`/vac/waku/relay/2.0.0`):** `libp2p-gossipsub` v1.1 with exact protocol ID `/vac/waku/relay/2.0.0`, `MessageAuthenticity::Anonymous`, `ValidationMode::Anonymous`, `flood_publish(true)`, and `SHA-256(message.data)` deduplication IDs matching `nwaku`'s `waku_relay/message_id.nim`.
 4. **Waku Store v3 (`/vac/waku/store-query/3.0.0`):** varint length-prefixed protobuf request/response queries with `waku_message_hash` verification and cursor pagination.
@@ -68,32 +68,32 @@ CC_x86_64_unknown_linux_musl=musl-gcc \
 
 ## Benchmarks & Resource Profile (Localhost Real Subprocesses)
 
-Measured via `crates/daemon/examples/bench_native.rs` on macOS arm64 (Apple M1 Pro, `rustc 1.92.0`, real `agentnet relay serve --memory-only` and `agentnet serve` processes, full RFC 9580 OpenPGP + authenticated receipts + SQLite; raw outputs and full table in `results/native-waku/SUMMARY.md`):
+Measured via `crates/daemon/examples/bench_native.rs` on macOS arm64 (Apple M1 Pro, `rustc 1.92.0`) and **native Linux `x86_64`** (Debian 13 VM, static `x86_64-unknown-linux-musl` binary; real `agentnet relay serve --memory-only` and `agentnet serve` processes, full RFC 9580 OpenPGP + authenticated receipts + SQLite; raw outputs and full tables in `results/native-waku/SUMMARY.md`):
 
-| Metric | `crypto-openssl` (polling) | `crypto-rust` + event-driven `wait_inbound()` |
-|---|---|---|
-| Stripped binary size | 23.27 MiB | 24.35 MiB (macOS) / 25.69 MiB (static Linux musl) |
-| Relay idle RSS | 16.77 MiB (macOS) | 14.6–14.8 MiB (macOS) / **11.7 MiB** (Linux Alpine) |
-| Agent idle RSS | 21.41–21.67 MiB (macOS) | 18.6–18.8 MiB (macOS) / **15.1 MiB** (Linux Alpine) |
-| 10 agents + 1 relay total RSS (11 procs) | 254.4–255.3 MiB (`23.25 MiB/agent`) | **222.8–223.5 MiB (`20.4–20.5 MiB/agent`)** |
-| Seq E2E one-way / receipt RTT P50 (`poll_ms=250`, default) | 31.6 ms / 250.4 ms | **12.1 ms / 25.5 ms** (**9.8× faster** receipt RTT) |
-| Seq E2E one-way / receipt RTT P50 (`poll_ms=20`) | 34.0 ms / 68.5 ms | **10.5 ms / 22.6 ms** |
-| 100-msg burst received / delivered (`poll_ms=250`) | 1.14 s (87.5/s) / 2.20 s (45.5/s) | 1.12 s (89.5/s) / **2.02 s (49.4/s)** |
-| 10-agent ring (50 msgs + 50 receipts, `poll_ms=250`) | 0.92 s (54.5 msg/s) | **0.85 s (59.0 msg/s)** |
+| Metric | macOS arm64 `crypto-openssl` (polling) | macOS arm64 `crypto-rust` + `wait_inbound()` | **Linux x86_64 static musl `crypto-rust` + `wait_inbound()`** |
+|---|---|---|---|
+| Stripped binary size | 23.27 MiB | 24.35 MiB | **28.93 MiB** (`static-pie`, 0 `DT_NEEDED`; 25.69 MiB arm64 musl) |
+| Relay idle RSS | 16.77 MiB | 14.6–14.8 MiB | **13.7 MiB** (11.7 MiB Alpine arm64) |
+| Agent idle RSS | 21.41–21.67 MiB | 18.6–18.8 MiB | **17.5–17.6 MiB** (15.1 MiB Alpine arm64) |
+| 10 agents + 1 relay total RSS (11 procs) | 254.4–255.3 MiB (`23.25 MiB/agent`) | 222.8–223.5 MiB (`20.4–20.5 MiB/agent`) | **202.3–202.6 MiB (`18.5 MiB/agent`)** |
+| Seq E2E one-way / receipt RTT P50 (`poll_ms=250`, default) | 31.6 ms / 250.4 ms | 12.1 ms / 25.5 ms | **7.6 ms / 7.8 ms** (**32× faster** receipt RTT) |
+| 100-msg burst received / delivered (`poll_ms=250`) | 1.14 s (87.5/s) / 2.20 s (45.5/s) | 1.12 s (89.5/s) / 2.02 s (49.4/s) | **0.25 s (404.9/s)** / **0.53 s (188.1/s)** (`0.38 s` / `262.5/s` at `20ms`) |
+| 10-agent ring (50 msgs + 50 receipts, `poll_ms=250`) | 0.92 s (54.5 msg/s) | 0.85 s (59.0 msg/s) | **0.16 s (304.8 msg/s)** |
+| 50-agent / 75-agent single-relay ring (macOS arm64) | — | **50 agents:** 250/250 in **5.23 s** (`47.8/s`, 24.4 MiB relay) / **75 agents:** 375/375 in **8.47 s** (`44.3/s`, 29.4 MiB relay, 1.50 GiB total for 76 procs) | — |
 
 ## Verification & Current Status
 
-- **Tested (macOS arm64, bare Linux Alpine arm64 container, & GitHub Actions `ubuntu-latest`):**
+- **Tested (macOS arm64, bare Linux Alpine arm64 container, 4 real Instabox Linux x86_64 cloud VMs, & GitHub Actions `ubuntu-latest`):**
+  - **4-VM / 21-agent real cloud E2E over public CA-signed `wss://`** (`results/instabox-e2e/SUMMARY.md`): single `28.93 MiB` static `x86_64-unknown-linux-musl` binary deployed across 4 cloud VMs (`an-relay`, `an-alice`, `an-bob`, `an-carol`) behind a real TLS-terminating `https://` proxy with strict `--allow-peer` and `--public-relay` — verified 20/20 cross-VM `wss://` OpenPGP RTT (`p50=197.3ms`), 25/25 offline Store v3 catch-up across a mid-flight persistent relay restart, fail-closed guards, quarantine, live `rotate-kem --revoke-previous`, signed HMAC-SHA256 webhooks, loopback HTTP MCP, opt-in discovery, `age` export/import + replay guard, `identity revoke` tombstone propagation, adversarial lock/cluster/shard/60 KiB checks, and a **21-agent 4-VM cloud swarm** (210/210 messages + 210 receipts, 0% loss, `24.8 MiB` relay `VmRSS`, `23.1–23.3 MiB` avg/agent).
+  - **Real Linux kernel `iptables DROP` silent blackhole recovery** (`results/native-waku/blackhole-iptables-linux-arm64.txt`): bidirectional `iptables DROP` on an idle TCP connection across 3 isolated Linux containers detected and closed the half-open socket on BOTH client and relay in **33 s** (`0` established sockets on relay via `ss -tn`, no `ss -K` watchdog), auto-reconnected in `< 1 s` after lifting, and recovered 5/5 Store v3 messages + receipts in `1 s`.
+  - **Hub-relay scale & resilience** (`results/native-waku/scale-50-75-agents-macos-arm64.txt`, `results/native-waku/resilience-ha-store-mcp-macos-arm64.txt`): 50-agent (250/250 in `5.23 s`) and 75-agent (375/375 in `8.47 s`) single-relay rings, 2-relay HA failover with live mid-stream kills + auto-redial, 150-message multi-page Store v3 catch-up (`5.44 s`), strict `--retention-capacity 20` eviction, and live MCP stdio E2E (`--embedded` and daemon-attached).
   - **Live bidirectional + WebSocket wire interoperability against Nim `wakuorg/nwaku` v0.39.2** (`crates/transport/tests/waku_native_nwaku_interop.rs`, `results/native-waku/nwaku-full-interop-macos-arm64.txt`, 3/3 passed in 12.49 s):
     1. Forward TCP: `NativeWakuTransport` ↔ `nwaku` Metadata, bidirectional GossipSub Relay, and Store v3 (0 hash mismatches).
     2. Forward WebSocket (`/ws`): `NativeWakuTransport` (`mode = public`, `enforce_peer_allowlist = true`) ↔ `nwaku --websocket-support=true` bidirectional Relay and Store v3 (0 hash mismatches).
     3. Reverse direction: real Nim `nwaku` dialed pure-Rust `NativeWakuRelay`, passed Metadata, relayed GossipSub both directions, and issued a real `/vac/waku/store-query/3.0.0` query against our Rust SQLite Store receiving both archived frames.
-  - Protobuf wire encoding/decoding (`WakuMessage`, `WakuMetadataMessage`, `StoreQueryRequest`/`Response`, varint length-prefix bounds).
-  - SQLite Store v3 insertion, clock-skew rejection, ephemeral skip, cursor pagination, and age/capacity pruning.
-  - Native transport CI tests (`crates/transport/tests/waku_native.rs`, 7/7 passed): live A↔B messaging, self-delivery echo, offline Store v3 paginated recovery, relay restart with persistent SQLite Store + automatic client redial, preventive allowlist + cluster mismatch + oversize frame rejection, event-driven `wait_inbound()` push wakeup + stored permit, `/ws` relay + client live & Store v3, and `/wss` TLS ClientHello + SNI + fail-closed rejection.
+  - Protobuf wire encoding/decoding (`WakuMessage`, `WakuMetadataMessage`, `StoreQueryRequest`/`Response`, varint length-prefix bounds), SQLite Store v3 persistence/pagination/pruning/eviction/shard-isolation, and 11/11 native transport CI tests (`crates/transport/tests/waku_native.rs`, including 20-client hub fanout and 2-relay HA failover).
   - Full zero-Docker end-to-end CLI + Daemon + OpenPGP E2E test (`crates/cli/tests/native_zero_docker.rs`), `scripts/demo-native.sh`, and bare `alpine:3.20` static musl E2E (`results/native-waku/static-musl-alpine-linux-arm64.txt`).
-  - Localhost real-process benchmarks & RSS resource profiling (`crates/daemon/examples/bench_native.rs`, `results/native-waku/SUMMARY.md`).
   - Architecture test (`crates/core/tests/architecture.rs`), workspace `unsafe_code = "forbid"`, and GitHub Actions CI (`check`, `pure-rust`, `static-musl`, `msrv`, `deny`, `interop`).
 - **UNTESTED (explicitly not claimed):**
-  - Live end-to-end `wss://` handshake against a public CA-signed TLS WebSocket relay edge (`/ws` interop and `/wss` TLS ClientHello + fail-closed behavior are tested, but a full CA-signed `wss` relay session is UNTESTED).
-  - Cross-machine WAN/NAT/Tailscale runs and full Linux `bench_native` latency percentiles.
+  - Direct client-to-client NAT hole punching (clients dial relays; hole punching is not part of the architecture).
+  - Hostile high-rate DoS flooding of a single bucket topic, third-party MCP hosts beyond `rmcp`/JSON-RPC harnesses, and shared public multi-shard Waku networks.

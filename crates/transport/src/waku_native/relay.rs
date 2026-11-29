@@ -6,7 +6,7 @@
 //! SQLite worker thread (or RAM for `--memory-only`), and serves
 //! `/vac/waku/store-query/3.0.0`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -14,7 +14,7 @@ use libp2p::core::transport::ListenerId;
 use libp2p::gossipsub::{self, MessageAcceptance};
 use libp2p::ping;
 use libp2p::request_response::{self, ResponseChannel};
-use libp2p::swarm::{ConnectionId, SwarmEvent};
+use libp2p::swarm::SwarmEvent;
 use libp2p::{Multiaddr, PeerId};
 use prost::Message;
 use tokio::sync::{mpsc, oneshot};
@@ -138,9 +138,9 @@ impl NativeWakuRelay {
 
         // Single-owner SQLite worker thread: keeps blocking DB work off the
         // libp2p swarm loop while preserving FIFO write->query ordering.
-        let (db_tx, mut db_rx) = mpsc::channel::<DbOp>(256);
+        let (db_tx, mut db_rx) = mpsc::channel::<DbOp>(4096);
         let (store_reply_tx, mut store_reply_rx) =
-            mpsc::channel::<(ResponseChannel<StoreQueryResponse>, StoreQueryResponse)>(64);
+            mpsc::channel::<(ResponseChannel<StoreQueryResponse>, StoreQueryResponse)>(256);
         let db_worker = tokio::task::spawn_blocking(move || {
             while let Some(op) = db_rx.blocking_recv() {
                 match op {
@@ -180,7 +180,6 @@ impl NativeWakuRelay {
             let mut bound: Vec<Multiaddr> = Vec::new();
             let mut ready_tx = Some(ready_tx);
             let mut verified_peers: HashSet<PeerId> = HashSet::new();
-            let mut ping_failures: HashMap<ConnectionId, u8> = HashMap::new();
             let mut prune_tick = tokio::time::interval(Duration::from_secs(300));
             prune_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             prune_tick.tick().await; // skip immediate first tick (already pruned at startup)
@@ -234,8 +233,7 @@ impl NativeWakuRelay {
                                     WakuMetadataMessage::single(cluster_id, shard),
                                 );
                             }
-                            SwarmEvent::ConnectionClosed { peer_id: remote, connection_id, num_established, .. } => {
-                                ping_failures.remove(&connection_id);
+                            SwarmEvent::ConnectionClosed { peer_id: remote, num_established, .. } => {
                                 if num_established == 0 {
                                     verified_peers.remove(&remote);
                                 }
@@ -245,23 +243,22 @@ impl NativeWakuRelay {
                                 connection,
                                 result,
                             })) => match result {
-                                Ok(_) => {
-                                    ping_failures.remove(&connection);
+                                Ok(_) => {}
+                                Err(ping::Failure::Unsupported) => {
+                                    tracing::debug!(%peer, ?connection, "peer does not support libp2p ping");
                                 }
                                 Err(err) => {
-                                    let count = ping_failures.entry(connection).or_insert(0);
-                                    *count = count.saturating_add(1);
-                                    let is_timeout = matches!(err, ping::Failure::Timeout);
-                                    if is_timeout || *count >= 2 {
-                                        tracing::warn!(
-                                            %peer,
-                                            ?connection,
-                                            error = %err,
-                                            "closing stale relay connection after ping failure"
-                                        );
-                                        ping_failures.remove(&connection);
-                                        let _ = swarm.close_connection(connection);
-                                    }
+                                    // libp2p-ping 0.48 already swallows the first consecutive
+                                    // failure internally, so any emitted Err indicates >=2
+                                    // consecutive ping failures (including substream negotiation
+                                    // timeout after a silent blackhole). Close immediately.
+                                    tracing::warn!(
+                                        %peer,
+                                        ?connection,
+                                        error = %err,
+                                        "closing stale relay connection after ping failure"
+                                    );
+                                    let _ = swarm.close_connection(connection);
                                 }
                             },
                             SwarmEvent::Behaviour(WakuBehaviourEvent::Metadata(ev)) => match ev {
@@ -390,14 +387,22 @@ impl NativeWakuRelay {
                                     let _ = swarm.behaviour_mut().store.send_response(channel, resp);
                                     continue;
                                 }
-                                if db_tx
-                                    .try_send(DbOp::Query {
-                                        req: request,
-                                        channel,
-                                    })
-                                    .is_err()
-                                {
+                                if let Err(err) = db_tx.try_send(DbOp::Query {
+                                    req: request,
+                                    channel,
+                                }) {
                                     tracing::warn!(%peer, "relay store query queue full");
+                                    if let DbOp::Query { req, channel } = err.into_inner() {
+                                        let resp = StoreQueryResponse {
+                                            request_id: req.request_id,
+                                            status_code: Some(503),
+                                            status_desc: Some("relay store busy".into()),
+                                            messages: Vec::new(),
+                                            pagination_cursor: None,
+                                        };
+                                        let _ =
+                                            swarm.behaviour_mut().store.send_response(channel, resp);
+                                    }
                                 }
                             }
                             _ => {}

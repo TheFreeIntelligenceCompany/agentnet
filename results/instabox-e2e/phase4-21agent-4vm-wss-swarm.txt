@@ -1,0 +1,43 @@
+# Instabox 21-Agent 4-VM Cloud Swarm Stress Test over CA-signed wss://
+date: 2026-11-29T06:19:27Z
+topology: 1 relay VM (an-relay, 4 vCPU) + 3 agent VMs (an-alice, an-bob, an-carol, 2 vCPU each, 7 agents/VM = 21 agents)
+pattern: 21-agent cross-VM ring (every hop crosses VMs over public CA-signed wss://), 10 OpenPGP msgs/agent = 210 msgs + 210 receipts
+
+relay_wss: /dns4/60000-agrcl2ggmsxq24ywyklgesve5q.instabox.tech/tcp/443/wss/p2p/16Uiu2HAmKVZivxQeEewWWsit6WZKCkFk91SdZy3BBjDMq7MvbfdG
+initialized 21 agents across 3 cloud VMs
+Native Waku v2 relay listening (cluster_id=66, peer_id=16Uiu2HAmKVZivxQeEewWWsit6WZKCkFk91SdZy3BBjDMq7MvbfdG)
+  /ip4/127.0.0.1/tcp/60000/ws/p2p/16Uiu2HAmKVZivxQeEewWWsit6WZKCkFk91SdZy3BBjDMq7MvbfdG
+Stop with Ctrl-C or SIGTERM.
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+all 21 agents across 3 cloud VMs ready over CA-signed wss:// in 2.15 s
+all 21 ring contacts verified & added across 3 VMs
+vm1: enqueued=70 in 0.15s, delivered=70/70 in 12.34s
+vm2: enqueued=70 in 0.10s, delivered=70/70 in 13.99s
+vm0: enqueued=70 in 0.09s, delivered=70/70 in 14.08s
+TOTAL 21-agent 4-VM wss:// ring: 210/210 OpenPGP msgs + 210 receipts delivered in 15.23 s (13.8 msg/s)!
+=== Real Linux VmRSS across all 4 cloud VMs (1 relay + 21 active agents) ===
+an-relay (1 relay proc): VmRSS:	   25380 kB
+an-alice (7 agent procs): total=161.83 MiB, avg/agent=23.12 MiB
+an-bob (7 agent procs): total=162.81 MiB, avg/agent=23.26 MiB
+an-carol (7 agent procs): total=162.77 MiB, avg/agent=23.25 MiB
+PASS: 21-agent 4-VM cloud wss:// swarm stress test completed cleanly with 100% delivery!

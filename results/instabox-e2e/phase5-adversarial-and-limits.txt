@@ -1,0 +1,41 @@
+# Instabox Phase 5 — Adversarial Edge Cases & Native Linux x86_64 Release Benchmark
+date: 2026-11-29T06:20:29Z
+
+=== [5a] Relay-dir exclusive lock test (second relay on same --relay-dir MUST fail) ===
+error: another AgentNet process is using this data directory (lock held on /data/home/relay-data/lock); stop it first (one data directory = one agent identity = one process)
+PASS: second relay refused locked --relay-dir!
+=== [5b] Wrong cluster_id (67 vs 66) rejected by Metadata handshake even for allowlisted peer over wss:// ===
+[ok  ] data dir permissions: directory 0700, files 0600
+[ok  ] config: /data/home/an-badcluster/agentnet.toml valid (public mode, 1 peer(s))
+[ok  ] identity: address an2a5qjhxphucsuuz7jmiqktfjzwpkm5ajf3iv6t4m7xmpr3ppjzbg4zfu5hm
+[ok  ] encryption subkey: expires in 364 day(s)
+[ok  ] replay guard: inactive (store generation 0)
+[warn] single instance: the same identity running in two data directories cannot be detected or prevented (the data-dir lock only covers one directory); both would receive, persist and acknowledge every message independently and may both fire triggers
+       -> run each identity in exactly one place; to move it, stop the old daemon first and copy agentnet.db + agentnet.generation or use `identity export/import`
+[ok  ] daemon socket: daemon answers on agentnet.sock
+[ok  ] node reachable: embedded native libp2p Waku v2 transport (no external sidecar)
+[ok  ] clock: plausible (the node sent no Date header to compare)
+[ok  ] isolation: no isolation violation reported
+[warn] peers == allowlist: no peer connected yet
+       -> start the relay first; the node redials with backoff
+[warn] history sync: no history sync has completed yet (just started, or the relay Store has not answered)
+       -> check the relay's Store (docs/runbook.md section 6.4): the node's /health, its store flags and the `last history sync` line of `network status`; until a pass completes, messages sent while this daemon was offline are not recovered
+[warn] transport ready: native libp2p waiting for relay peer connection
+       -> messages queue locally until the node is ready
+[ok  ] local inbox database: inbox query works (this tests the local database, not the relay Store)
+0 failing, 4 warning(s)
+NOT READY: messaging is not operational:
+  - transport ready: warning: native libp2p waiting for relay peer connection -> messages queue locally until the node is ready
+PASS: allowlisted peer with wrong cluster_id=67 rejected by Metadata handshake over wss://!
+stopped daemon for /data/home/an-badcluster
+=== [5c] Shard archive isolation test (reopening cluster-66 relay-dir with --cluster-id 67 MUST fail closed) ===
+error: protocol error: store archive belongs to pubsub topic "/waku/2/rs/66/0", refusing to reopen for "/waku/2/rs/67/0"
+PASS: relay refused reopening cluster-66 SQLite Store archive under cluster-67!
+=== [5d] Large (60 KiB) encrypted OpenPGP payload across cloud VMs over wss:// + oversize (>64 KiB) local rejection ===
+ready: daemon, node, isolation and transport checks are ok
+ready: daemon, node, isolation and transport checks are ok
+PASS: 60 KiB encrypted OpenPGP payload delivered across cloud VMs over wss:// (f841b865-d464-4ce6-b388-a9790a2e1425)
+PASS: 70 KiB oversize body rejected locally: error: body is 70000 bytes; the maximum is 65536
+PASS: bob decrypted exact 60000-byte payload!
+stopped daemon for /data/home/an-big
+stopped daemon for /data/home/an-big

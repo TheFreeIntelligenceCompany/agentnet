@@ -78,11 +78,12 @@ pub(crate) fn build_behaviour(
 
     // Active Ping keepalive; ping failures are explicitly handled in the event
     // loops via `swarm.close_connection(connection)` (libp2p-ping 0.48 does not
-    // auto-close connections on ping failure).
+    // auto-close connections on ping failure, and silently swallows the first
+    // consecutive failure internally before emitting `Err`).
     let ping = ping::Behaviour::new(
         ping::Config::new()
-            .with_interval(Duration::from_secs(15))
-            .with_timeout(Duration::from_secs(10)),
+            .with_interval(Duration::from_secs(10))
+            .with_timeout(Duration::from_secs(5)),
     );
 
     let agent_version = if is_relay {
@@ -115,12 +116,19 @@ pub(crate) fn build_behaviour(
         .flood_publish(true)
         .max_transmit_size(max_transmit)
         .heartbeat_interval(Duration::from_millis(500))
-        .mesh_n_low(1)
-        .mesh_n(2)
-        .mesh_n_high(12)
         .mesh_outbound_min(0);
     if is_relay {
-        gs_builder.validate_messages();
+        // Hub relays serve star-topology leaf agents that only peer with the
+        // relay (not with each other). Keeping mesh_n/mesh_n_high aligned with
+        // the 256-connection limit prevents GossipSub from pruning leaf agents
+        // out of the eager forwarding mesh once >12 agents connect.
+        gs_builder
+            .mesh_n_low(1)
+            .mesh_n(256)
+            .mesh_n_high(256)
+            .validate_messages();
+    } else {
+        gs_builder.mesh_n_low(1).mesh_n(4).mesh_n_high(12);
     }
     let gs_cfg = gs_builder
         .build()
