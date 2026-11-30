@@ -1,0 +1,277 @@
+# Elipsis Release Packaging Workflow
+#
+# Triggers ONLY on version tags (`v*`) or manual `workflow_dispatch` dry-runs.
+# Publishes a GitHub Release ONLY when triggered by a `v*` tag push; manual
+# `workflow_dispatch` runs always skip GitHub Release publication and upload
+# build artifacts + SHA256SUMS.txt instead.
+#
+# STATUS: UNTESTED until a release workflow run (manual dry-run or authorized tag).
+# Publishing a real release tag requires explicit authorization from the
+# repository holder (AGENTS.md, docs/releasing.md).
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry-run mode (workflow_dispatch never publishes a GitHub Release; uploads artifacts instead)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned toolchain matching ci.yml (Cargo.toml declares rust-version = "1.89").
+  RUST_TOOLCHAIN: "1.92.0"
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+            features: "--no-default-features --features crypto-rust"
+            static_musl: true
+            openssl_brew: false
+            openssl_apt: false
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            features: ""
+            static_musl: false
+            openssl_brew: false
+            openssl_apt: true
+          - target: aarch64-apple-darwin
+            os: macos-14
+            features: ""
+            static_musl: false
+            openssl_brew: true
+            openssl_apt: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            TAG="dryrun-${SHORT_SHA}"
+          fi
+          echo "value=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved release tag: ${TAG}"
+
+      - name: Install Linux musl build prerequisites (zero OpenSSL / zero libclang)
+        if: ${{ matrix.static_musl }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools cmake file binutils
+
+      - name: Install Linux OpenSSL 3 build prerequisites (crypto-openssl)
+        if: ${{ matrix.openssl_apt }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libssl-dev pkg-config clang libclang-dev build-essential file
+
+      - name: Configure macOS Homebrew OpenSSL 3 (crypto-openssl)
+        if: ${{ matrix.openssl_brew }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! brew list --versions openssl@3 >/dev/null 2>&1; then
+            brew install openssl@3
+          fi
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          echo "OPENSSL_DIR=${OPENSSL_PREFIX}" >> "${GITHUB_ENV}"
+          echo "Using OpenSSL 3 at ${OPENSSL_PREFIX}"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build elipsis binary (locked)
+        shell: bash
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          cargo build --release --locked \
+            --target "${{ matrix.target }}" \
+            -p elipsis-cli \
+            ${{ matrix.features }}
+
+      - name: Verify static ELF linking (x86_64-unknown-linux-musl)
+        if: ${{ matrix.static_musl }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/elipsis"
+          file "${BIN}"
+          # Verify true static linking (handles both static and static-pie ELF binaries):
+          # must have LOAD segments, NO PT_INTERP dynamic linker, and NO DT_NEEDED entries.
+          readelf -lW "${BIN}" | grep -q "LOAD"
+          if readelf -lW "${BIN}" | grep -q "INTERP"; then
+            echo "ERROR: static musl binary has a PT_INTERP dynamic linker!" >&2
+            exit 1
+          fi
+          if readelf -dW "${BIN}" 2>/dev/null | grep -q "(NEEDED)"; then
+            echo "ERROR: static musl binary has DT_NEEDED shared library dependencies!" >&2
+            exit 1
+          fi
+          LDD_OUT="$(ldd "${BIN}" 2>&1 || true)"
+          echo "ldd output: ${LDD_OUT}"
+          if ! printf '%s\n' "${LDD_OUT}" | grep -Eq "not a dynamic executable|statically linked"; then
+            echo "ERROR: ldd did not confirm a static executable!" >&2
+            exit 1
+          fi
+
+      - name: Smoke-test binary on native runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/elipsis"
+          "${BIN}" --version
+          "${BIN}" --help >/dev/null
+          "${BIN}" relay serve --help >/dev/null
+          "${BIN}" serve --help >/dev/null
+          "${BIN}" doctor --help >/dev/null
+
+      - name: Package release tarball
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.value }}"
+          TARGET="${{ matrix.target }}"
+          PKG_NAME="elipsis-${TAG}-${TARGET}"
+          STAGE="stage/${PKG_NAME}"
+          mkdir -p "${STAGE}/docs" dist
+
+          cp "target/${TARGET}/release/elipsis" "${STAGE}/elipsis"
+          chmod 0755 "${STAGE}/elipsis"
+          cp LICENSE "${STAGE}/LICENSE"
+          cp README.md "${STAGE}/README.md"
+          cp docs/cli-help.txt "${STAGE}/docs/cli-help.txt"
+          cp THIRD-PARTY-NOTICES.md "${STAGE}/THIRD-PARTY-NOTICES.md"
+
+          # Ship the LGPL-2.0-or-later text from sequoia-openpgp per docs/licensing.md.
+          LGPL_SRC="$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -path '*/sequoia-openpgp-2.5.0/LICENSE.txt' -print -quit || true)"
+          if [ -n "${LGPL_SRC}" ] && [ -f "${LGPL_SRC}" ]; then
+            cp "${LGPL_SRC}" "${STAGE}/LICENSE-LGPL-2.0.txt"
+          else
+            echo "WARNING: sequoia-openpgp-2.5.0/LICENSE.txt not found in Cargo cache" >&2
+          fi
+
+          tar -C stage -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          ls -lh "dist/${PKG_NAME}.tar.gz"
+
+      - name: Upload target tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: tarball-${{ matrix.target }}
+          path: dist/elipsis-*.tar.gz
+          retention-days: 14
+
+  release:
+    name: Checksums & GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: tarball-*
+          merge-multiple: true
+          path: dist
+
+      - name: Compute and verify SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C sha256sum elipsis-*.tar.gz | LC_ALL=C sort > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload combined release bundle (always available for dry-run inspection)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle
+          path: |
+            dist/elipsis-*.tar.gz
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Report dry-run skip
+        if: ${{ github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v') }}
+        shell: bash
+        run: |
+          echo "Skipping GitHub Release publication (event=${GITHUB_EVENT_NAME}, ref=${GITHUB_REF}, dry_run=${{ inputs.dry_run }})."
+          echo "Download the 'release-bundle' workflow artifact to inspect tarballs and SHA256SUMS.txt."
+
+      - name: Publish GitHub Release (v* tags only)
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          COMMIT="${GITHUB_SHA}"
+          cat > release-notes.md <<EOF
+          ## Elipsis ${TAG}
+
+          > **Experimental MVP — not cryptographically audited and not forward-secret.**
+          > Message protection uses RFC 9580 OpenPGP (\`sequoia-openpgp\` 2.5.0). Elipsis is not intended for situations where cryptography is critical; an independent cryptographic review is required before production use involving sensitive information.
+
+          ### Artifacts
+
+          - \`elipsis-${TAG}-x86_64-unknown-linux-musl.tar.gz\` — 100% static Linux x86_64 binary (\`--no-default-features --features crypto-rust\`, zero OpenSSL / zero shared libs)
+          - \`elipsis-${TAG}-x86_64-unknown-linux-gnu.tar.gz\` — Linux x86_64 binary (default \`crypto-openssl\`, dynamically links system OpenSSL 3)
+          - \`elipsis-${TAG}-aarch64-apple-darwin.tar.gz\` — macOS Apple Silicon binary (default \`crypto-openssl\`, dynamically links Homebrew \`openssl@3\`)
+          - \`SHA256SUMS.txt\` — SHA-256 checksums for all release archives
+
+          ### Third-party licensing (LGPL-2.0-or-later)
+
+          Elipsis is MIT licensed (\`LICENSE\`). Distributed \`elipsis\` binaries statically link \`sequoia-openpgp 2.5.0\` and \`buffered-reader 1.4.1\` (\`LGPL-2.0-or-later\`). Each archive includes \`THIRD-PARTY-NOTICES.md\` and the LGPL licence text.
+
+          - Elipsis source commit: \`${COMMIT}\` (\`https://github.com/${GITHUB_REPOSITORY}/tree/${TAG}\`)
+          - Sequoia source: \`https://gitlab.com/sequoia-pgp/sequoia\` and crates.io (\`sequoia-openpgp\` 2.5.0, \`buffered-reader\` 1.4.1)
+          - Rebuild instructions with a modified Sequoia copy: see \`THIRD-PARTY-NOTICES.md\` and \`docs/licensing.md\`.
+          EOF
+
+          gh release create "${TAG}" \
+            dist/elipsis-*.tar.gz \
+            dist/SHA256SUMS.txt \
+            --title "Elipsis ${TAG}" \
+            --notes-file release-notes.md \
+            --verify-tag

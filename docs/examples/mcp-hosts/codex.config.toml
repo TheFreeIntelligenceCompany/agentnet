@@ -1,0 +1,7 @@
+# Codex CLI (~/.codex/config.toml)
+# Requires `elipsis --data-dir /home/you/.elipsis serve` running in the background
+# (or append "--embedded" to args to run the daemon inside the MCP process).
+
+[mcp_servers.elipsis]
+command = "/absolute/path/to/elipsis"
+args = ["--data-dir", "/home/you/.elipsis", "mcp"]

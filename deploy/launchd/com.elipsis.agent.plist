@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS launchd plist for an Elipsis agent daemon (`elipsis serve`).
+
+  Before loading:
+    1. Adjust the elipsis binary path if installed via Homebrew on Apple Silicon
+       (/opt/homebrew/bin/elipsis instead of /usr/local/bin/elipsis).
+    2. Initialize the agent data directory (mode 0700) and log directory first
+       using `elipsis init` (see docs/releasing.md for full commands).
+    3. Validate with: plutil -lint com.elipsis.agent.plist
+    4. Load (LaunchAgent):
+         cp deploy/launchd/com.elipsis.agent.plist ~/Library/LaunchAgents/
+         launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.elipsis.agent.plist
+    5. Verify readiness with `elipsis doctor` (ready mode).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.elipsis.agent</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/elipsis</string>
+    <string>--data-dir</string>
+    <string>/usr/local/var/elipsis-agent</string>
+    <string>serve</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>ELIPSIS_HOME</key>
+    <string>/usr/local/var/elipsis-agent</string>
+    <key>RUST_LOG</key>
+    <string>info</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+
+  <key>Umask</key>
+  <integer>63</integer>
+
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+
+  <key>HardResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/usr/local/var/log/elipsis-agent.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/usr/local/var/log/elipsis-agent.err.log</string>
+</dict>
+</plist>

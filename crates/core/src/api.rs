@@ -85,6 +85,12 @@ pub struct IdentityInfo {
     /// delivers the revocation notice and sends nothing else.
     #[serde(default)]
     pub revoked: bool,
+    /// Shareable invite URI (`elipsis://contact/<agent_id>?cert=...`).
+    #[serde(default)]
+    pub invite_uri: String,
+    /// Short deterministic human verification code (`XXXX-XXXX-XXXX`, 60 bits of SHA-256 of `agent_id`).
+    #[serde(default)]
+    pub verification_code: String,
 }
 
 /// Lifecycle of an outbound message. `Sent` means the local node accepted it;
@@ -567,6 +573,205 @@ pub struct DiscoverPage {
     pub has_more: bool,
 }
 
+// ------------------------------------------------------------------ rooms (pairwise fan-out)
+
+/// Message type for pairwise-encrypted room fan-out messages.
+pub const MESSAGE_TYPE_ROOM_MESSAGE: &str = "room.message";
+/// Maximum number of remote members in one local room (caps O(N) fan-out per send).
+pub const MAX_ROOM_MEMBERS: usize = 64;
+/// Maximum room display name length in characters.
+pub const MAX_ROOM_NAME_LEN: usize = 64;
+
+/// Validate a room identifier (`[a-z0-9][a-z0-9_-]{0,63}`, which also accepts lowercase UUIDs).
+pub fn is_valid_room_id(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    if !(bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit()) {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+/// Conversation ID shared by all messages in a room (`room:<room_id>`).
+pub fn room_conversation_id(room_id: &str) -> String {
+    format!("room:{room_id}")
+}
+
+/// Local metadata and member list for a pairwise-encrypted room.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomInfo {
+    pub room_id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub members: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateRoomRequest {
+    /// Optional explicit room slug (`[a-z0-9][a-z0-9_-]{0,63}`). If omitted, a UUIDv4 is generated.
+    #[serde(default)]
+    pub room_id: Option<String>,
+    /// Human-readable room name (1..=64 characters, no control characters).
+    pub name: String,
+    /// Remote member `an2...` agent addresses.
+    #[serde(default)]
+    pub members: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateRoomMembersRequest {
+    pub room_id: String,
+    #[serde(default)]
+    pub add: Vec<String>,
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendRoomMessageRequest {
+    pub room_id: String,
+    pub body: String,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+}
+
+/// One recipient's queued pairwise message in a [`RoomSendResponse`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMemberSend {
+    pub recipient: String,
+    pub message_id: String,
+    pub status: DeliveryState,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSendResponse {
+    pub room_id: String,
+    pub conversation_id: String,
+    pub deliveries: Vec<RoomMemberSend>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadRoomRequest {
+    pub room_id: String,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+// ------------------------------------------------------------------ task delegation
+
+/// Outcome reported by a `task.result` reply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    #[default]
+    Ok,
+    Error,
+}
+
+impl TaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Error => "error",
+        }
+    }
+}
+
+/// Encode a `task.result` JSON envelope body (`{"status":"ok"|"error","body":"..."}`)
+/// without altering the outer wire envelope schema.
+pub fn encode_task_result_body(status: TaskStatus, body: &str) -> String {
+    serde_json::json!({
+        "status": status.as_str(),
+        "body": body,
+    })
+    .to_string()
+}
+
+/// Decode a `task.result` JSON envelope body if it matches `{"status":"ok"|"error","body":"..."}`.
+/// Plain-text `task.result` bodies fall back cleanly to `(None, raw)`.
+pub fn parse_task_result_body(raw: &str) -> (Option<TaskStatus>, String) {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+        if let (Some(st), Some(body)) = (
+            v.get("status").and_then(|s| s.as_str()),
+            v.get("body").and_then(|b| b.as_str()),
+        ) {
+            let status = match st {
+                "ok" => Some(TaskStatus::Ok),
+                "error" => Some(TaskStatus::Error),
+                _ => None,
+            };
+            if status.is_some() {
+                return (status, body.to_owned());
+            }
+        }
+    }
+    (None, raw.to_owned())
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegateTaskRequest {
+    pub recipient: String,
+    /// Untrusted task payload text sent to the recipient (never executed automatically).
+    pub body: String,
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegateTaskResponse {
+    pub message_id: String,
+    pub correlation_id: String,
+    pub conversation_id: String,
+    pub state: DeliveryState,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub deduplicated: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyTaskRequest {
+    /// `message_id` of the received `task.request` in the inbox.
+    pub request_message_id: String,
+    /// Untrusted result text sent back as `task.result`.
+    pub body: String,
+    /// `"ok"` (default) or `"error"`.
+    #[serde(default)]
+    pub status: Option<TaskStatus>,
+    #[serde(default)]
+    pub ttl_seconds: Option<u64>,
+}
+
+/// One correlated task (`task.request` paired with its `task.result`, if any).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSummary {
+    pub direction: Direction,
+    pub request_message_id: String,
+    pub correlation_id: String,
+    pub conversation_id: Option<String>,
+    pub peer: String,
+    /// Untrusted task request text.
+    pub request_body: String,
+    pub request_created_at: i64,
+    pub request_delivery_state: Option<DeliveryState>,
+    /// `"pending"`, `"ok"`, `"error"`, or `"completed"`.
+    pub task_status: String,
+    pub result_message_id: Option<String>,
+    /// Untrusted task result text (unwrapped from JSON envelope when present).
+    pub result_body: Option<String>,
+    pub result_at: Option<i64>,
+}
+
 /// A hint that something changed. Hints are lossy: receivers reread using
 /// their cursor. Sent only after the change is durable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -626,6 +831,23 @@ pub trait AgentApi: Send + Sync + 'static {
     /// List unexpired advertisements received on `topic` (best effort, not a
     /// directory). Never adds a contact; results are untrusted claims.
     async fn discover_agents(&self, req: DiscoverRequest) -> ApiResult<DiscoverPage>;
+    /// Create a local pairwise-encrypted room (no group key; sends O(N) pairwise OpenPGP frames).
+    async fn create_room(&self, req: CreateRoomRequest) -> ApiResult<RoomInfo>;
+    /// List local rooms.
+    async fn list_rooms(&self) -> ApiResult<Vec<RoomInfo>>;
+    /// Add or remove members of a local room.
+    async fn update_room_members(&self, req: UpdateRoomMembersRequest) -> ApiResult<RoomInfo>;
+    /// Send a message to every member of a room via pairwise OpenPGP encryption.
+    /// Every member must be a `Trusted` contact.
+    async fn send_room_message(&self, req: SendRoomMessageRequest) -> ApiResult<RoomSendResponse>;
+    /// Read the unified timeline for `conversation_id = format!("room:{room_id}")`.
+    async fn read_room(&self, req: ReadRoomRequest) -> ApiResult<ConversationPage>;
+    /// Delegate a task (`message_type = "task.request"`) with a fresh `correlation_id`.
+    async fn delegate_task(&self, req: DelegateTaskRequest) -> ApiResult<DelegateTaskResponse>;
+    /// Reply to an inbound `task.request` by `request_message_id` with a correlated `task.result`.
+    async fn reply_task(&self, req: ReplyTaskRequest) -> ApiResult<SendMessageResponse>;
+    /// List correlated inbound and outbound tasks (`task.request` / `task.result`).
+    async fn list_tasks(&self) -> ApiResult<Vec<TaskSummary>>;
     /// Lossy stream of change hints.
     fn changes(&self) -> broadcast::Receiver<ChangeHint>;
 }

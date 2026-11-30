@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use elipsis_core::api::Trust;
+use elipsis_core::api::{TaskStatus, Trust};
 
 const EXIT_CODES: &str = "\
 QUICKSTART (ZERO DOCKER, NATIVE RUST WAKU V2):
@@ -17,7 +17,7 @@ QUICKSTART (ZERO DOCKER, NATIVE RUST WAKU V2):
 
 COMMAND GROUPS:
   Setup & daemon:       init, serve, stop, doctor, status
-  Messaging:            send, inbox, ack, outbox
+  Messaging:            send, inbox, ack, outbox, room, task
   Identity & contacts:  identity, contact
   Automation & MCP:     mcp, trigger, events, discovery
   Relay:                relay
@@ -197,9 +197,19 @@ pub enum Command {
         #[command(subcommand)]
         action: ContactCmd,
     },
+    /// Manage pairwise-encrypted rooms (O(N) fan-out over individual OpenPGP messages).
+    Room {
+        #[command(subcommand)]
+        action: RoomCmd,
+    },
+    /// Delegate tasks (`task.request`), reply with results (`task.result`), and list correlated tasks.
+    Task {
+        #[command(subcommand)]
+        action: TaskCmd,
+    },
     /// Serve MCP over stdio as a thin client of the running daemon.
     ///
-    /// Exposes 15 tools and `elipsis://inbox` resource subscriptions. stdout
+    /// Exposes 21 tools and `elipsis://inbox` resource subscriptions. stdout
     /// carries only MCP protocol frames. If the daemon is not running the server
     /// still starts and every tool returns an `unavailable` error saying how to
     /// start it. For loopback Streamable HTTP MCP, enable `[mcp_http]` in `elipsis.toml`.
@@ -270,13 +280,16 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum IdentityCmd {
-    /// Print the public identity (address, certificate, or `--revocation`). Never prints secrets.
+    /// Print the public identity (address, certificate, `--invite`, or `--revocation`). Never prints secrets.
     Show {
         /// Print only the raw public OpenPGP certificate (useful for redirecting to a .cert file).
-        #[arg(long, conflicts_with_all = ["json", "revocation"])]
+        #[arg(long, conflicts_with_all = ["json", "revocation", "invite"])]
         cert_only: bool,
+        /// Print the shareable `elipsis://contact/...` invite URI and short human verification code.
+        #[arg(long, conflicts_with_all = ["cert_only", "revocation"])]
+        invite: bool,
         /// Print the revocation document (revoked certificate) of a revoked identity.
-        #[arg(long, conflicts_with = "cert_only")]
+        #[arg(long, conflicts_with_all = ["cert_only", "invite"])]
         revocation: bool,
     },
     /// Write a passphrase-encrypted (age) export of the identity.
@@ -362,21 +375,25 @@ impl From<TrustArg> for Trust {
 
 #[derive(Subcommand)]
 pub enum ContactCmd {
-    /// Add a contact from its public OpenPGP certificate, or merge an update into a known one.
+    /// Add a contact from its public OpenPGP certificate or `elipsis://contact/...` invite URI, or merge an update into a known one.
     ///
     /// First contact pins the certificate's fingerprint: pass --expect with the
-    /// address obtained out of band. Without --expect the contact is added as
+    /// address or --verify-code with the 12-character verification code obtained
+    /// out of band. Without --expect or --verify-code the contact is added as
     /// untrusted and --trust trusted is refused.
     Add {
-        /// The certificate (base64url or ASCII armor), `@FILE` to read it from a file, or `-` for stdin.
+        /// The certificate (base64url or ASCII armor), `elipsis://contact/...` invite URI, `@FILE` to read from a file, or `-` for stdin.
         record: String,
         /// Require the certificate to be for exactly this address (obtained out of band).
         #[arg(long, value_name = "ADDRESS")]
         expect: Option<String>,
-        /// Local nickname (can be used instead of the full address in `send`, `contact`, and `trigger`).
+        /// Require the certificate's address to match this 12-char verification code (e.g. XXXX-XXXX-XXXX) obtained out of band.
+        #[arg(long, value_name = "CODE")]
+        verify_code: Option<String>,
+        /// Local nickname (can be used instead of the full address in `send`, `contact`, `room`, `task`, and `trigger`).
         #[arg(long, value_name = "ALIAS")]
         alias: Option<String>,
-        /// Trust decision (default: trusted with --expect, untrusted without it).
+        /// Trust decision (default: trusted with --expect or --verify-code, untrusted without either).
         #[arg(long, value_enum)]
         trust: Option<TrustArg>,
     },
@@ -400,6 +417,116 @@ pub enum ContactCmd {
         /// Contact alias or `an2...` address.
         contact: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum RoomCmd {
+    /// Create a local pairwise-encrypted room.
+    Create {
+        /// Display name for the room (1-64 characters).
+        name: String,
+        /// Optional explicit room_id slug (`[a-z0-9][a-z0-9_-]{0,63}`; default: generated UUIDv4).
+        #[arg(long, value_name = "ROOM_ID")]
+        id: Option<String>,
+        /// Remote member contact alias or `an2...` address (repeatable).
+        #[arg(long = "member", value_name = "CONTACT")]
+        members: Vec<String>,
+    },
+    /// List local rooms.
+    List,
+    /// Add one or more contacts (by alias or `an2...` address) to a room.
+    AddMember {
+        /// Room identifier.
+        room_id: String,
+        /// Contact alias(es) or `an2...` address(es) to add.
+        #[arg(required = true, value_name = "CONTACT")]
+        members: Vec<String>,
+    },
+    /// Remove one or more contacts (by alias or `an2...` address) from a room.
+    RemoveMember {
+        /// Room identifier.
+        room_id: String,
+        /// Contact alias(es) or `an2...` address(es) to remove.
+        #[arg(required = true, value_name = "CONTACT")]
+        members: Vec<String>,
+    },
+    /// Send a pairwise-encrypted message to every trusted member of a room.
+    Send {
+        /// Room identifier.
+        room_id: String,
+        /// Message body (UTF-8; `-` reads from stdin).
+        body: String,
+        /// Wait up to SECONDS (default 30) for ALL member receipts to reach `delivered`.
+        #[arg(long, num_args = 0..=1, default_missing_value = "30", value_name = "SECONDS")]
+        wait: Option<u64>,
+        /// Time to live in seconds.
+        #[arg(long, value_name = "SECONDS")]
+        ttl: Option<u64>,
+    },
+    /// Read the unified chronological timeline for a room (`conversation_id = room:<room_id>`).
+    Read {
+        /// Room identifier.
+        room_id: String,
+        /// Continue after this cursor (`next_cursor` of the previous page).
+        #[arg(long, value_name = "CURSOR")]
+        cursor: Option<String>,
+        /// Maximum entries (default 50, maximum 200).
+        #[arg(long, value_name = "N")]
+        limit: Option<u32>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum TaskStatusArg {
+    Ok,
+    Error,
+}
+
+impl From<TaskStatusArg> for TaskStatus {
+    fn from(s: TaskStatusArg) -> Self {
+        match s {
+            TaskStatusArg::Ok => TaskStatus::Ok,
+            TaskStatusArg::Error => TaskStatus::Error,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub enum TaskCmd {
+    /// Delegate a task (`task.request`) to a contact (by alias or `an2...` address).
+    Send {
+        /// Recipient contact alias or `an2...` address.
+        recipient: String,
+        /// Task payload body (UTF-8, untrusted data; `-` reads from stdin).
+        body: String,
+        /// Wait up to SECONDS (default 30) for a correlated `task.result` reply from the recipient.
+        #[arg(long, num_args = 0..=1, default_missing_value = "30", value_name = "SECONDS")]
+        wait_result: Option<u64>,
+        /// Optional conversation id.
+        #[arg(long, value_name = "ID")]
+        conversation: Option<String>,
+        /// Time to live in seconds.
+        #[arg(long, value_name = "SECONDS")]
+        ttl: Option<u64>,
+        /// Optional idempotency key.
+        #[arg(long, value_name = "KEY")]
+        idempotency_key: Option<String>,
+    },
+    /// Reply to an inbound `task.request` with a correlated `task.result`.
+    Reply {
+        /// `message_id` of the received `task.request` in the inbox.
+        request_message_id: String,
+        /// Result body text (UTF-8; `-` reads from stdin).
+        body: String,
+        /// Task outcome status (`ok` or `error`, default `ok`).
+        #[arg(long, value_enum, default_value_t = TaskStatusArg::Ok)]
+        status: TaskStatusArg,
+        /// Time to live in seconds.
+        #[arg(long, value_name = "SECONDS")]
+        ttl: Option<u64>,
+    },
+    /// List correlated inbound and outbound tasks (`task.request` / `task.result`).
+    List,
 }
 
 #[derive(Subcommand)]
@@ -529,6 +656,12 @@ pub enum RelayCmd {
         /// Maximum stored frames (default 100000).
         #[arg(long, default_value_t = 100_000, value_name = "N")]
         retention_capacity: usize,
+        /// Optional HTTP `/healthz` + Prometheus `/metrics` bind address (e.g. `127.0.0.1:9100` or `127.0.0.1:0`; off by default; non-loopback refused unless `--metrics-allow-non-loopback` is set).
+        #[arg(long, value_name = "HOST:PORT")]
+        metrics_listen: Option<String>,
+        /// Explicitly allow `--metrics-listen` to bind a non-loopback address (metrics/health endpoints have no authentication).
+        #[arg(long)]
+        metrics_allow_non_loopback: bool,
     },
     /// Generate a fresh 32-byte secp256k1 node key and print its deterministic libp2p peer ID.
     Keygen,

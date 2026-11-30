@@ -1,0 +1,74 @@
+# Multi-stage Dockerfile for a standalone Elipsis pure-Rust Waku v2 Relay + Store v3 server.
+#
+# Builds a 100% static musl binary (`--no-default-features --features crypto-rust`,
+# zero OpenSSL, zero shared libraries) for the builder's native architecture
+# (`x86_64` or `aarch64`) and copies it into a minimal `alpine:3.20` runtime
+# running as an unprivileged `elipsis` user.
+#
+# Security notice:
+#   Elipsis is an experimental MVP (not cryptographically audited, not forward-secret).
+#   `elipsis relay serve` fails closed on non-loopback addresses unless `--allow-peer`
+#   (recommended) or `--open` is passed. Never use `--open` on an internet-exposed
+#   relay without an external firewall or TLS reverse-proxy access control.
+
+FROM rust:1.89-alpine AS builder
+
+RUN apk add --no-cache \
+    musl-dev \
+    gcc \
+    cmake \
+    make \
+    binutils \
+    file
+
+WORKDIR /src
+
+# Copy workspace manifests, lockfile, and member crates needed for `--locked` builds.
+COPY Cargo.toml Cargo.lock LICENSE THIRD-PARTY-NOTICES.md ./
+COPY crates ./crates
+COPY tests/acceptance ./tests/acceptance
+
+# Build a statically linked musl binary for the current architecture (x86_64 or aarch64).
+# Passing `--target` keeps host proc-macros dynamically linked on Alpine while the
+# target binary links musl statically (`+crt-static`).
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
+ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static"
+RUN TARGET="$(uname -m)-unknown-linux-musl" \
+ && cargo build --release --locked \
+    --target "${TARGET}" \
+    -p elipsis-cli \
+    --no-default-features \
+    --features crypto-rust \
+ && mkdir -p /out \
+ && cp "target/${TARGET}/release/elipsis" /out/elipsis \
+ && chmod 0755 /out/elipsis \
+ && file /out/elipsis \
+ && readelf -lW /out/elipsis | grep -q "LOAD" \
+ && ! readelf -lW /out/elipsis | grep -q "INTERP" \
+ && ! readelf -dW /out/elipsis 2>/dev/null | grep -q "(NEEDED)" \
+ && LGPL_SRC="$(find "${CARGO_HOME:-/usr/local/cargo}/registry/src" -path '*/sequoia-openpgp-2.5.0/LICENSE.txt' -print -quit)" \
+ && cp "${LGPL_SRC}" /out/LICENSE-LGPL-2.0.txt
+
+FROM alpine:3.20
+
+RUN addgroup -S elipsis \
+ && adduser -S -G elipsis -h /var/lib/elipsis-relay -s /sbin/nologin elipsis \
+ && mkdir -p /var/lib/elipsis-relay /usr/share/licenses/elipsis \
+ && chown elipsis:elipsis /var/lib/elipsis-relay \
+ && chmod 0700 /var/lib/elipsis-relay
+
+COPY --from=builder /out/elipsis /usr/local/bin/elipsis
+COPY --from=builder /src/LICENSE /usr/share/licenses/elipsis/LICENSE
+COPY --from=builder /src/THIRD-PARTY-NOTICES.md /usr/share/licenses/elipsis/THIRD-PARTY-NOTICES.md
+COPY --from=builder /out/LICENSE-LGPL-2.0.txt /usr/share/licenses/elipsis/LICENSE-LGPL-2.0.txt
+
+USER elipsis
+WORKDIR /var/lib/elipsis-relay
+
+VOLUME ["/var/lib/elipsis-relay"]
+EXPOSE 60000/tcp
+
+ENTRYPOINT ["/usr/local/bin/elipsis"]
+# Fail-closed default: listening on 0.0.0.0 without --allow-peer exits with an error
+# until you configure explicit --allow-peer <AGENT_PEER_ID> arguments (see docker-compose.relay.yml).
+CMD ["relay", "serve", "--relay-dir", "/var/lib/elipsis-relay", "--listen", "/ip4/0.0.0.0/tcp/60000"]

@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use elipsis_core::api::{
-    AddContactRequest, AdvertiseRequest, AgentApi, ApiError, ChangeHint, CreateTriggerRequest,
-    DiscoverRequest, ErrorCode, GetMessageRequest, PageRequest, ReadInboxRequest,
-    SendMessageRequest, Trust,
+    AddContactRequest, AdvertiseRequest, AgentApi, ApiError, ChangeHint, CreateRoomRequest,
+    CreateTriggerRequest, DelegateTaskRequest, DiscoverRequest, ErrorCode, GetMessageRequest,
+    PageRequest, ReadInboxRequest, ReadRoomRequest, ReplyTaskRequest, SendMessageRequest,
+    SendRoomMessageRequest, Trust, UpdateRoomMembersRequest,
 };
 use elipsis_core::Node;
 use serde::de::DeserializeOwned;
@@ -477,6 +478,22 @@ async fn dispatch(ctx: &ServerCtx, method: &str, p: Value) -> Result<Value, ApiE
             to_value(n.withdraw_advert(a.topic).await?)
         }
         "discover_agents" => to_value(n.discover_agents(params::<DiscoverRequest>(p)?).await?),
+        // ---- pairwise rooms
+        "create_room" => to_value(n.create_room(params::<CreateRoomRequest>(p)?).await?),
+        "list_rooms" => to_value(n.list_rooms().await?),
+        "update_room_members" => to_value(
+            n.update_room_members(params::<UpdateRoomMembersRequest>(p)?)
+                .await?,
+        ),
+        "send_room_message" => to_value(
+            n.send_room_message(params::<SendRoomMessageRequest>(p)?)
+                .await?,
+        ),
+        "read_room" => to_value(n.read_room(params::<ReadRoomRequest>(p)?).await?),
+        // ---- task delegation
+        "delegate_task" => to_value(n.delegate_task(params::<DelegateTaskRequest>(p)?).await?),
+        "reply_task" => to_value(n.reply_task(params::<ReplyTaskRequest>(p)?).await?),
+        "list_tasks" => to_value(n.list_tasks().await?),
         "events.ack" | "ack_events" => {
             let a: AckParams = params(p)?;
             to_value(n.ack_events(a.cursor).await?)

@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use crate::api::ApiError;
 
 /// Current schema version (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// Failure of a store operation. `Display` never contains row contents.
 #[derive(Debug, thiserror::Error)]
@@ -234,6 +234,24 @@ CREATE INDEX IF NOT EXISTS outbox_rcpt_pending ON outbox (recipient) WHERE state
 CREATE INDEX IF NOT EXISTS triggers_active ON triggers (expires_at) WHERE state = 'active';
 ";
 
+/// v7 -> v8: pairwise-encrypted local rooms and membership lists.
+const SCHEMA_V8: &str = "
+CREATE TABLE IF NOT EXISTS rooms (
+  room_id    TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS room_members (
+  room_id  TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+  agent_id TEXT NOT NULL,
+  added_at INTEGER NOT NULL,
+  PRIMARY KEY (room_id, agent_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS room_members_agent ON room_members (agent_id);
+";
+
 /// The SQLite store.
 pub struct Store {
     conn: Mutex<Option<Connection>>,
@@ -298,6 +316,12 @@ impl Store {
             let tx = conn.transaction()?;
             tx.execute_batch(SCHEMA_V7)?;
             tx.pragma_update(None, "user_version", 7)?;
+            tx.commit()?;
+        }
+        if v < 8 {
+            let tx = conn.transaction()?;
+            tx.execute_batch(SCHEMA_V8)?;
+            tx.pragma_update(None, "user_version", 8)?;
             tx.commit()?;
         }
         Ok(Self {
@@ -487,6 +511,45 @@ mod tests {
             .unwrap();
         store.close();
         let store = Store::open(&path).unwrap();
+        store.close();
+    }
+
+    #[test]
+    fn migrates_a_v7_database_to_v8_with_rooms_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v7.sqlite");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_V1).unwrap();
+            conn.execute_batch(SCHEMA_V2).unwrap();
+            conn.execute_batch(SCHEMA_V3).unwrap();
+            conn.execute_batch(SCHEMA_V4).unwrap();
+            conn.execute_batch(SCHEMA_V5).unwrap();
+            conn.execute_batch(SCHEMA_V6).unwrap();
+            conn.execute_batch(SCHEMA_V7).unwrap();
+            conn.pragma_update(None, "user_version", 7).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        store
+            .tx(|tx| {
+                let v: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+                assert_eq!(v, SCHEMA_VERSION);
+                tx.execute(
+                    "INSERT INTO rooms (room_id, name, created_at, updated_at) VALUES ('ops', 'Ops', 1, 1)",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO room_members (room_id, agent_id, added_at) VALUES ('ops', 'an2abc', 1)",
+                    [],
+                )?;
+                // Cascading delete on room_members
+                tx.execute("DELETE FROM rooms WHERE room_id = 'ops'", [])?;
+                let left: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM room_members", [], |r| r.get(0))?;
+                assert_eq!(left, 0);
+                Ok(())
+            })
+            .unwrap();
         store.close();
     }
 

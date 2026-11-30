@@ -16,6 +16,7 @@ use std::sync::Arc;
 use args::*;
 use clap::Parser;
 use elipsis_core::api::*;
+use elipsis_core::{Clock, SystemClock};
 use elipsis_daemon::datadir::read_secret_file;
 use elipsis_daemon::error::DaemonError;
 use elipsis_daemon::{offline, Daemon, DaemonConfig, EventStream, RemoteAgent};
@@ -385,10 +386,12 @@ async fn run(cli: Cli) -> CliResult<i32> {
         }
         Command::Identity { action } => match action.unwrap_or(IdentityCmd::Show {
             cert_only: false,
+            invite: false,
             revocation: false,
         }) {
             IdentityCmd::Show {
                 cert_only,
+                invite,
                 revocation,
             } => {
                 if revocation {
@@ -409,17 +412,30 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     let i = offline::show_identity(&dir)?;
                     if cert_only {
                         println!("{}", i.contact_record);
+                    } else if invite {
+                        emit(json, &i, |i| {
+                            format!(
+                                "Invite URI: {}\nVerification code: {}\n\nShare the invite URI and send the verification code over a separate channel:\n  elipsis contact add '{}' --verify-code {}",
+                                i.invite_uri,
+                                i.verification_code,
+                                i.invite_uri,
+                                i.verification_code,
+                            )
+                        });
                     } else {
                         emit(json, &i, |i| {
                             format!(
-                                "Address: {}\nInbox topic: {}\nCreated: {}\nEncryption subkey expires: {}\nPublic certificate:\n{}\n\nShare with a peer:\n  elipsis contact add '{}' --expect {}",
+                                "Address: {}\nVerification code: {}\nInbox topic: {}\nCreated: {}\nEncryption subkey expires: {}\nPublic certificate:\n{}\n\nShare with a peer:\n  elipsis contact add '{}' --expect {}\nOr as an invite URI:\n  elipsis contact add '{}' --verify-code {}",
                                 i.agent_id,
+                                i.verification_code,
                                 i.inbox_topic,
                                 render::time(i.created_at),
                                 i.kem_expires_at.map(render::time).unwrap_or_else(|| "never".into()),
                                 i.contact_record,
                                 i.contact_record,
                                 i.agent_id,
+                                i.invite_uri,
+                                i.verification_code,
                             )
                         });
                     }
@@ -585,14 +601,40 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 ContactCmd::Add {
                     record,
                     expect,
+                    verify_code,
                     alias,
                     trust,
                 } => {
                     let doc = read_text_arg(&record, "contact record")?;
+                    let expected_address = if let Some(code) = verify_code {
+                        let vc = elipsis_core::invite::verify_contact_input_with_code(
+                            &doc,
+                            &code,
+                            SystemClock.now_ms(),
+                        )
+                        .map_err(|e| {
+                            CliError::new(exit::INVALID, "invalid_argument", e.to_string())
+                        })?;
+                        let derived = vc.address.to_string();
+                        if let Some(exp) = expect {
+                            if exp != derived {
+                                return Err(CliError::new(
+                                    exit::INVALID,
+                                    "invalid_argument",
+                                    format!(
+                                        "contact certificate is for {derived}, not expected {exp}"
+                                    ),
+                                ));
+                            }
+                        }
+                        Some(derived)
+                    } else {
+                        expect
+                    };
                     let c = r
                         .add_contact(AddContactRequest {
                             contact_record: doc,
-                            expected_address: expect,
+                            expected_address,
                             alias,
                             trust: trust.map(Into::into),
                         })
@@ -647,6 +689,360 @@ async fn run(cli: Cli) -> CliResult<i32> {
                             }
                         },
                     );
+                }
+            }
+        }
+        Command::Room { action } => {
+            let r = remote();
+            match action {
+                RoomCmd::Create { name, id, members } => {
+                    let mut resolved = Vec::with_capacity(members.len());
+                    for m in members {
+                        resolved.push(resolve_contact(&r, &dir, &m).await?);
+                    }
+                    let room = r
+                        .create_room(CreateRoomRequest {
+                            room_id: id,
+                            name,
+                            members: resolved,
+                        })
+                        .await?;
+                    emit(json, &room, render::room);
+                }
+                RoomCmd::List => {
+                    let rooms = r.list_rooms().await?;
+                    emit(json, &rooms, |rooms| {
+                        if rooms.is_empty() {
+                            "no rooms".to_owned()
+                        } else {
+                            rooms
+                                .iter()
+                                .map(render::room)
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        }
+                    });
+                }
+                RoomCmd::AddMember { room_id, members } => {
+                    let mut resolved = Vec::with_capacity(members.len());
+                    for m in members {
+                        resolved.push(resolve_contact(&r, &dir, &m).await?);
+                    }
+                    let room = r
+                        .update_room_members(UpdateRoomMembersRequest {
+                            room_id,
+                            add: resolved,
+                            remove: Vec::new(),
+                        })
+                        .await?;
+                    emit(json, &room, render::room);
+                }
+                RoomCmd::RemoveMember { room_id, members } => {
+                    let mut resolved = Vec::with_capacity(members.len());
+                    for m in members {
+                        resolved.push(resolve_contact(&r, &dir, &m).await?);
+                    }
+                    let room = r
+                        .update_room_members(UpdateRoomMembersRequest {
+                            room_id,
+                            add: Vec::new(),
+                            remove: resolved,
+                        })
+                        .await?;
+                    emit(json, &room, render::room);
+                }
+                RoomCmd::Send {
+                    room_id,
+                    body,
+                    wait,
+                    ttl,
+                } => {
+                    let body = if body == "-" {
+                        read_text_arg("-", "room message body")?
+                    } else {
+                        body
+                    };
+                    let mut resp = r
+                        .send_room_message(SendRoomMessageRequest {
+                            room_id,
+                            body,
+                            ttl_seconds: ttl,
+                        })
+                        .await?;
+                    if let Some(secs) = wait {
+                        let deadline =
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+                        loop {
+                            let mut all_delivered = true;
+                            for d in &mut resp.deliveries {
+                                if d.status == DeliveryState::Delivered {
+                                    continue;
+                                }
+                                let st = r.get_message_status(d.message_id.clone()).await?;
+                                d.status = st.state;
+                                match st.state {
+                                    DeliveryState::Delivered => {}
+                                    DeliveryState::Failed | DeliveryState::Expired => {
+                                        let detail = st
+                                            .last_error
+                                            .as_deref()
+                                            .map(|e| format!(": {e}"))
+                                            .unwrap_or_default();
+                                        return Err(CliError::new(
+                                            exit::UNAVAILABLE,
+                                            "delivery_failed",
+                                            format!(
+                                                "room message {} to {} {}{detail}",
+                                                st.message_id,
+                                                st.recipient,
+                                                render::state(st.state)
+                                            ),
+                                        ));
+                                    }
+                                    DeliveryState::Queued | DeliveryState::Sent => {
+                                        all_delivered = false;
+                                    }
+                                }
+                            }
+                            if all_delivered {
+                                break;
+                            }
+                            if tokio::time::Instant::now() >= deadline {
+                                let pending: Vec<String> = resp
+                                    .deliveries
+                                    .iter()
+                                    .filter(|d| d.status != DeliveryState::Delivered)
+                                    .map(|d| {
+                                        format!("{}({})", d.recipient, render::state(d.status))
+                                    })
+                                    .collect();
+                                return Err(CliError::new(
+                                    exit::UNAVAILABLE,
+                                    "timeout",
+                                    format!(
+                                        "room {} delivery still pending after {secs}s: {}",
+                                        resp.room_id,
+                                        pending.join(", ")
+                                    ),
+                                ));
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        }
+                    }
+                    emit(json, &resp, |res| {
+                        let mut lines = vec![format!(
+                            "room={} conversation={} recipients={}",
+                            render::clean(&res.room_id),
+                            render::clean(&res.conversation_id),
+                            res.deliveries.len()
+                        )];
+                        for d in &res.deliveries {
+                            lines.push(format!(
+                                "  {} to {} message_id={}",
+                                render::state(d.status),
+                                d.recipient,
+                                d.message_id
+                            ));
+                        }
+                        lines.join("\n")
+                    });
+                }
+                RoomCmd::Read {
+                    room_id,
+                    cursor,
+                    limit,
+                } => {
+                    let page = r
+                        .read_room(ReadRoomRequest {
+                            room_id,
+                            cursor,
+                            limit,
+                        })
+                        .await?;
+                    emit(json, &page, |p| {
+                        if p.entries.is_empty() {
+                            return "no messages in room".to_owned();
+                        }
+                        let mut out = p
+                            .entries
+                            .iter()
+                            .map(render::conversation_entry)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if let (true, Some(c)) = (p.has_more, &p.next_cursor) {
+                            out.push_str(&format!("\nmore available: --cursor {c}"));
+                        }
+                        out
+                    });
+                }
+            }
+        }
+        Command::Task { action } => {
+            let r = remote();
+            match action {
+                TaskCmd::Send {
+                    recipient,
+                    body,
+                    wait_result,
+                    conversation,
+                    ttl,
+                    idempotency_key,
+                } => {
+                    let recipient = resolve_contact(&r, &dir, &recipient).await?;
+                    let body = if body == "-" {
+                        read_text_arg("-", "task payload")?
+                    } else {
+                        body
+                    };
+                    let resp = r
+                        .delegate_task(DelegateTaskRequest {
+                            recipient: recipient.clone(),
+                            body,
+                            conversation_id: conversation,
+                            ttl_seconds: ttl,
+                            idempotency_key,
+                        })
+                        .await?;
+                    if let Some(secs) = wait_result {
+                        let deadline =
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+                        let mut inbox_cursor: Option<String> = None;
+                        loop {
+                            let page = r
+                                .read_inbox(ReadInboxRequest {
+                                    cursor: inbox_cursor.clone(),
+                                    limit: Some(200),
+                                    unread_only: false,
+                                    conversation_id: None,
+                                    include_quarantined: false,
+                                })
+                                .await?;
+                            for rec in &page.records {
+                                if rec.message_type == "task.result"
+                                    && rec.sender == recipient
+                                    && rec.correlation_id.as_deref()
+                                        == Some(resp.correlation_id.as_str())
+                                {
+                                    let (status, result_body) = parse_task_result_body(&rec.body);
+                                    let status_str = status.map_or("completed", TaskStatus::as_str);
+                                    let out = json!({
+                                        "request_message_id": resp.message_id,
+                                        "result_message_id": rec.message_id,
+                                        "correlation_id": resp.correlation_id,
+                                        "conversation_id": resp.conversation_id,
+                                        "sender": rec.sender,
+                                        "status": status_str,
+                                        "body": result_body,
+                                        "received_at": rec.received_at,
+                                    });
+                                    emit(json, &out, |_| {
+                                        format!(
+                                            "task.result [{}] from {} corr={} message_id={}\n    {}",
+                                            status_str,
+                                            rec.sender,
+                                            resp.correlation_id,
+                                            rec.message_id,
+                                            render::clean(&result_body).replace('\n', "\n    ")
+                                        )
+                                    });
+                                    return Ok(exit::OK);
+                                }
+                            }
+                            if let Some(next) = page.next_cursor {
+                                inbox_cursor = Some(next);
+                            }
+                            if page.has_more {
+                                continue;
+                            }
+                            let st = r.get_message_status(resp.message_id.clone()).await?;
+                            if matches!(st.state, DeliveryState::Failed | DeliveryState::Expired) {
+                                let detail = st
+                                    .last_error
+                                    .as_deref()
+                                    .map(|e| format!(": {e}"))
+                                    .unwrap_or_default();
+                                return Err(CliError::new(
+                                    exit::UNAVAILABLE,
+                                    "delivery_failed",
+                                    format!(
+                                        "task request {} {}{detail}",
+                                        st.message_id,
+                                        render::state(st.state)
+                                    ),
+                                ));
+                            }
+                            if tokio::time::Instant::now() >= deadline {
+                                return Err(CliError::new(
+                                    exit::UNAVAILABLE,
+                                    "timeout",
+                                    format!(
+                                        "timed out after {secs}s waiting for task.result (correlation_id={})",
+                                        resp.correlation_id
+                                    ),
+                                ));
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        }
+                    } else {
+                        emit(json, &resp, |res| {
+                            format!(
+                                "{} message_id={} correlation_id={} conversation={} expires={}{}",
+                                render::state(res.state),
+                                res.message_id,
+                                res.correlation_id,
+                                res.conversation_id,
+                                render::time(res.expires_at),
+                                if res.deduplicated {
+                                    " (deduplicated)"
+                                } else {
+                                    ""
+                                }
+                            )
+                        });
+                    }
+                }
+                TaskCmd::Reply {
+                    request_message_id,
+                    body,
+                    status,
+                    ttl,
+                } => {
+                    let body = if body == "-" {
+                        read_text_arg("-", "task result body")?
+                    } else {
+                        body
+                    };
+                    let res = r
+                        .reply_task(ReplyTaskRequest {
+                            request_message_id,
+                            body,
+                            status: Some(status.into()),
+                            ttl_seconds: ttl,
+                        })
+                        .await?;
+                    emit(json, &res, |r| {
+                        format!(
+                            "{} message_id={} conversation={} expires={}",
+                            render::state(r.status),
+                            r.message_id,
+                            r.conversation_id,
+                            render::time(r.expires_at)
+                        )
+                    });
+                }
+                TaskCmd::List => {
+                    let tasks = r.list_tasks().await?;
+                    emit(json, &tasks, |tasks| {
+                        if tasks.is_empty() {
+                            "no tasks".to_owned()
+                        } else {
+                            tasks
+                                .iter()
+                                .map(render::task_summary)
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        }
+                    });
                 }
             }
         }
@@ -1162,7 +1558,31 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 open,
                 retention_seconds,
                 retention_capacity,
+                metrics_listen,
+                metrics_allow_non_loopback,
             } => {
+                let metrics_cfg = match metrics_listen {
+                    Some(raw) => {
+                        let listen: std::net::SocketAddr = raw.parse().map_err(|e| {
+                            CliError::new(
+                                exit::INVALID,
+                                "invalid_argument",
+                                format!(
+                                    "invalid --metrics-listen {raw:?} (expected HOST:PORT such as 127.0.0.1:9100): {e}"
+                                ),
+                            )
+                        })?;
+                        let mc = elipsis_transport::waku_native::RelayMetricsConfig {
+                            listen,
+                            allow_non_loopback: metrics_allow_non_loopback,
+                        };
+                        mc.validate().map_err(|e| {
+                            CliError::new(exit::INVALID, "invalid_argument", e.to_string())
+                        })?;
+                        Some(mc)
+                    }
+                    None => None,
+                };
                 let listen_addrs = if listen.is_empty() {
                     vec!["/ip4/127.0.0.1/tcp/60000".to_owned()]
                 } else {
@@ -1259,16 +1679,23 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     retention_capacity,
                     ..Default::default()
                 };
-                let relay = elipsis_transport::waku_native::NativeWakuRelay::start(cfg)
-                    .await
-                    .map_err(|e| CliError::new(exit::UNAVAILABLE, "unavailable", e.to_string()))?;
+                let relay = elipsis_transport::waku_native::NativeWakuRelay::start_with_metrics(
+                    cfg,
+                    metrics_cfg,
+                )
+                .await
+                .map_err(|e| CliError::new(exit::UNAVAILABLE, "unavailable", e.to_string()))?;
                 let addrs = relay.multiaddrs();
-                let out = json!({
+                let metrics_addr_str = relay.metrics_addr().map(|a| a.to_string());
+                let mut out = json!({
                     "peer_id": relay.peer_id().to_string(),
                     "cluster_id": cluster_id,
                     "multiaddrs": addrs,
                     "memory_only": memory_only,
                 });
+                if let Some(ref ma) = metrics_addr_str {
+                    out["metrics_addr"] = json!(ma);
+                }
                 emit(json, &out, |_| {
                     let mut s = format!(
                         "Native Waku v2 relay listening (cluster_id={cluster_id}, peer_id={})\n",
@@ -1276,6 +1703,11 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     );
                     for a in &addrs {
                         s.push_str(&format!("  {a}\n"));
+                    }
+                    if let Some(ref ma) = metrics_addr_str {
+                        s.push_str(&format!(
+                            "Metrics: http://{ma}/metrics (health: http://{ma}/healthz)\n"
+                        ));
                     }
                     s.push_str("Stop with Ctrl-C or SIGTERM.");
                     s

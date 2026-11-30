@@ -15,6 +15,7 @@
 
 mod behaviour;
 mod config;
+pub mod metrics;
 pub mod proto;
 mod relay;
 pub mod store_db;
@@ -40,7 +41,9 @@ pub use config::{
     generate_node_key, keypair_from_hex_or_random, multiaddr_is_loopback,
     multiaddr_str_is_loopback, NativeRelayConfig, NativeWakuConfig,
 };
+pub use metrics::{MetricsServer, RelayMetrics, RelayMetricsConfig, RelayMetricsSnapshot};
 pub use relay::NativeWakuRelay;
+pub use store_db::StoreStats;
 
 use behaviour::{build_behaviour, build_swarm, WakuBehaviourEvent};
 use config::ValidatedPeer;

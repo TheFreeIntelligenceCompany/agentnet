@@ -19,6 +19,7 @@ mod discovery;
 pub mod error;
 pub mod guard;
 mod ingest;
+pub mod invite;
 pub mod metrics;
 pub mod migrate;
 pub mod node;

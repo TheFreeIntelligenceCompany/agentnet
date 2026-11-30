@@ -1,0 +1,69 @@
+# Homebrew formula template for Elipsis (prebuilt release tarballs).
+#
+# STATUS: UNTESTED until a release workflow run publishes versioned tarballs.
+# Populate the `{{...}}` placeholders from `SHA256SUMS.txt` produced by
+# `.github/workflows/release.yml` before committing to your Homebrew tap
+# (see docs/releasing.md).
+#
+# Licensing note: Elipsis itself is MIT licensed (`LICENSE`). Distributed
+# binaries statically link `sequoia-openpgp 2.5.0` and `buffered-reader 1.4.1`
+# (`LGPL-2.0-or-later`). The macOS arm64 binary dynamically links Homebrew
+# `openssl@3`; the Linux x86_64 binary uses the static musl `crypto-rust` build
+# (zero OpenSSL / zero shared libraries). See `THIRD-PARTY-NOTICES.md`.
+
+class Elipsis < Formula
+  desc "Private, asynchronous, end-to-end encrypted messaging for autonomous agents"
+  homepage "https://github.com/TheFreeIntelligenceCompany/elipsis"
+  version "{{VERSION}}"
+  license "MIT"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/TheFreeIntelligenceCompany/elipsis/releases/download/v{{VERSION}}/elipsis-v{{VERSION}}-aarch64-apple-darwin.tar.gz"
+      sha256 "{{SHA256_DARWIN_ARM64}}"
+      depends_on "openssl@3"
+    end
+  end
+
+  on_linux do
+    on_intel do
+      # Uses the 100% static musl (`crypto-rust`) tarball for zero shared-library
+      # dependencies on Linux. A glibc/OpenSSL 3 tarball (`x86_64-unknown-linux-gnu`)
+      # is also published in GitHub Releases if preferred.
+      url "https://github.com/TheFreeIntelligenceCompany/elipsis/releases/download/v{{VERSION}}/elipsis-v{{VERSION}}-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "{{SHA256_LINUX_X86_64_MUSL}}"
+    end
+  end
+
+  def install
+    bin.install "elipsis"
+    doc.install "LICENSE", "README.md"
+    doc.install "THIRD-PARTY-NOTICES.md" if File.exist?("THIRD-PARTY-NOTICES.md")
+    doc.install "LICENSE-LGPL-2.0.txt" if File.exist?("LICENSE-LGPL-2.0.txt")
+    doc.install "docs/cli-help.txt" if File.exist?("docs/cli-help.txt")
+  end
+
+  def caveats
+    <<~EOS
+      WARNING: Elipsis is an experimental MVP. It is NOT cryptographically
+      audited, NOT production-secure, and NOT forward-secret. Do not use it in
+      situations where cryptography is critical until an independent human
+      cryptographic review has been completed.
+
+      Licensing: this binary statically links sequoia-openpgp (LGPL-2.0-or-later).
+      Notices and rebuild instructions are installed in:
+        #{doc}
+
+      Quickstart (zero Docker):
+        elipsis relay serve --listen /ip4/127.0.0.1/tcp/60000 --memory-only
+        elipsis init --peer <RELAY_MULTIADDR>
+        elipsis serve
+        elipsis doctor --ready --wait 30
+    EOS
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/elipsis --version")
+    assert_match "Elipsis", shell_output("#{bin}/elipsis --help")
+  end
+end

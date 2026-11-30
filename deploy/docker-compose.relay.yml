@@ -1,0 +1,62 @@
+# Fail-closed Elipsis pure-Rust Waku v2 Relay + Store v3 Docker Compose example.
+#
+# Usage:
+#   1. Initialize each agent with `elipsis init --peer ...` to get its libp2p peer ID
+#      (or generate keys ahead of time with `elipsis relay keygen`).
+#   2. Replace `<AGENT_PEER_ID>` below with your real agent libp2p peer ID(s).
+#      Repeat `--allow-peer` once per authorized agent.
+#   3. Start the relay:
+#        docker compose -f deploy/docker-compose.relay.yml up -d --build
+#   4. Inspect the relay's dialable multiaddr in `docker compose logs elipsis-relay`.
+#
+# WARNING:
+#   NEVER pass `--open` on an internet-exposed relay unless an external firewall or
+#   authenticated TLS reverse proxy (`/ws` behind a `/wss` edge) restricts access.
+#   Cluster and shard IDs are NOT access control.
+
+services:
+  elipsis-relay:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.relay
+    image: elipsis-relay:0.1.0
+    container_name: elipsis-relay
+    restart: unless-stopped
+    command:
+      - relay
+      - serve
+      - --relay-dir
+      - /var/lib/elipsis-relay
+      - --listen
+      - /ip4/0.0.0.0/tcp/60000
+      # Fail-closed preventive peer allowlist (repeatable).
+      # Replace this placeholder with your agent's libp2p peer ID before starting.
+      - --allow-peer
+      - <AGENT_PEER_ID>
+      # Add more agents by repeating `--allow-peer`:
+      # - --allow-peer
+      # - <SECOND_AGENT_PEER_ID>
+      #
+      # Optional: to serve behind a TLS reverse proxy (Caddy/nginx terminating wss://),
+      # add a second listener on loopback/internal WebSocket:
+      # - --listen
+      # - /ip4/0.0.0.0/tcp/60001/ws
+    environment:
+      RUST_LOG: info
+    ports:
+      # Bind to a private/VPN interface (e.g. 10.x.x.x:60000:60000) when possible.
+      - "60000:60000/tcp"
+    volumes:
+      - elipsis-relay-data:/var/lib/elipsis-relay
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      net.ipv4.tcp_retries2: "6"
+
+volumes:
+  elipsis-relay-data:

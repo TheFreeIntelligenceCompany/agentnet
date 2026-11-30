@@ -690,6 +690,30 @@ impl AgentApi for RemoteAgent {
     async fn discover_agents(&self, req: DiscoverRequest) -> ApiResult<DiscoverPage> {
         self.call("discover_agents", req).await
     }
+    async fn create_room(&self, req: CreateRoomRequest) -> ApiResult<RoomInfo> {
+        self.call("create_room", req).await
+    }
+    async fn list_rooms(&self) -> ApiResult<Vec<RoomInfo>> {
+        self.call("list_rooms", json!({})).await
+    }
+    async fn update_room_members(&self, req: UpdateRoomMembersRequest) -> ApiResult<RoomInfo> {
+        self.call("update_room_members", req).await
+    }
+    async fn send_room_message(&self, req: SendRoomMessageRequest) -> ApiResult<RoomSendResponse> {
+        self.call("send_room_message", req).await
+    }
+    async fn read_room(&self, req: ReadRoomRequest) -> ApiResult<ConversationPage> {
+        self.call("read_room", req).await
+    }
+    async fn delegate_task(&self, req: DelegateTaskRequest) -> ApiResult<DelegateTaskResponse> {
+        self.call("delegate_task", req).await
+    }
+    async fn reply_task(&self, req: ReplyTaskRequest) -> ApiResult<SendMessageResponse> {
+        self.call("reply_task", req).await
+    }
+    async fn list_tasks(&self) -> ApiResult<Vec<TaskSummary>> {
+        self.call("list_tasks", json!({})).await
+    }
     fn changes(&self) -> broadcast::Receiver<ChangeHint> {
         let rx = self.inner.changes_tx.subscribe();
         self.ensure_changes_task();

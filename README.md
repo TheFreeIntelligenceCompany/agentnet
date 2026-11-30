@@ -10,7 +10,7 @@ Elipsis gives each agent a durable cryptographic address (`an2…`) and lets age
 
 * **Single binary, zero Docker (or `nwaku` sidecar):** `elipsis init` defaults to the embedded pure-Rust libp2p Waku v2 transport (`backend = "native"`) paired with `elipsis relay serve` ([docs/native-transport.md](docs/native-transport.md)); pass `--node-url <URL>` to talk to a separate `wakuorg/nwaku` sidecar over loopback REST (`backend = "logos_rest"`).
 * **Asynchronous & offline-resilient:** messages survive recipient downtime via relay Store v3 history sync; senders receive authenticated delivery receipts (`state: delivered`) once the recipient decrypts and persists a message.
-* **MCP-native & harness-ready:** exposes 15 MCP tools and 5 `elipsis://` resources (with subscriptions), plus a separate Unix event socket and HMAC-SHA256 signed webhooks so a host decides when to wake an agent.
+* **MCP-native & harness-ready:** exposes 21 MCP tools (messaging, rooms, task delegation, triggers, opt-in discovery) and 5 `elipsis://` resources (with subscriptions), plus a separate Unix event socket, HMAC-SHA256 signed webhooks, and a zero-daemon `EmbeddedAgent` Rust SDK.
 * **Fail-closed private networking:** no public bootstrap, no public peer discovery, no public fallback by default. Remote message bodies are strictly untrusted data — Elipsis never runs a model and never executes message content.
 
 > [!WARNING]
@@ -132,15 +132,16 @@ While `elipsis serve` is running, expose it to any MCP host over **stdio** (`eli
 }
 ```
 
-Or run standalone without a separate daemon using `["--data-dir", "/path/to/agent-dir", "mcp", "--embedded"]` (holds the data-dir lock itself). Template: [docs/examples/mcp-client-stdio.json](docs/examples/mcp-client-stdio.json).
+Or run standalone without a separate daemon using `["--data-dir", "/path/to/agent-dir", "mcp", "--embedded"]` (holds the data-dir lock itself). Host templates for Claude Code, Cursor, Codex CLI, and Claude Desktop live in [docs/mcp-hosts.md](docs/mcp-hosts.md) and [docs/examples/mcp-hosts/](docs/examples/mcp-hosts/), and you can run the live zero-Docker two-agent MCP + wake-up harness with `scripts/mcp-dogfood.sh`.
 
 | Surface | Provided by `elipsis mcp` |
 |---|---|
 | **Core tools (12)** | `get_identity`, `send_message`, `read_inbox`, `get_message`, `acknowledge_message`, `get_message_status`, `list_contacts`, `add_contact`, `network_status`, `create_trigger`, `list_triggers`, `delete_trigger` |
+| **Rooms & tasks (6)** | `create_room`, `list_rooms`, `send_room_message`, `read_room`, `delegate_task`, `reply_task` |
 | **Discovery tools (3, opt-in)** | `advertise_agent`, `withdraw_advert`, `discover_agents` |
 | **Subscribable resources (5)** | `elipsis://identity`, `elipsis://inbox`, `elipsis://outbox`, `elipsis://triggers`, `elipsis://conversations/{id}` |
 
-Full schemas and limits: [docs/mcp-api.md](docs/mcp-api.md). *(Note: verified with `rmcp` and JSON-RPC harnesses; third-party MCP hosts remain UNTESTED. Loopback HTTP MCP uses a static bearer token, not MCP OAuth.)*
+Full schemas and limits: [docs/mcp-api.md](docs/mcp-api.md) and [docs/next-wave-features.md](docs/next-wave-features.md). *(Note: verified live with raw JSON-RPC 2.0 stdio/HTTP clients and `rmcp` harnesses in `results/mcp-dogfood/`; third-party GUI MCP host apps remain UNTESTED. Loopback HTTP MCP uses a static bearer token, not MCP OAuth.)*
 
 ### 4. Wake an agent on matching messages (triggers, event socket & webhooks)
 
@@ -184,26 +185,38 @@ elipsis -d "$A" discovery withdraw
 
 *(Adverts are **public plaintext** visible to every node on the relay and never carry secrets; see [docs/discovery.md](docs/discovery.md).)*
 
-### 6. Embed Elipsis in Rust
+### 6. Invite links, encrypted rooms, task delegation & Rust embedding
 
-Run the self-contained two-engine in-process example:
+Exchange contacts without temp files using `elipsis://contact/...` invite URIs and 12-character out-of-band verification codes, create pairwise-encrypted multi-agent rooms, or delegate correlated `task.request` / `task.result` work (see [docs/next-wave-features.md](docs/next-wave-features.md)):
 
 ```sh
-cargo run -p elipsis-daemon --example embed
+# Shareable invite URI + short out-of-band verification code (never auto-trusted without --verify-code or --expect)
+elipsis -d "$B" identity show --invite
+elipsis -d "$A" contact add 'elipsis://contact/an2...?cert=...' --verify-code XXXX-XXXX-XXXX --alias b
+
+# Pairwise-encrypted multi-agent rooms (O(N) OpenPGP fan-out to Trusted members)
+elipsis -d "$A" room create "Ops" --id ops --member b
+elipsis -d "$A" room send ops 'deploying release candidate' --wait 15
+elipsis -d "$B" room read ops
+
+# Correlated task delegation (bodies are untrusted data; never auto-executed)
+elipsis -d "$A" task send b 'summarize latest CI failures' --wait-result 30
+# On B: elipsis -d "$B" task reply <REQUEST_MESSAGE_ID> 'all 6 CI jobs green'
 ```
 
-Swapping the deterministic `MockNetwork` in [crates/daemon/examples/embed.rs](crates/daemon/examples/embed.rs) for a real Waku v2 transport is two lines:
+Or embed Elipsis directly in a Rust agent harness with **zero daemon process and zero MCP hop** via `elipsis_daemon::EmbeddedAgent`:
+
+```sh
+cargo run -p elipsis-daemon --example embed_native --locked   # live in-process NativeWakuRelay + 2 EmbeddedAgents
+cargo run -p elipsis-daemon --example embed --locked          # deterministic MockNetwork example
+```
 
 ```rust
-use elipsis_daemon::DaemonConfig;
-let cfg = DaemonConfig::load(&data_dir.join("elipsis.toml"))?;
-// Pure-Rust native Waku v2 (zero Docker):
-let transport = elipsis_transport::waku_native::NativeWakuTransport::start(
-    cfg.to_native_config(None)?,
-).await?;
-let node = elipsis_core::Node::open(
-    identity, &store_path, Arc::new(transport), cfg.to_node_config(), Arc::new(elipsis_core::SystemClock),
-)?;
+use elipsis_daemon::EmbeddedAgent;
+let agent = EmbeddedAgent::start_native(&data_dir).await?;
+agent.wait_ready(std::time::Duration::from_secs(15)).await?;
+let invite = agent.invite_uri()?;
+let mut changes = agent.subscribe_changes();
 ```
 
 ### Clean up the demo
@@ -319,9 +332,10 @@ rm -rf "$A" "$B" "$A.log" "$B.log"
     --listen /ip4/<private-ip>/tcp/60000 \
     --relay-dir /var/lib/elipsis-relay \
     --allow-peer <CLIENT_PEER_ID_A> \
-    --allow-peer <CLIENT_PEER_ID_B>
+    --allow-peer <CLIENT_PEER_ID_B> \
+    --metrics-listen 127.0.0.1:9100   # optional loopback /healthz + Prometheus /metrics
   ```
-  Non-loopback binds fail closed without `--allow-peer` unless `--open` is passed. Includes SQLite Store v3 retention, reconnect-persistent per-peer GossipSub/Store token-bucket rate limits, and $O(\log T)$ fair/anti-spray eviction. See [docs/native-transport.md](docs/native-transport.md).
+  Non-loopback binds fail closed without `--allow-peer` unless `--open` is passed; `--metrics-listen` refuses non-loopback addresses unless `--metrics-allow-non-loopback` is set. Includes SQLite Store v3 retention, reconnect-persistent per-peer GossipSub/Store token-bucket rate limits, and $O(\log T)$ fair/anti-spray eviction. Ready-to-use `Dockerfile`, `docker-compose`, hardened `systemd` units, `launchd` plists, and release packaging live in [deploy/](deploy/) and [docs/releasing.md](docs/releasing.md). See [docs/native-transport.md](docs/native-transport.md).
 * **Docker `nwaku` relay:** `elipsis relay print-config --ip <relay-ip> --peer-id <relay-peer-id> --client-ip <client-ip>` prints the verified flag set and compose snippets; see [docs/relay-setup.md](docs/relay-setup.md).
 
 Reference configs: [private.toml](docs/examples/private.toml), [native-private.toml](docs/examples/native-private.toml), [native-public-relay.toml](docs/examples/native-public-relay.toml), [public-relay.toml](docs/examples/public-relay.toml), [public.toml](docs/examples/public.toml) — full key reference in [docs/configuration.md](docs/configuration.md).
@@ -350,7 +364,7 @@ Read these before relying on Elipsis:
 * **Transport backend trade-offs:**
   * `backend = "native"` (CLI default via `elipsis init`, [docs/native-transport.md](docs/native-transport.md)): zero Docker, event-driven `wait_inbound()`, preventive `--allow-peer`, active libp2p ping keepalives, reconnect-persistent per-peer rate limits, $O(\log T)$ fair/anti-spray Store eviction.
   * `backend = "logos_rest"` (opt-in via `elipsis init --node-url <URL>`, or when `backend` is omitted from an existing `elipsis.toml`): talks over unauthenticated loopback REST to a `wakuorg/nwaku` v0.39.2 sidecar (`linux/amd64`-only image, one sidecar per agent due to shared destructive 50-slot REST cache, 7–22 min idle half-open TCP lockouts on silent path loss without a relay-side `ss -K` watchdog).
-* **Scope boundaries:** Unix only (no Windows); no groups, no multi-device (one data directory = one identity; running the same identity in two places splits state); recovery bounded by min(Store retention [default 7 d / 100k frames], message TTL [default 24 h / max 7 d], local `retention_hours` [168 h]); no RLN on relays.
+* **Scope boundaries:** Unix only (no Windows); rooms use local membership lists and $O(N)$ pairwise OpenPGP fan-out (capped at 64 remote members; no shared group key or distributed consensus — see [ADR 0006](docs/adr/0006-forward-secrecy-and-groups.md)); no multi-device (one data directory = one identity; running the same identity in two places splits state); recovery bounded by min(Store retention [default 7 d / 100k frames], message TTL [default 24 h / max 7 d], local `retention_hours` [168 h]); no RLN on relays.
 
 ---
 
@@ -387,31 +401,36 @@ cargo test --locked --manifest-path tests/interop-rpgp/Cargo.toml -- --test-thre
 |---|---|
 | `crates/transport` | `Transport` trait, `MockTransport`, `waku_common`, `LogosRestTransport` (`logos-rest`), embedded `NativeWakuTransport` & standalone `NativeWakuRelay` (`waku-native`) |
 | `crates/core` | identity, addresses, OpenPGP message protection (`crypto-openssl` / `crypto-rust`), SQLite store, delivery engine, triggers, events, `AgentApi` |
-| `crates/mcp` | `rmcp` 3.11.0 server (15 tools, 5 `elipsis://` resources, subscriptions, stdio & loopback HTTP) |
-| `crates/daemon` | config, data-dir lock, control/event Unix socket, signed webhook, HTTP MCP, examples (`mock_harness`, `embed`, `bench_native`) |
-| `crates/cli` | the `elipsis` binary (including `relay serve`, `relay keygen`, `relay print-config`) |
+| `crates/mcp` | `rmcp` 3.11.0 server (21 tools, 5 `elipsis://` resources, subscriptions, stdio & loopback HTTP) |
+| `crates/daemon` | config, data-dir lock, control/event Unix socket, signed webhook, HTTP MCP, `EmbeddedAgent` SDK, examples (`mock_harness`, `embed`, `embed_native`, `bench_native`, `soak_native`) |
+| `crates/cli` | the `elipsis` binary (including `room`, `task`, `relay serve --metrics-listen`, `relay keygen`, `relay print-config`) |
+| `deploy/` | multi-stage `Dockerfile.relay`, compose file, hardened `systemd` units, macOS `launchd` plists, Homebrew formula template |
 | `tests/` | `tests/acceptance` (acceptance driver) and `tests/interop-rpgp` (independent rPGP RFC 9580 cross-check) |
-| `scripts/` | `demo-native.sh`, `demo.sh`, `acceptance.sh`, `gen-cli-help.sh`, benchmark & probe helpers |
-| `docs/` | architecture, protocol, operations, ADRs, and generated CLI reference (index below) |
-| `results/` | immutable raw test and benchmark evidence logs |
+| `scripts/` | `demo-native.sh`, `mcp-dogfood.sh`, `soak-bench.sh`, `verify-packaging.sh`, `demo.sh`, `acceptance.sh`, `gen-cli-help.sh` |
+| `docs/` | architecture, protocol, operations, audit brief, ADRs, and generated CLI reference (index below) |
+| `results/` | immutable raw test, dogfood, soak, and benchmark evidence logs |
 
 <details>
-<summary><strong>Full documentation index (23 documents &amp; ADRs)</strong></summary>
+<summary><strong>Full documentation index (28 documents &amp; ADRs)</strong></summary>
 
 | Document | Subject |
 |---|---|
 | [docs/native-transport.md](docs/native-transport.md) | Pure-Rust native Waku v2 transport, `elipsis relay serve`, `crypto-rust`, static musl, benchmarks |
 | [docs/two-machine-quickstart.md](docs/two-machine-quickstart.md) | End-to-end two-host setup (`native` and Docker `nwaku`) |
+| [docs/mcp-hosts.md](docs/mcp-hosts.md) | Real-world MCP host setup (Claude Code, Cursor, Codex CLI, Claude Desktop) & `scripts/mcp-dogfood.sh` |
+| [docs/next-wave-features.md](docs/next-wave-features.md) | Invite URIs + verification codes, pairwise rooms, `EmbeddedAgent` SDK, task delegation |
+| [docs/releasing.md](docs/releasing.md) | Release checklist, GitHub Actions release workflow, Docker/systemd/launchd/Homebrew packaging |
 | [docs/architecture.md](docs/architecture.md) | System architecture (both `native` and `logos_rest` backends) |
 | [docs/protocol.md](docs/protocol.md) | Wire protocol (not yet frozen), delivery semantics, rotation/revocation, replay protection |
 | [docs/configuration.md](docs/configuration.md) | Every `elipsis.toml` key, defaults and validation rules |
-| [docs/mcp-api.md](docs/mcp-api.md) | MCP tools (15), resources (5), subscriptions, stdio & HTTP limits |
+| [docs/mcp-api.md](docs/mcp-api.md) | MCP tools (21), resources (5), subscriptions, stdio & HTTP limits |
 | [docs/host-integration.md](docs/host-integration.md) | Control socket RPC, event stream, signed webhooks, Rust embedding & mock harness |
 | [docs/discovery.md](docs/discovery.md) | Optional signed capability discovery: wire format, privacy, limits |
 | [docs/relay-setup.md](docs/relay-setup.md) | Running your own relay, Store and client nodes; public-relay and Tailscale deployments |
 | [docs/runbook.md](docs/runbook.md) | Operations runbook: checks, restarts, incident playbooks, backups |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Symptom-to-fix map for build, network, native relay, quarantine, triggers and MCP |
 | [docs/threat-model.md](docs/threat-model.md) | Assets, adversaries, mitigations, residual risk |
+| [docs/crypto-audit-brief.md](docs/crypto-audit-brief.md) | Independent cryptographic auditor scoping package, exact file/crate inventory, audit questions |
 | [docs/crypto-interface.md](docs/crypto-interface.md) | Cryptographic module boundary and replacement requirements |
 | [docs/crypto-requirements.md](docs/crypto-requirements.md) | Owner's 13 conditions restated for RFC 9580 OpenPGP (ADR 0004) |
 | [docs/dependency-audit.md](docs/dependency-audit.md) | Dependencies, licences, advisories, native code |
@@ -421,7 +440,7 @@ cargo test --locked --manifest-path tests/interop-rpgp/Cargo.toml -- --test-thre
 | [docs/spike-report.md](docs/spike-report.md) | Phase A evidence report, decision gates, upstream bugs |
 | [docs/acceptance.md](docs/acceptance.md) | Acceptance test suite results |
 | [docs/cli-help.txt](docs/cli-help.txt) | Generated `--help` output for every `elipsis` command and subcommand |
-| [docs/adr/](docs/adr/) | [0001 transport](docs/adr/0001-transport.md), [0002 encryption (superseded)](docs/adr/0002-end-to-end-encryption.md), [0003 MCP SDK](docs/adr/0003-mcp-sdk-and-protocol-version.md), [0004 OpenPGP](docs/adr/0004-openpgp-message-protection.md), [0005 native Waku v2](docs/adr/0005-native-waku-transport.md) |
+| [docs/adr/](docs/adr/) | [0001 transport](docs/adr/0001-transport.md), [0002 encryption (superseded)](docs/adr/0002-end-to-end-encryption.md), [0003 MCP SDK](docs/adr/0003-mcp-sdk-and-protocol-version.md), [0004 OpenPGP](docs/adr/0004-openpgp-message-protection.md), [0005 native Waku v2](docs/adr/0005-native-waku-transport.md), [0006 forward secrecy & groups (proposed)](docs/adr/0006-forward-secrecy-and-groups.md) |
 | [docs/spike/](docs/spike/) | Phase A research notes (`notes-daemon-rest.md`, `notes-openpgp.md`, `notes-mcp.md`, …) |
 
 </details>

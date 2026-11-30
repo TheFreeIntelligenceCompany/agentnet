@@ -17,6 +17,7 @@ pub mod client;
 pub mod config;
 pub mod daemon;
 pub mod datadir;
+pub mod embed;
 pub mod error;
 pub mod offline;
 pub mod proto;
@@ -31,4 +32,5 @@ pub use config::{
 };
 pub use daemon::{Daemon, RunningDaemon, ShutdownHandle};
 pub use datadir::DataDir;
+pub use embed::EmbeddedAgent;
 pub use error::DaemonError;

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "elipsis": {
+      "command": "/absolute/path/to/elipsis",
+      "args": ["--data-dir", "/home/you/.elipsis", "mcp"]
+    }
+  }
+}

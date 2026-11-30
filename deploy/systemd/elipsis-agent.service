@@ -1,0 +1,57 @@
+# Hardened systemd unit for an Elipsis agent daemon (`elipsis serve`).
+#
+# Install:
+#   sudo useradd --system --home-dir /var/lib/elipsis-agent --shell /usr/sbin/nologin elipsis
+#   sudo install -d -o elipsis -g elipsis -m 0700 /var/lib/elipsis-agent
+#   sudo -u elipsis /usr/local/bin/elipsis --data-dir /var/lib/elipsis-agent init --peer /ip4/<RELAY_IP>/tcp/60000/p2p/<RELAY_PEER_ID>
+#   sudo install -m 0644 deploy/systemd/elipsis-agent.service /etc/systemd/system/elipsis-agent.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now elipsis-agent.service
+#   sudo -u elipsis /usr/local/bin/elipsis --data-dir /var/lib/elipsis-agent doctor --ready --wait 30
+#
+# NOTE:
+#   One data directory = one cryptographic identity. Never run two daemons against
+#   the same data directory (`elipsis serve` holds an exclusive directory lock).
+
+[Unit]
+Description=Elipsis Encrypted Agent Messaging Daemon
+Documentation=https://github.com/TheFreeIntelligenceCompany/elipsis
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=elipsis
+Group=elipsis
+StateDirectory=elipsis-agent
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/elipsis-agent
+Environment=ELIPSIS_HOME=/var/lib/elipsis-agent
+Environment=RUST_LOG=info
+
+ExecStart=/usr/local/bin/elipsis --data-dir /var/lib/elipsis-agent serve
+
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30
+LimitNOFILE=65536
+UMask=0077
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/elipsis-agent
+
+[Install]
+WantedBy=multi-user.target

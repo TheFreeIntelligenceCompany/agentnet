@@ -1,0 +1,8 @@
+{
+  "cluster_id": 66,
+  "memory_only": true,
+  "multiaddrs": [
+    "/ip4/127.0.0.1/tcp/61245/p2p/16Uiu2HAmDrT3gEPCBV1VjQQ8iQEAWZFeBcx6hztMcSuLPaGXnYXL"
+  ],
+  "peer_id": "16Uiu2HAmDrT3gEPCBV1VjQQ8iQEAWZFeBcx6hztMcSuLPaGXnYXL"
+}

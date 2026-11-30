@@ -30,13 +30,19 @@ pub struct InitReport {
 
 /// Public information of an identity.
 pub fn identity_info(id: &Identity) -> IdentityInfo {
+    let agent_id = id.address().to_string();
+    let contact_record = id.contact_record().to_document();
+    let invite_uri = elipsis_core::invite::encode_invite_uri(&agent_id, &contact_record);
+    let verification_code = elipsis_core::invite::verification_code(&agent_id);
     IdentityInfo {
-        agent_id: id.address().to_string(),
-        contact_record: id.contact_record().to_document(),
+        agent_id,
+        contact_record,
         inbox_topic: id.inbox_topic().to_string(),
         created_at: id.created_at(),
         kem_expires_at: id.kem_expires_at(),
         revoked: false,
+        invite_uri,
+        verification_code,
     }
 }
 
