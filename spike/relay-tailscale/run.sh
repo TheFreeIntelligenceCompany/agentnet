@@ -179,10 +179,10 @@ step2() {
   for d in a b; do
     q step2-doctor "$BIN" --data-dir "$WORK/$d" doctor; local drc=$RC
     cp "$RES/logs/step2-doctor.log" "$RES/evidence/doctor-$d.txt"
-    q step2-netstatus "$BIN" --json --data-dir "$WORK/$d" network status --verbose; printf '%s\n' "$OUT" > "$RES/evidence/network-status-$d.json"
+    q step2-netstatus "$BIN" --json --data-dir "$WORK/$d" status --verbose; printf '%s\n' "$OUT" > "$RES/evidence/network-status-$d.json"
     if printf '%s' "$OUT" | jq -e --arg id "$RID" '.network.ready==true and .network.mode=="private" and (.network.isolation_violation==null) and ((.network.peers//[])|length==1) and ((.network.peers//[])[0]|contains($id))' >/dev/null && [ "$drc" = 0 ]; then
-      pass "2.netstatus.$d" "elipsis doctor exit 0 (clean); network status: private, ready, no isolation violation, exactly one peer = R ($RID)" "elipsis doctor; elipsis --json network status --verbose"
-    else fail "2.netstatus.$d" "doctor exit $drc; network: $(printf '%s' "$OUT" | jq -c .network 2>/dev/null)" "elipsis doctor; network status --verbose"; fi
+      pass "2.netstatus.$d" "elipsis doctor exit 0 (clean); network status: private, ready, no isolation violation, exactly one peer = R ($RID)" "elipsis doctor; elipsis --json status --verbose"
+    else fail "2.netstatus.$d" "doctor exit $drc; network: $(printf '%s' "$OUT" | jq -c .network 2>/dev/null)" "elipsis doctor; status --verbose"; fi
   done
   local t0 id1; t0=$(now_ms); id1="$(send a b "t-first-cli" --conversation t-first)"
   if wait_for 300 "first message delivered" state_is a "$id1" delivered; then

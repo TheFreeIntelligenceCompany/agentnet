@@ -8,12 +8,19 @@ use elipsis_core::api::Trust;
 const EXIT_CODES: &str = "\
 QUICKSTART (ZERO DOCKER, NATIVE RUST WAKU V2):
   1. Relay:   elipsis relay serve --listen /ip4/127.0.0.1/tcp/60000 --memory-only
-  2. Init:    elipsis --data-dir /tmp/a init --native --peer <RELAY_MULTIADDR>
-  3. Serve:   elipsis --data-dir /tmp/a serve &
-  4. Ready:   elipsis --data-dir /tmp/a doctor --ready --wait 30
-  5. Contact: elipsis --data-dir /tmp/a contact add @b.cert --expect <B_ADDR>
-  6. Message: elipsis --data-dir /tmp/a send <B_ADDR> 'hi' | inbox | status <ID>
-  Tip: pass `--json` on any command for machine output; `<cmd> --help` for flags.
+  2. Init:    elipsis -d /tmp/a init --peer <RELAY_MULTIADDR>
+  3. Serve:   elipsis -d /tmp/a serve &
+  4. Ready:   elipsis -d /tmp/a doctor --ready --wait 30
+  5. Contact: elipsis -d /tmp/a contact add @b.cert --expect <B_ADDR> --alias bob
+  6. Message: elipsis -d /tmp/a send bob 'hi' --wait 10 | inbox | status
+  Tip: pass `-j` / `--json` on any command for machine output; `<cmd> --help` for flags.
+
+COMMAND GROUPS:
+  Setup & daemon:       init, serve, stop, doctor, status
+  Messaging:            send, inbox, ack, outbox
+  Identity & contacts:  identity, contact
+  Automation & MCP:     mcp, trigger, events, discovery
+  Relay:                relay
 
 EXIT CODES:
   0  success
@@ -38,8 +45,8 @@ command output (and, for `elipsis mcp`, MCP protocol frames).";
 /// information).
 ///
 /// A long-running daemon (`elipsis serve`) owns the identity, SQLite inbox/outbox
-/// and transport: either an embedded pure-Rust libp2p Waku v2 node (`init --native`,
-/// zero Docker) or a separate Logos Delivery sidecar (`logos_rest`, default).
+/// and transport: by default an embedded pure-Rust libp2p Waku v2 node (`init`,
+/// zero Docker), or a separate Logos Delivery sidecar (`init --node-url <URL>`).
 /// Every other command talks to that daemon over its control socket, except commands
 /// that run standalone or operate directly on the data directory (`init`, `identity`,
 /// `doctor`, `mcp --embedded`, `relay serve`, `relay keygen`, `relay print-config`).
@@ -47,11 +54,17 @@ command output (and, for `elipsis mcp`, MCP protocol frames).";
 #[command(name = "elipsis", version, after_help = EXIT_CODES)]
 pub struct Cli {
     /// Data directory (identity, config, database, socket, tokens).
-    #[arg(long, global = true, env = "ELIPSIS_HOME", value_name = "DIR")]
+    #[arg(
+        short = 'd',
+        long,
+        global = true,
+        env = "ELIPSIS_HOME",
+        value_name = "DIR"
+    )]
     pub data_dir: Option<PathBuf>,
 
     /// Print machine-readable JSON instead of human text.
-    #[arg(long, global = true)]
+    #[arg(short = 'j', long, global = true)]
     pub json: bool,
 
     #[command(subcommand)]
@@ -60,26 +73,25 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Create a data directory with a new identity, a private-mode config (or, with --public-relay, the audited public mode) and access tokens.
+    /// Create a data directory with a new identity, private-mode config (native zero-Docker by default), and access tokens.
     ///
-    /// Refuses to touch an existing agent. Prints the address (`an2...`, the v6
-    /// fingerprint of your OpenPGP key) and the public certificate to share with peers.
+    /// Defaults to the embedded pure-Rust libp2p Waku v2 transport (`backend = "native"`,
+    /// zero Docker, creates mode-0600 `node.key` and prints your libp2p peer ID).
+    /// Pass `--node-url <URL>` to configure an external Logos Delivery (`nwaku`) sidecar instead.
+    /// Refuses to touch an existing agent.
     Init {
-        /// REST URL of your local Logos Delivery node (loopback or private address; ignored with `--native`).
-        #[arg(long, default_value = "http://127.0.0.1:8645", value_name = "URL")]
-        node_url: String,
         /// Static peer multiaddr ending in /p2p/<peerId> (repeatable). Required before `serve`.
         #[arg(long, value_name = "MULTIADDR")]
         peer: Vec<String>,
-        /// Your own relay is reached over a public IP or a DNS name (e.g. a wss edge): write
+        /// Your own relay is reached over a public IP or DNS name (e.g. a wss edge): write
         /// `mode = "public"` with `i_understand_public = true` and `enforce_peer_allowlist = true`
-        /// (the peer ids of --peer stay the allowlist). Needs --peer. Without it a peer that
-        /// private mode rejects makes init fail.
+        /// (the peer ids of --peer stay the allowlist). Needs --peer.
         #[arg(long)]
         public_relay: bool,
-        /// Use the embedded pure-Rust libp2p Waku v2 transport (`backend = "native"`, zero Docker; creates mode-0600 `node.key` and prints your libp2p peer ID).
-        #[arg(long)]
-        native: bool,
+        /// Use an external Logos Delivery (`nwaku`) sidecar node at this loopback/private REST URL
+        /// (`backend = "logos_rest"`) instead of the default embedded pure-Rust `native` transport.
+        #[arg(long, value_name = "URL")]
+        node_url: Option<String>,
     },
     /// Run the daemon in the foreground until Ctrl-C or SIGTERM.
     ///
@@ -89,40 +101,23 @@ pub enum Command {
     Serve,
     /// Ask the running daemon for this data directory to shut down cleanly.
     Stop,
-    /// Serve MCP over stdio as a thin client of the running daemon.
-    ///
-    /// Exposes 15 tools and `elipsis://inbox` resource subscriptions
-    /// (`subscriptions/listen` / `resources/subscribe`). stdout carries only MCP
-    /// protocol frames. If the daemon is not running the server still starts and
-    /// every tool returns an `unavailable` error saying how to start it. For
-    /// loopback Streamable HTTP MCP, enable `[mcp_http]` in `elipsis.toml`.
-    Mcp {
-        /// Run the daemon inside this process instead (holds the data-directory
-        /// lock: only one such process, and no `elipsis serve` at the same time).
-        #[arg(long)]
-        embedded: bool,
+    /// Show daemon/network/queue status (no argument) or delivery state of a sent message (`<MESSAGE_ID>`).
+    Status {
+        /// Optional sent message id; omit to show daemon, peer, isolation and queue status.
+        message_id: Option<String>,
+        /// Include connected peer ids (only when no `<MESSAGE_ID>` is given).
+        #[arg(short = 'v', long, conflicts_with = "message_id")]
+        verbose: bool,
     },
-    /// Show, export, import, rotate, revoke and migrate the identity (daemon must be stopped for all but `show` and `show-revocation`).
-    Identity {
-        #[command(subcommand)]
-        action: IdentityCmd,
-    },
-    /// Manage contacts (verified peer records).
-    Contact {
-        #[command(subcommand)]
-        action: ContactCmd,
-    },
-    /// Inspect and release messages from unknown or untrusted senders.
-    Quarantine {
-        #[command(subcommand)]
-        action: QuarantineCmd,
-    },
-    /// Send a message to a contact and print its `message_id` (track with `elipsis status <ID>`).
+    /// Send a message to a contact (by alias or `an2...` address) and print its `message_id`.
     Send {
-        /// Recipient address (an2...). Must be a known contact (`elipsis contact list`).
+        /// Recipient contact alias or `an2...` address (`elipsis contact list`).
         recipient: String,
         /// Message body (UTF-8, up to 128 KiB; `-` reads it from stdin).
         body: String,
+        /// Wait up to SECONDS (default 30) for the authenticated `delivered` receipt before returning.
+        #[arg(long, num_args = 0..=1, default_missing_value = "30", value_name = "SECONDS")]
+        wait: Option<u64>,
         /// Conversation id (default: a fresh one).
         #[arg(long, value_name = "ID")]
         conversation: Option<String>,
@@ -136,7 +131,7 @@ pub enum Command {
         #[arg(long, value_name = "KEY")]
         idempotency_key: Option<String>,
     },
-    /// Read received messages (cursor-paginated, oldest first).
+    /// Read received messages, inspect quarantine (`--quarantined`), or release a quarantined message (`--release`).
     Inbox {
         /// Only messages not yet acknowledged.
         #[arg(long)]
@@ -150,28 +145,36 @@ pub enum Command {
         /// Only this conversation.
         #[arg(long, value_name = "ID")]
         conversation: Option<String>,
-        /// Also show quarantined messages.
+        /// Also include quarantined messages alongside regular inbox messages.
         #[arg(long)]
         include_quarantined: bool,
+        /// List only quarantined messages (oldest first, one page at a time).
+        #[arg(
+            long,
+            conflicts_with_all = ["unread", "conversation", "include_quarantined", "message_id", "release"]
+        )]
+        quarantined: bool,
+        /// Move a quarantined message into the inbox (its sender must be trusted by now).
+        #[arg(
+            long,
+            value_name = "ID",
+            conflicts_with_all = ["unread", "limit", "cursor", "conversation", "include_quarantined", "quarantined", "message_id", "sender"]
+        )]
+        release: Option<String>,
         /// Show only the message with this id (as given by a `message.received` event;
         /// quarantined messages are not found). Cannot be combined with paging filters.
         #[arg(
             long,
             value_name = "ID",
-            conflicts_with_all = ["unread", "limit", "cursor", "conversation", "include_quarantined"]
+            conflicts_with_all = ["unread", "limit", "cursor", "conversation", "include_quarantined", "quarantined", "release"]
         )]
         message_id: Option<String>,
-        /// With --message-id: the sender address, to choose between senders that used the same id.
-        #[arg(long, value_name = "ADDRESS", requires = "message_id")]
+        /// With --message-id: the sender alias or address, to disambiguate colliding ids.
+        #[arg(long, value_name = "CONTACT", requires = "message_id")]
         sender: Option<String>,
     },
     /// Mark a received message as processed locally (idempotent; unrelated to the delivery receipt).
     Ack {
-        /// Message id.
-        message_id: String,
-    },
-    /// Show the delivery state of a sent message (queued, sent, delivered, failed, expired).
-    Status {
         /// Message id.
         message_id: String,
     },
@@ -184,15 +187,47 @@ pub enum Command {
         #[arg(long, value_name = "N")]
         limit: Option<u32>,
     },
+    /// Show (default), export, import, rotate, or revoke the identity (daemon must be stopped for all but `show`).
+    Identity {
+        #[command(subcommand)]
+        action: Option<IdentityCmd>,
+    },
+    /// Manage contacts (verified peer records).
+    Contact {
+        #[command(subcommand)]
+        action: ContactCmd,
+    },
+    /// Serve MCP over stdio as a thin client of the running daemon.
+    ///
+    /// Exposes 15 tools and `elipsis://inbox` resource subscriptions. stdout
+    /// carries only MCP protocol frames. If the daemon is not running the server
+    /// still starts and every tool returns an `unavailable` error saying how to
+    /// start it. For loopback Streamable HTTP MCP, enable `[mcp_http]` in `elipsis.toml`.
+    Mcp {
+        /// Run the daemon inside this process instead (holds the data-directory
+        /// lock: only one such process, and no `elipsis serve` at the same time).
+        #[arg(long)]
+        embedded: bool,
+    },
     /// Manage triggers: durable predicates that turn matching inbound messages into events.
     Trigger {
         #[command(subcommand)]
         action: TriggerCmd,
     },
-    /// Follow the host-integration event stream.
+    /// Stream host-integration events (`message.received`, `trigger.matched`) as they are persisted.
+    ///
+    /// Events carry references, never message text. Delivery is at-least-once:
+    /// de-duplicate on `event_id`. Press Ctrl-C to stop.
     Events {
-        #[command(subcommand)]
-        action: EventsCmd,
+        /// Replay events after this cursor first.
+        #[arg(long, value_name = "CURSOR", conflicts_with = "all")]
+        since: Option<String>,
+        /// Replay every retained event first.
+        #[arg(long)]
+        all: bool,
+        /// Acknowledge each event after printing it.
+        #[arg(long)]
+        ack: bool,
     },
     /// Optional capability discovery: advertise this agent, withdraw, list others.
     ///
@@ -205,19 +240,10 @@ pub enum Command {
         #[command(subcommand)]
         action: DiscoveryCmd,
     },
-    /// Network and queue status.
-    Network {
-        #[command(subcommand)]
-        action: NetworkCmd,
-    },
     /// Check permissions, config, encryption subkey, node reachability, peer allowlist, isolation, backend/config drift, local inbox database, relay Store sync and clock.
     ///
-    /// Prints an actionable line per check; exits 7 if any check fails. Also
-    /// reports the replay guard (after a store rollback, an unknown store
-    /// history or an identity import) and whether the identity is revoked.
-    ///
-    /// Exit 0 means no check failed; warnings and skipped checks can still mean
-    /// messaging is unavailable. For readiness (supervisors, scripts) use `--ready`.
+    /// Prints an actionable line per check; exits 7 if any check fails. For
+    /// readiness (supervisors, scripts) use `--ready`.
     Doctor {
         /// Readiness mode: also exit 7 (and say why on stderr) when the daemon socket
         /// is unavailable, the node is unreachable, the transport is not ready, the
@@ -231,9 +257,7 @@ pub enum Command {
         wait: Option<u64>,
         /// Accept a detected store rollback / unknown history / import so the next
         /// start does not hold older messages, and release the held ones. Requires
-        /// the daemon to be stopped. Messages that were received and acknowledged
-        /// before the rollback cannot be recovered, and frames replayed from before
-        /// the rollback are accepted again within their TTL.
+        /// the daemon to be stopped.
         #[arg(long)]
         accept_rollback: bool,
     },
@@ -246,11 +270,14 @@ pub enum Command {
 
 #[derive(Subcommand)]
 pub enum IdentityCmd {
-    /// Print the public identity (address, contact record). Never prints secrets.
+    /// Print the public identity (address, certificate, or `--revocation`). Never prints secrets.
     Show {
         /// Print only the raw public OpenPGP certificate (useful for redirecting to a .cert file).
-        #[arg(long, conflicts_with = "json")]
+        #[arg(long, conflicts_with_all = ["json", "revocation"])]
         cert_only: bool,
+        /// Print the revocation document (revoked certificate) of a revoked identity.
+        #[arg(long, conflicts_with = "cert_only")]
+        revocation: bool,
     },
     /// Write a passphrase-encrypted (age) export of the identity.
     Export {
@@ -269,45 +296,27 @@ pub enum IdentityCmd {
         /// Read the passphrase from this file (mode 0600) instead of prompting.
         #[arg(long, value_name = "FILE")]
         passphrase_file: Option<PathBuf>,
-        /// REST URL of your local Logos Delivery node for the new config.
-        #[arg(long, default_value = "http://127.0.0.1:8645", value_name = "URL")]
-        node_url: String,
         /// Static peer multiaddr for the new config (repeatable).
         #[arg(long, value_name = "MULTIADDR")]
         peer: Vec<String>,
         /// Your own relay is reached over a public IP or DNS name (writes audited public mode).
         #[arg(long)]
         public_relay: bool,
-        /// Use the embedded pure-Rust libp2p Waku v2 transport (`backend = "native"`, no Docker sidecar).
-        #[arg(long)]
-        native: bool,
-        /// Do NOT start the new store in replay-guard mode. A new data directory has no
-        /// dedupe history, so by default messages created before the first start are held
-        /// (not delivered) until max_ttl + clock_skew has passed or `doctor --accept-rollback`
-        /// is run. With this flag, frames captured before the import can be accepted again
-        /// within their TTL. To keep the history, copy elipsis.db and elipsis.generation
-        /// (daemon stopped) instead.
+        /// Use an external Logos Delivery (`nwaku`) sidecar node at this REST URL
+        /// (`backend = "logos_rest"`) instead of the default embedded pure-Rust `native` transport.
+        #[arg(long, value_name = "URL")]
+        node_url: Option<String>,
+        /// Do NOT start the new store in replay-guard mode. To keep dedupe history,
+        /// copy elipsis.db and elipsis.generation (daemon stopped) instead.
         #[arg(long)]
         no_replay_guard: bool,
     },
     /// Add a new encryption subkey (with an expiry); the address stays the same.
     ///
-    /// The previous subkey is retired (a standard subkey revocation, "key retired")
-    /// and keeps decrypting until the retention window ends. At the next
-    /// `elipsis serve` the new public certificate is sent to every Trusted contact
-    /// as a `contact.update` (they merge it) and their pending messages to you are
-    /// re-sealed to the new subkey. With --revoke-previous every earlier subkey is
-    /// revoked as compromised and its secret key destroyed at once: messages already
-    /// sealed to it are lost unless re-sealed by their senders. There is no forward
-    /// secrecy against a later compromise of a subkey you still hold.
-    ///
-    /// Revoked subkeys are kept in the certificate (with their revocation) until they
-    /// expire, so the certificate grows; the cap is 8192 bytes, about 21 revoking
-    /// rotations per subkey validity period (default 365 days). A rotation that would
-    /// exceed it is refused and changes nothing: wait for old subkeys to expire, rotate
-    /// without --revoke-previous less often, or create a new identity. --revoke-previous
-    /// also destroys the secrets of earlier retained (merely retired) subkeys.
-    /// A certificate above about 5 KiB can no longer be advertised (discovery).
+    /// The previous subkey is retired and keeps decrypting until the retention window ends.
+    /// With --revoke-previous every earlier subkey is revoked as compromised and its secret
+    /// key destroyed immediately. There is no forward secrecy against a later compromise of
+    /// a subkey you still hold.
     RotateKem {
         /// Lifetime of the new encryption subkey in days (default 365).
         #[arg(long, value_name = "DAYS")]
@@ -322,34 +331,15 @@ pub enum IdentityCmd {
     /// Revoke this identity (the primary key): irreversible for this address.
     ///
     /// Creates a standard OpenPGP key revocation, writes it next to the identity
-    /// (as the revoked public certificate) and marks the local identity revoked: the
-    /// daemon then sends nothing except the revocation notice, which it delivers to
-    /// every Trusted contact at the next start. Reaches only contacts that are
-    /// reachable within the TTL/retry limits or that receive the document out of band
-    /// (`identity show-revocation`). There is no global revocation list; a thief of the
-    /// primary secret key can also issue a revocation (denial of service only).
+    /// and marks the local identity revoked: the daemon then sends nothing except
+    /// this notice to Trusted contacts. Print it out of band with `identity show --revocation`.
     Revoke {
         /// Why (1-256 bytes, no control characters); shown to contacts.
         #[arg(long, value_name = "TEXT")]
         reason: String,
     },
-    /// Print the revocation document (the revoked certificate) of a revoked identity.
-    ShowRevocation,
     /// Migrate a data directory written by the retired HPKE + Ed25519 format (`an1`).
-    ///
-    /// Explicit and never automatic (`serve` refuses an old data directory and names
-    /// this command). Generates a fresh OpenPGP identity (the old key is not reused;
-    /// an `an1` address cannot become an `an2` address), moves the old identity file
-    /// aside as `identity.json.legacy-v1`, keeps the inbox history and the dedupe state,
-    /// lists every pending old-format outbound message and marks it failed (re-send it
-    /// after adding the recipient's new certificate), and keeps old contacts as
-    /// unverified legacy entries (not contacts: `an1` addresses are refused as
-    /// recipients) until each contact's NEW certificate is added; nothing links it to
-    /// the legacy entry, so verify the new address out of band and add it with
-    /// `contact add --expect <new address>` (without --expect it is added untrusted).
-    /// The retired identity file keeps the OLD SECRET KEYS on disk; the command prints
-    /// its path and a warning, delete it once you no longer need it. Prints the new
-    /// address. Requires the daemon to be stopped.
+    #[command(hide = true)]
     Migrate,
 }
 
@@ -375,21 +365,15 @@ pub enum ContactCmd {
     /// Add a contact from its public OpenPGP certificate, or merge an update into a known one.
     ///
     /// First contact pins the certificate's fingerprint: pass --expect with the
-    /// address obtained out of band (a peer exports its certificate with
-    /// `identity show --cert-only` and its address with `identity show --json`).
-    /// Without --expect the contact is added as untrusted (a warning says how to
-    /// verify and raise trust) and --trust trusted is refused. An update for a
-    /// known address is merged into the stored certificate (new subkeys, expiry,
-    /// revocations); it never replaces it. Adding a known untrusted contact again
-    /// with a matching --expect raises it to trusted (the output says so); a
-    /// blocked contact is never raised and without --expect trust never changes.
+    /// address obtained out of band. Without --expect the contact is added as
+    /// untrusted and --trust trusted is refused.
     Add {
         /// The certificate (base64url or ASCII armor), `@FILE` to read it from a file, or `-` for stdin.
         record: String,
         /// Require the certificate to be for exactly this address (obtained out of band).
         #[arg(long, value_name = "ADDRESS")]
         expect: Option<String>,
-        /// Local nickname.
+        /// Local nickname (can be used instead of the full address in `send`, `contact`, and `trigger`).
         #[arg(long, value_name = "ALIAS")]
         alias: Option<String>,
         /// Trust decision (default: trusted with --expect, untrusted without it).
@@ -398,44 +382,23 @@ pub enum ContactCmd {
     },
     /// List contacts.
     List,
-    /// Change the trust decision of a contact.
+    /// Change the trust decision of a contact (by alias or `an2...` address).
     Trust {
-        /// Contact address.
-        address: String,
+        /// Contact alias or `an2...` address.
+        contact: String,
         /// New trust level.
         #[arg(value_enum)]
         level: TrustArg,
     },
     /// Import an identity revocation (a revoked certificate) obtained out of band.
-    ///
-    /// The contact (if any) becomes blocked, sends to it are refused, pending
-    /// messages to it fail, and it cannot be re-trusted or re-added.
     Revoke {
         /// The revocation document, `@FILE` to read it from a file, or `-` for stdin.
         document: String,
     },
-    /// Delete a contact (already queued messages are still sent).
+    /// Delete a contact (by alias or `an2...` address; already queued messages are still sent).
     Remove {
-        /// Contact address.
-        address: String,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum QuarantineCmd {
-    /// List quarantined messages (oldest first, one page at a time).
-    List {
-        /// Maximum records (default 50, maximum 200; a page is also capped at 8 MiB).
-        #[arg(long, value_name = "N")]
-        limit: Option<u32>,
-        /// Continue after this cursor (`next_cursor` of the previous page).
-        #[arg(long, value_name = "CURSOR")]
-        cursor: Option<String>,
-    },
-    /// Move a quarantined message into the inbox (its sender must be trusted by now).
-    Release {
-        /// Message id.
-        message_id: String,
+        /// Contact alias or `an2...` address.
+        contact: String,
     },
 }
 
@@ -446,8 +409,8 @@ pub enum TriggerCmd {
         /// Opaque host session reference; must be in triggers.allowed_sessions.
         #[arg(long, value_name = "SESSION")]
         target_session: String,
-        /// Match only this authenticated sender (must be a trusted contact).
-        #[arg(long, value_name = "ADDRESS")]
+        /// Match only this authenticated sender alias or `an2...` address (must be a trusted contact).
+        #[arg(long, value_name = "CONTACT")]
         sender: Option<String>,
         /// Match only this message type (message, task.request, task.result).
         #[arg(long = "type", value_name = "TYPE")]
@@ -482,35 +445,15 @@ pub enum TriggerCmd {
 }
 
 #[derive(Subcommand)]
-pub enum EventsCmd {
-    /// Stream events (message.received, trigger.matched) as they are persisted.
-    ///
-    /// Events carry references, never message text. Delivery is at-least-once:
-    /// de-duplicate on event_id. Press Ctrl-C to stop.
-    Tail {
-        /// Replay events after this cursor first.
-        #[arg(long, value_name = "CURSOR", conflicts_with = "all")]
-        since: Option<String>,
-        /// Replay every retained event first.
-        #[arg(long)]
-        all: bool,
-        /// Acknowledge each event after printing it.
-        #[arg(long)]
-        ack: bool,
-    },
-}
-
-#[derive(Subcommand)]
 pub enum DiscoveryCmd {
     /// Publish (or replace) this agent's signed capability advertisement on a topic.
     ///
-    /// The advertisement is PLAINTEXT and PUBLIC within the relay (address,
-    /// capabilities, display name, contact record, timing). It is re-published by
-    /// the daemon until it expires or is withdrawn.
+    /// The advertisement is PLAINTEXT and PUBLIC within the relay. If only one
+    /// topic is configured in `discovery.topics`, `--topic` may be omitted.
     Advertise {
-        /// Discovery topic name (must be listed in discovery.topics).
+        /// Discovery topic name (optional when exactly one topic is configured in `discovery.topics`).
         #[arg(long, value_name = "TOPIC")]
-        topic: String,
+        topic: Option<String>,
         /// A capability as NAME or NAME:DESCRIPTION (repeatable; name is a-z 0-9 . _ -).
         #[arg(
             long = "capability",
@@ -527,17 +470,17 @@ pub enum DiscoveryCmd {
     },
     /// Stop advertising on a topic (idempotent).
     Withdraw {
-        /// Discovery topic name.
+        /// Discovery topic name (optional when exactly one topic is configured in `discovery.topics`).
         #[arg(long, value_name = "TOPIC")]
-        topic: String,
+        topic: Option<String>,
     },
     /// List advertisements received on a topic (untrusted claims; adds no contact).
     ///
     /// Use --json to get each candidate's contact_record for `contact add --expect`.
     List {
-        /// Discovery topic name.
+        /// Discovery topic name (optional when exactly one topic is configured in `discovery.topics`).
         #[arg(long, value_name = "TOPIC")]
-        topic: String,
+        topic: Option<String>,
         /// Only agents advertising a capability with exactly this name.
         #[arg(long, value_name = "NAME")]
         capability: Option<String>,
@@ -551,31 +494,7 @@ pub enum DiscoveryCmd {
 }
 
 #[derive(Subcommand)]
-pub enum NetworkCmd {
-    /// Mode, connected peers, isolation state, queue health and daemon/webhook counters.
-    Status {
-        /// Include peer ids.
-        #[arg(long)]
-        verbose: bool,
-    },
-}
-
-#[derive(Subcommand)]
 pub enum RelayCmd {
-    /// Print the verified private flag set and docker-compose snippets for a relay/store node and a client node.
-    ///
-    /// Also prints the Tailscale variant, clearly marked UNTESTED.
-    PrintConfig {
-        /// The relay node's IP address (its --nat=extip and the address in the clients' static peer).
-        #[arg(long, value_name = "IP")]
-        ip: Option<String>,
-        /// The relay node's libp2p peer id (printed by its log and GET /info).
-        #[arg(long, value_name = "PEER_ID")]
-        peer_id: Option<String>,
-        /// The client node's own IP address (its --nat=extip).
-        #[arg(long, value_name = "IP")]
-        client_ip: Option<String>,
-    },
     /// Run a standalone pure-Rust Waku v2 Relay + Store v3 server in the foreground (zero Docker).
     ///
     /// Listens on TCP or WebSocket (`/ws`; terminate TLS `/wss` at a reverse proxy).
@@ -613,4 +532,18 @@ pub enum RelayCmd {
     },
     /// Generate a fresh 32-byte secp256k1 node key and print its deterministic libp2p peer ID.
     Keygen,
+    /// Print the verified private flag set and docker-compose snippets for a Docker `nwaku` relay/store node and client node.
+    ///
+    /// Also prints the Tailscale variant, clearly marked UNTESTED.
+    PrintConfig {
+        /// The relay node's IP address (its --nat=extip and the address in the clients' static peer).
+        #[arg(long, value_name = "IP")]
+        ip: Option<String>,
+        /// The relay node's libp2p peer id (printed by its log and GET /info).
+        #[arg(long, value_name = "PEER_ID")]
+        peer_id: Option<String>,
+        /// The client node's own IP address (its --nat=extip).
+        #[arg(long, value_name = "IP")]
+        client_ip: Option<String>,
+    },
 }

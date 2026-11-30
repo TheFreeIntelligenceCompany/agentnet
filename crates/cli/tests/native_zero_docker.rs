@@ -1,5 +1,5 @@
 //! End-to-end zero-Docker integration test for the native pure-Rust Waku v2
-//! transport and standalone relay (`elipsis relay serve` + `elipsis init --native`
+//! transport and standalone relay (`elipsis relay serve` + `elipsis init`
 //! + `elipsis serve` + full OpenPGP E2E messaging + offline Store v3 recovery).
 
 mod common;
@@ -47,15 +47,23 @@ fn zero_docker_native_relay_and_two_agents_end_to_end_with_offline_recovery() {
         "unexpected relay multiaddr: {relay_maddr}"
     );
 
-    // 2. Initialize two agents in native mode (zero Docker).
+    // 2. Initialize two agents (defaults to pure-Rust native mode, zero Docker).
     let a = t.path().join("a");
     let b = t.path().join("b");
-    let init_a = json_ok(&a, &["init", "--native", "--peer", &relay_maddr]);
-    let init_b = json_ok(&b, &["init", "--native", "--peer", &relay_maddr]);
+    let init_a = json_ok(&a, &["init", "--peer", &relay_maddr]);
+    let init_b = json_ok(&b, &["init", "--peer", &relay_maddr]);
     assert_eq!(init_a["backend"], "native");
     assert_eq!(init_b["backend"], "native");
     let addr_a = init_a["address"].as_str().unwrap().to_owned();
     let addr_b = init_b["address"].as_str().unwrap().to_owned();
+    // Bare `elipsis -d <dir> -j identity` matches `identity show`.
+    let bare_id = Command::new(BIN)
+        .args(["-d", a.to_str().unwrap(), "-j", "identity"])
+        .output()
+        .unwrap();
+    assert!(bare_id.status.success(), "{}", stderr(&bare_id));
+    let bare_v: serde_json::Value = serde_json::from_str(stdout(&bare_id).trim()).unwrap();
+    assert_eq!(bare_v["agent_id"], addr_a.as_str());
 
     // 3. Start both real `elipsis serve` daemons.
     let mut serve_a = Command::new(BIN)
@@ -131,36 +139,23 @@ fn zero_docker_native_relay_and_two_agents_end_to_end_with_offline_recovery() {
     // Give GossipSub mesh heartbeat a brief moment before first send.
     std::thread::sleep(Duration::from_millis(600));
 
-    // 6. Live A -> B encrypted OpenPGP delivery + authenticated receipt.
-    let sent1 = json_ok(&a, &["send", &addr_b, "hello zero-docker world"]);
-    let mid1 = sent1["message_id"].as_str().unwrap().to_owned();
-    let start = Instant::now();
-    loop {
-        let inbox = json_ok(&b, &["inbox"]);
-        if inbox["records"]
-            .as_array()
-            .is_some_and(|r| r.iter().any(|m| m["message_id"] == mid1.as_str()))
-        {
-            assert_eq!(inbox["records"][0]["body"], "hello zero-docker world");
-            break;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "B never got live msg"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    loop {
-        let st = json_ok(&a, &["status", &mid1]);
-        if st["state"] == "delivered" {
-            break;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "A never got receipt: {st}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
+    // 6. Live A -> B encrypted OpenPGP delivery using alias `b` + `--wait 20`.
+    let st_net = json_ok(&a, &["status", "-v"]);
+    assert_eq!(st_net["network"]["ready"], true);
+
+    let delivered = json_ok(
+        &a,
+        &["send", "b", "hello zero-docker world", "--wait", "20"],
+    );
+    assert_eq!(delivered["state"], "delivered");
+    let mid1 = delivered["message_id"].as_str().unwrap().to_owned();
+    let inbox = json_ok(&b, &["inbox"]);
+    assert!(
+        inbox["records"].as_array().is_some_and(|r| r
+            .iter()
+            .any(|m| m["message_id"] == mid1.as_str() && m["body"] == "hello zero-docker world")),
+        "B inbox missing delivered msg: {inbox}"
+    );
 
     // 7. Stop B completely, send an offline message from A, then restart B and
     //    verify B recovers it via Store v3 and A receives the authenticated receipt.

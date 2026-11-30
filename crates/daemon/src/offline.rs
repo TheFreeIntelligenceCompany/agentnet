@@ -24,7 +24,7 @@ pub struct InitReport {
     pub identity: IdentityInfo,
     /// True when the config has no peers yet (the daemon will refuse to start).
     pub peers_missing: bool,
-    /// Persistent native libp2p peer ID (present when initialized with `--native`).
+    /// Persistent native libp2p peer ID (present when initialized with the native backend).
     pub peer_id: Option<String>,
 }
 

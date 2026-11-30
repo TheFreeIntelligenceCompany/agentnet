@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Zero-Docker two-agent local demo: starts a standalone pure-Rust Waku v2
 # relay + Store v3 server (`elipsis relay serve --memory-only`), creates two
-# native-backend agents (`elipsis init --native`), exchanges verified OpenPGP
+# native-backend agents (`elipsis init`), exchanges verified OpenPGP
 # certificates, sends A -> B and a reply B -> A, prints delivered receipts, and
 # cleans up everything on exit.
 #
@@ -130,8 +130,8 @@ log "native relay listening at $RELAY_MADDR"
 STAGE="initializing and starting two native agents"
 A="$WORK/a"
 B="$WORK/b"
-ag "$A" init --native --peer "$RELAY_MADDR" >/dev/null || die "init A failed"
-ag "$B" init --native --peer "$RELAY_MADDR" >/dev/null || die "init B failed"
+ag "$A" init --peer "$RELAY_MADDR" >/dev/null || die "init A failed"
+ag "$B" init --peer "$RELAY_MADDR" >/dev/null || die "init B failed"
 A_ADDR="$(ag "$A" identity show --json | jq -r .agent_id)"
 B_ADDR="$(ag "$B" identity show --json | jq -r .agent_id)"
 log "agent A = $A_ADDR"

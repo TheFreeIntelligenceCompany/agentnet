@@ -170,10 +170,10 @@ step2() {
   for d in a b; do
     q step2-doctor "$BIN" --data-dir "$WORK/$d" doctor; local drc=$RC
     cp "$RES/logs/step2-doctor.log" "$RES/evidence/doctor-$d.txt"
-    q step2-netstatus "$BIN" --json --data-dir "$WORK/$d" network status --verbose; printf '%s\n' "$OUT" > "$RES/evidence/network-status-$d.json"
+    q step2-netstatus "$BIN" --json --data-dir "$WORK/$d" status --verbose; printf '%s\n' "$OUT" > "$RES/evidence/network-status-$d.json"
     if printf '%s' "$OUT" | jq -e --arg id "$RID" '.network.ready==true and .network.mode=="private" and (.network.isolation_violation==null) and ((.network.peers//[])|length==1) and ((.network.peers//[])[0]|contains($id))' >/dev/null && [ "$drc" = 0 ]; then
-      pass "2.netstatus.$d" "doctor exit 0; network status: private, ready, no isolation violation, exactly one peer = R ($RID)" "elipsis doctor; elipsis --json network status --verbose"
-    else fail "2.netstatus.$d" "doctor exit $drc; network: $(printf '%s' "$OUT" | jq -c .network 2>/dev/null)" "elipsis doctor; network status --verbose"; fi
+      pass "2.netstatus.$d" "doctor exit 0; network status: private, ready, no isolation violation, exactly one peer = R ($RID)" "elipsis doctor; elipsis --json status --verbose"
+    else fail "2.netstatus.$d" "doctor exit $drc; network: $(printf '%s' "$OUT" | jq -c .network 2>/dev/null)" "elipsis doctor; status --verbose"; fi
   done
   # first message: cold mesh is expected to be slow (docs/relay-setup.md 3a); record it separately
   local t0 id1; t0=$(now_ms); id1="$(send a b "w-first-cli" --conversation w-first)"
@@ -465,15 +465,15 @@ step5() {
   q step5-ss docker exec an-wg-b ss -tn state established
   cp "$RES/logs/step5-ss.log" "$e/b-established-tcp-after-remove.txt"
   wx b wg show wg0 > "$e/wg-show-b-after-remove.txt" 2>&1
-  q step5-b-status "$BIN" --json --data-dir "$WORK/b" network status; printf '%s\n' "$OUT" > "$e/network-status-b-peer-removed.json"
+  q step5-b-status "$BIN" --json --data-dir "$WORK/b" status --verbose; printf '%s\n' "$OUT" > "$e/network-status-b-peer-removed.json"
   jq -nc --argjson tn "${t_node:--1}" --argjson tr "${t_ready:--1}" --arg st "$st_end" --argjson bin "$b_in" --argjson to "$PEER_LOSS_TIMEOUT" '{ms_until_B_node_stops_listing_R_as_connected:$tn, ms_until_B_daemon_not_ready:$tr, A_state_of_message_sent_after_removal:$st, B_inbox_rows_for_it:$bin, observation_window_s_max:$to}' > "$e/peer-removal-times.json"
   if [ "$delivered_early" = 0 ] && [ "$b_in" = 0 ]; then
     pass "5.undelivered" "after R dropped B's WireGuard peer, A's message to B stayed '$st_end' for the whole observation ($(( ($(now_ms) - t0) / 1000 )) s) and B's inbox has 0 rows for it (A's own path to R is intact, so the frame is accepted by R but cannot reach B)" "docker exec an-wg-r wg set wg0 peer <B pub> remove ; elipsis send ; elipsis status"
   else fail "5.undelivered" "state=$st_end B rows=$b_in delivered_early=$delivered_early" "peer remove"; fi
   if [ -n "$t_node" ]; then pass "5.b_node_loses_r" "B's node stopped listing R as Connected $t_node ms after the peer removal (note: removal drops packets silently, so the node learns it only by its own timeouts)" "curl $NB/admin/v1/peers"
   else fail "5.b_node_loses_r" "B's node STILL listed R as Connected ${PEER_LOSS_TIMEOUT}s after all its packets to R were being dropped (a zombie TCP connection; kernel retransmission, not libp2p, decides when it ends). evidence/b-established-tcp-after-remove.txt" "curl $NB/admin/v1/peers"; fi
-  if [ -n "$t_ready" ]; then pass "5.b_daemon_not_ready" "B's daemon reported network.ready=false $t_ready ms after the removal" "elipsis --json network status (B)"
-  else fail "5.b_daemon_not_ready" "B's daemon still reported ready=true after the observation window (it trusts the node's peer list, see 5.b_node_loses_r): $(jq -c .network "$e/network-status-b-peer-removed.json")" "elipsis --json network status (B)"; fi
+  if [ -n "$t_ready" ]; then pass "5.b_daemon_not_ready" "B's daemon reported network.ready=false $t_ready ms after the removal" "elipsis --json status (B)"
+  else fail "5.b_daemon_not_ready" "B's daemon still reported ready=true after the observation window (it trusts the node's peer list, see 5.b_node_loses_r): $(jq -c .network "$e/network-status-b-peer-removed.json")" "elipsis --json status (B)"; fi
   # capture so far: nothing but WireGuard on the underlay; B's attempts continue
   sleep 2; cap_stop s5 "$BR" ; cap_start s5b "$BR"; sleep 1
   # re-add
@@ -513,13 +513,13 @@ step6() {
   local mid; mid="$(send a b "w-s6-relay-down" --conversation s6)"
   sleep 60
   local st rd det; st="$(mstate a "$mid")"
-  q step6-status "$BIN" --json --data-dir "$WORK/a" network status; printf '%s\n' "$OUT" > "$e/network-status-a-relay-down.json"
+  q step6-status "$BIN" --json --data-dir "$WORK/a" status --verbose; printf '%s\n' "$OUT" > "$e/network-status-a-relay-down.json"
   rd="$(echo "$OUT" | jq -r .network.ready)"; det="$(echo "$OUT" | jq -r .network.detail)"
   local hs; hs="$(wx a wg show wg0 latest-handshakes | awk '{print $2}')"
   local b_in; b_in="$(inbox_count b s6)"
   echo "A wg latest handshake epoch: $hs; now: $(date +%s)" > "$e/s6-wg-still-up.txt"
   if { [ "$st" = queued ] || [ "$st" = sent ]; } && [ "$b_in" = 0 ] && [ "$rd" = false ]; then
-    pass "6.queued" "R's node stopped (tunnel and R's wg0 still up): A's message is '$st' after 60 s, A's network status ready=$rd ($det), B received $b_in" "docker stop an-wg-r-node ; elipsis send ; elipsis network status"
+    pass "6.queued" "R's node stopped (tunnel and R's wg0 still up): A's message is '$st' after 60 s, A's status ready=$rd ($det), B received $b_in" "docker stop an-wg-r-node ; elipsis send ; elipsis status"
   else fail "6.queued" "state=$st ready=$rd B rows=$b_in" "relay down"; fi
   docker start an-wg-r-node >> "$RES/logs/docker.log" 2>&1
   wait_for 120 "R health" health "$R"; local t_h=$(( $(now_ms) - t0 )); local t1; t1=$(now_ms)

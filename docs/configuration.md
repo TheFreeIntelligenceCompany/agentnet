@@ -1,12 +1,12 @@
 # Configuration (`elipsis.toml`)
 
 The file lives in the data directory (`$ELIPSIS_HOME`, default `~/.elipsis`, or `--data-dir`).
-`elipsis init` writes a private-mode file (`elipsis init --native --peer <multiaddr>` writes the zero-Docker embedded native libp2p backend; adding `--public-relay` writes the audited public mode below; `init` validates the file before writing anything and fails, naming both choices, when a `--peer` is not acceptable in private mode, e.g. a public IP or DNS name; it never switches mode silently). Unknown keys and unknown values are errors (`#[serde(deny_unknown_fields)]`), and `elipsis.toml` must be a regular UTF-8 file `<= 1 MiB` (`MAX_CONFIG_BYTES`).
+`elipsis init` writes a private-mode file (`elipsis init --peer <multiaddr>` writes the zero-Docker embedded native libp2p backend; adding `--public-relay` writes the audited public mode below; `init` validates the file before writing anything and fails, naming both choices, when a `--peer` is not acceptable in private mode, e.g. a public IP or DNS name; it never switches mode silently). Unknown keys and unknown values are errors (`#[serde(deny_unknown_fields)]`), and `elipsis.toml` must be a regular UTF-8 file `<= 1 MiB` (`MAX_CONFIG_BYTES`).
 
 Omitted keys use defaults, but private mode requires at least one relay address in `[network].peers`. Minimal runnable files:
 
 ```toml
-# Option A: zero-Docker native pure-Rust Waku v2 (`elipsis init --native --peer <multiaddr>`)
+# Option A: zero-Docker native pure-Rust Waku v2 (`elipsis init --peer <multiaddr>`)
 [network]
 backend = "native"
 peers = ["/ip4/127.0.0.1/tcp/60000/p2p/16Uiu2HAm8fsfg223p9wnEDbuYEKrs2dMK4zSPzghoyfpJoCYesLV"]
@@ -35,7 +35,7 @@ The daemon surfaces their error messages and does not duplicate their rules.
 |---|---|---|
 | `.` | 0700 | The daemon refuses to start if group/others have any access |
 | `identity.json` | 0600 | Secret keys; loading refuses looser permissions |
-| `node.key` | 0600 | Persistent 64-hex secp256k1 libp2p peer key created by `elipsis init --native` and `identity import --native` (used when `network.node_key_file = "node.key"`) |
+| `node.key` | 0600 | Persistent 64-hex secp256k1 libp2p peer key created by `elipsis init` and `identity import` when using the default native backend (used when `network.node_key_file = "node.key"`) |
 | `revocation.json` | 0600 | Revoked public certificate (the identity revocation); exists only after `elipsis identity revoke`. A revoked identity sends nothing except this notice |
 | `identity.json.legacy-v1`, `revocation.json.legacy-v1` | 0600 | Archived pre-ADR-0004 HPKE files written by `elipsis identity migrate` (contains old secret keys; delete once no longer needed) |
 | `elipsis.generation` | 0600 | Sidecar of the store generation (JSON `{"v":1,"generation":N,"guard":null}`), rewritten and fsynced after every committed receive. A database *older* than this file means the store was rolled back and starts the replay guard; a missing sidecar next to an existing database does too. Copy it together with `elipsis.db` to migrate with dedupe history. `identity import` creates it with an `imported` marker (guard on the first start) unless `--no-replay-guard` is given. Nothing to configure: `elipsis doctor` reports it and `elipsis doctor --accept-rollback` (daemon stopped) accepts a rollback |
@@ -73,7 +73,7 @@ this data directory". The socket path must fit a Unix socket (100 bytes max): us
 Fails closed. Startup is refused unless `peers` is non-empty and valid, `cluster_id` is not a public preset, both `public_*` flags are false, and (for `logos_rest`) `node_url` is local/private:
 
 * **Under `backend = "native"`:** `libp2p-allow-block-list` (`AllowedPeers`) enforces the peer allowlist **preventively** at connection admission, `libp2p-dns` and `libp2p-websocket` are omitted from the swarm (zero DNS egress by construction), and Waku Metadata (`/vac/waku/metadata/1.0.0`) gates publishing and Store queries.
-* **Under `backend = "logos_rest"`:** the transport audits the sidecar's peer list and **refuses to send or receive** (`isolation_violation` in `network status`) if connected to any peer outside the allowlist or if the peer list cannot be parsed strictly. `elipsis relay print-config` emits the verified sidecar flag set (`--dns-addrs-name-server=127.0.0.1`, discovery off, cluster 66 / shard 0, REST on loopback).
+* **Under `backend = "logos_rest"`:** the transport audits the sidecar's peer list and **refuses to send or receive** (`isolation_violation` in `status`) if connected to any peer outside the allowlist or if the peer list cannot be parsed strictly. `elipsis relay print-config` emits the verified sidecar flag set (`--dns-addrs-name-server=127.0.0.1`, discovery off, cluster 66 / shard 0, REST on loopback).
 
 ### Public mode
 
@@ -90,7 +90,7 @@ Which mode to pick:
 | `public` + `enforce_peer_allowlist = true` | public or private IP, or `dns4`/`dns6`; tcp; optional `tls`, `ws`, `wss` (not `/tls/wss`); exactly one `/p2p/` id; no `/p2p-circuit`, no `dnsaddr` | yes, fail closed (preventive on `native`, detective on `logos_rest`) | `[ok]` / `[FAIL]` |
 | `public` (plain) | any multiaddr ending in `/p2p/<id>` (`native`: valid libp2p `Multiaddr` + `PeerId`) | **no** | `[skip] not audited in public mode` |
 
-In plain public mode `network status` and `doctor` do not call peers "allowed" (nothing is audited), and
+In plain public mode `status` and `doctor` do not call peers "allowed" (nothing is audited), and
 `doctor --ready` still reports ready when the transport is ready: the `isolation` line stays a skip that
 says "not audited", it is never reported `[ok]`.
 
@@ -98,7 +98,7 @@ says "not audited", it is never reported `[ok]`.
 
 For a relay that you run yourself over a public address (a public IP, or a DNS name,
 possibly behind a TLS/WebSocket front end). Set `mode = "public"`, `i_understand_public = true` and
-`enforce_peer_allowlist = true` (`elipsis init [--native] --public-relay --peer <multiaddr>` writes exactly this). Then:
+`enforce_peer_allowlist = true` (`elipsis init --public-relay --peer <multiaddr>` writes exactly this; add `--node-url <URL>` for a `logos_rest` sidecar). Then:
 
 * `peers` (and `store_peer`) may be `/ip4|ip6|dns4|dns6/<host>/tcp/<port>[/tls][/ws|/wss]/p2p/<peerId>` (not `/tls/wss`). `/p2p-circuit`, `dnsaddr`, any other component, and a second `/p2p/` are rejected.
 * The allowlist is derived from the peer ids of `peers` (`peers` must be non-empty). `public_discovery = true` and preset `cluster_id` (`1, 2, 3, 16`) are rejected.

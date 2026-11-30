@@ -209,7 +209,7 @@ pub fn history_sync_check(
     recovery_pending: bool,
 ) -> Check {
     let name = "history sync";
-    let fix = "check the relay's Store (docs/runbook.md section 6.4): the node's /health, its store flags and the `last history sync` line of `network status`; until a pass completes, messages sent while this daemon was offline are not recovered";
+    let fix = "check the relay's Store (docs/runbook.md section 6.4): the node's /health, its store flags and the `last history sync` line of `elipsis status`; until a pass completes, messages sent while this daemon was offline are not recovered";
     let stale_after_s = interval_s.saturating_mul(4).max(60);
     match last_ok_ms {
         None => check(
@@ -525,7 +525,7 @@ pub async fn run(dir: &Path) -> Vec<Check> {
             "this identity has been revoked (revocation.json): the daemon sends nothing except its revocation notice",
             format!(
                 "use a new identity (`elipsis --data-dir <new dir> init`); `{}` prints the notice to distribute out of band",
-                elipsis_command(dir, "identity show-revocation")
+                elipsis_command(dir, "identity show --revocation")
             ),
         ));
     }

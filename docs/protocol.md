@@ -645,7 +645,7 @@ message whose `created_at` is **at or before the moment the guard started plus
 far ahead of the local clock) and
 that would otherwise be delivered is *held*: stored in the inbox as quarantined
 with `hold_reason = replay_guard`, **not acknowledged, no event, no trigger**,
-counted (`guard.held`), and shown by `network status` (reason, held count,
+counted (`guard.held`), and shown by `status` (reason, held count,
 deadline) and `elipsis doctor` (`release_quarantined` strictly requires
 `hold_reason IS NULL` so an active replay guard cannot be bypassed). Messages created after that cutoff are
 delivered normally; a legitimate message created within `clock_skew` after the

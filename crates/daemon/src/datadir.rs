@@ -3,7 +3,7 @@
 //! ```text
 //! <data dir>/            0700
 //!   identity.json        0600   secret keys (written by `elipsis init`)
-//!   node.key             0600   libp2p peer key (`init --native` only)
+//!   node.key             0600   libp2p peer key (`init` only)
 //!   revocation.json      0600   revoked public certificate (only after `identity revoke`)
 //!   elipsis.toml        0600   configuration
 //!   elipsis.db          0600   engine store (SQLite, WAL; plus `-wal`, `-shm`)

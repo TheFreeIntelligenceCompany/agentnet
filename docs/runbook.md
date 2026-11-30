@@ -29,7 +29,7 @@ Detail: `docs/native-transport.md`, `docs/relay-setup.md` section 1, `README.md`
 
 ## 3. First-time setup checklist
 
-* **Zero-Docker native Rust setup (`backend = "native"`):** start `elipsis relay serve --listen /ip4/<relay ip>/tcp/60000 --relay-dir <dir> --allow-peer <peer_id>` (or `--open` on a firewalled LAN), then initialize each agent with `elipsis --data-dir <dir> init --native --peer /ip4/<relay ip>/tcp/60000/p2p/<relay peer id>` (add `--public-relay` for public IPs or `/dns4/.../wss/...`), start `elipsis --data-dir <dir> serve`, and gate readiness on `elipsis --data-dir <dir> doctor --ready --wait 30`. Full walkthrough: `docs/two-machine-quickstart.md` Option A and `docs/native-transport.md`.
+* **Zero-Docker native Rust setup (`backend = "native"`):** start `elipsis relay serve --listen /ip4/<relay ip>/tcp/60000 --relay-dir <dir> --allow-peer <peer_id>` (or `--open` on a firewalled LAN), then initialize each agent with `elipsis --data-dir <dir> init --peer /ip4/<relay ip>/tcp/60000/p2p/<relay peer id>` (add `--public-relay` for public IPs or `/dns4/.../wss/...`), start `elipsis --data-dir <dir> serve`, and gate readiness on `elipsis --data-dir <dir> doctor --ready --wait 30`. Full walkthrough: `docs/two-machine-quickstart.md` Option A and `docs/native-transport.md`.
 * **Docker `nwaku` sidecar setup (`backend = "logos_rest"`):** details and verified flag set in `docs/relay-setup.md`. Print the flags and compose snippets for your addresses:
 
 ```sh
@@ -46,7 +46,7 @@ elipsis relay print-config --ip <relay ip> --peer-id <relay peer id> --client-ip
 
    ```sh
    # Native backend (no Docker/sidecar):
-   elipsis --data-dir <dir> init --native --peer /ip4/<service ip>/tcp/60000/p2p/<peer id>
+   elipsis --data-dir <dir> init --peer /ip4/<service ip>/tcp/60000/p2p/<peer id>
    # Or Logos Delivery sidecar backend:
    elipsis --data-dir <dir> init --node-url http://127.0.0.1:<client REST port> --peer /ip4/<service ip>/tcp/60000/p2p/<peer id>
    ```
@@ -67,7 +67,7 @@ elipsis relay print-config --ip <relay ip> --peer-id <relay peer id> --client-ip
 
    ```sh
    elipsis --data-dir <dir> doctor
-   elipsis --data-dir <dir> network status --verbose
+   elipsis --data-dir <dir> status --verbose
    ```
 
 9. Send a test message and wait for `delivered` (`elipsis send`, then `elipsis status <message id>`).
@@ -83,12 +83,12 @@ Add `--data-dir <dir>` (or set `ELIPSIS_HOME`) to each command; `--json` gives m
 |---|---|---|
 | Everything | `elipsis doctor` | Exit 0 and `0 failing`. Lines `[ok  ]` for data dir permissions (including `node.key`), config, identity, encryption subkey, replay guard, daemon socket, backend/config drift (absent when matching), node reachable, clock (skipped on `native`), isolation, `peers == allowlist`, history sync, transport ready, local inbox database. |
 | Ready to message | `elipsis doctor --ready [--wait <SECONDS>]` | Exit 0. Use this one in supervisors, scripts and CI (optionally with `--wait` to poll until ready); exit 7 and a `NOT READY` list on stderr otherwise. |
-| Network | `elipsis network status --verbose` | `mode` private, `ready` true, no `isolation_violation` (human output `isolation: ok (peer allowlist audited)`, also in audited public mode where the `mode: public` line shows the mode; in plain public mode it prints `isolation: not audited (public mode)` and `--json` has `isolation_audited: false`), `connected_peers` 1 and the peer id equals your service node. Also shows queue counters (`outbox_queued`, `outbox_sent_unacked`, `inbox_unread`, `inbox_quarantined`, `events_unacked`, `active_triggers`) and webhook counters (`delivered`, `retries`, `parked`, `last_error`). |
+| Network | `elipsis status --verbose` | `mode` private, `ready` true, no `isolation_violation` (human output `isolation: ok (peer allowlist audited)`, also in audited public mode where the `mode: public` line shows the mode; in plain public mode it prints `isolation: not audited (public mode)` and `--json` has `isolation_audited: false`), `connected_peers` 1 and the peer id equals your service node. Also shows queue counters (`outbox_queued`, `outbox_sent_unacked`, `inbox_unread`, `inbox_quarantined`, `events_unacked`, `active_triggers`) and webhook counters (`delivered`, `retries`, `parked`, `last_error`). |
 | Outbox | `elipsis outbox --limit 20` | Messages end in `delivered`. Rows stuck in `queued` or `sent` need section 6.2. |
 | One message | `elipsis status <message id>` | `queued`, `sent`, `delivered`, `failed` or `expired`. Only `delivered` (an authenticated receipt) means received. |
 | Inbox | `elipsis inbox --unread` | Messages appear oldest first; `elipsis ack <id>` marks one processed locally and sends nothing. |
-| Events | `elipsis events tail` (Ctrl-C to stop) | `message.received` / `trigger.matched` events, references only. Delivery is at-least-once: de-duplicate on `event_id`. |
-| Quarantine | `elipsis quarantine list` | Empty, or only senders you expect. |
+| Events | `elipsis events` (Ctrl-C to stop) | `message.received` / `trigger.matched` events, references only. Delivery is at-least-once: de-duplicate on `event_id`. |
+| Quarantine | `elipsis inbox --quarantined` | Empty, or only senders you expect. |
 
 Notes:
 
@@ -150,12 +150,12 @@ stop the daemon, replace the binary, start the daemon, then run `elipsis doctor`
 
 ### 6.1 Network not ready / peer allowlist violation (fail closed)
 
-* **Symptom.** `network status` shows `ready` false and an `isolation_violation` such as "node is connected to N peer(s) not in the allowlist";
+* **Symptom.** `status` shows `ready` false and an `isolation_violation` such as "node is connected to N peer(s) not in the allowlist";
   `doctor` shows `[FAIL] isolation` and `[FAIL] peers == allowlist`; sends stay `queued`. Or `serve` refuses to start with a config error.
 * **Likely cause.** The node is connected to, or remembers, a peer that is not in `network.peers` (for example the node was started without
   the verified flags, discovery is on, a second agent shares the node, or a wrong peer id was dialled earlier). Or the configuration is invalid
   (public IP or hostname in `peers`, preset cluster id, empty `peers`).
-* **Check.** `elipsis network status --verbose` (peer ids), `elipsis doctor`, `elipsis relay print-config` to compare flags. Compare the
+* **Check.** `elipsis status --verbose` (peer ids), `elipsis doctor`, `elipsis relay print-config` to compare flags. Compare the
   listed peer ids with the `peers` in `elipsis.toml` (`docs/configuration.md`).
 * **Action.** Do not loosen the allowlist. On `backend = "native"`, peer allowlisting is **preventive** (`libp2p-allow-block-list` blocks non-allowlisted peers before protocols run), so a config error is the usual cause — verify `peers`, `cluster_id`, and `mode` in `elipsis.toml`. On `backend = "logos_rest"`, fix the sidecar node: restart it with the verified flag set (peers are not persisted with
   `--peer-persistence=false`, so a restart clears stale entries; `docs/relay-setup.md` section 4a) and make sure only one daemon uses the node.
@@ -168,8 +168,8 @@ stop the daemon, replace the binary, start the daemon, then run `elipsis doctor`
 * **Likely cause.** `queued`: the node or relay is not reachable (`ready` false), or the contact is unknown. `sent`: the frame was published but
   the recipient has not acknowledged: recipient daemon down, recipient inside the ~62 s cold mesh window, relay Store retention or the 20 s clock-skew
   rule prevents recovery, or the recipient quarantines or blocks you.
-* **Check.** `elipsis network status` (ready, `outbox_queued`, `outbox_sent_unacked`); `elipsis doctor` (clock, node reachable); ask the
-  recipient to run `elipsis quarantine list`, `elipsis contact list` and `doctor`.
+* **Check.** `elipsis status` (ready, `outbox_queued`, `outbox_sent_unacked`); `elipsis doctor` (clock, node reachable); ask the
+  recipient to run `elipsis inbox --quarantined`, `elipsis contact list` and `doctor`.
 * **Action.** Wait: the sender retries with backoff up to `max_attempts` 20, and `delivered` can take up to a minute or more after a node or relay
   restart. Fix `ready` first (6.1, 6.3, 6.4). Fix clocks (NTP). If the message reached its TTL it becomes `expired`/`failed`. Reuse the original idempotency key when retrying an uncertain send request.
   To create a new message after failure or expiry, use a new key or omit it. Reusing the old key returns the original message without resending.
@@ -180,7 +180,7 @@ stop the daemon, replace the binary, start the daemon, then run `elipsis doctor`
 
 > **`backend = "native"`:** Both `NativeWakuTransport` and `elipsis relay serve` run bidirectional `libp2p-ping` (`10 s` interval, `5 s` timeout, 3 failures -> disconnect). After a silent `iptables DROP` blackhole, both sides tore down the dead socket in **33 s** with zero stale sockets, zero `ss -K` watchdog, `< 1 s` reconnect after restore, and `1 s` Store v3 catch-up (`results/native-waku/blackhole-iptables-linux-arm64.txt`, [docs/native-transport.md](native-transport.md)). The remainder of this section applies to **`nwaku` (`backend = "logos_rest"`)**.
 
-* **Symptom.** After a silent network failure (dropped tunnel, NAT mapping loss, firewall change) `network status` shows `ready` false with 0
+* **Symptom.** After a silent network failure (dropped tunnel, NAT mapping loss, firewall change) `status` shows `ready` false with 0
   connected allowed peers, and messages stay `queued`.
 * **Likely cause (measured in the single-host WireGuard simulation; real networks UNTESTED).** The client's node notices the dead path after about
   48 s (`Too many consecutive ping failures, node likely disconnected. Killing all connections`) and closes its connections, but the close
@@ -198,7 +198,7 @@ stop the daemon, replace the binary, start the daemon, then run `elipsis doctor`
   manager, with the offline monitor, did not reconnect at all without it) and `POST /admin/v1/peers` does dial (it bypasses the node's backoff).
 * **Check.** Confirm the path works again (WireGuard/Tailscale handshake, firewall, NAT, relay up). On the relay machine
   `ss -tn state established '( sport = :60000 )'` lists a socket to the client's overlay address with a non-empty Send-Q and a retransmit timer
-  (`timer:(on,...)`): that is the stale socket. `elipsis network status --verbose` shows `connected_peers` 0. The adapter already POSTs the static
+  (`timer:(on,...)`): that is the stale socket. `elipsis status --verbose` shows `connected_peers` 0. The adapter already POSTs the static
   peer every 10 s; that reconnects within seconds once the stale socket is gone, and cannot remove it from the client side.
 * **Fix (measured, simulation only).** On the **relay**, lower `net.ipv4.tcp_retries2` to 6 (the stale socket then died 31 to 32 s after the path
   was lost; reconnect after the path returned: 3.4, 5.5, 9.5 and 3.6 s, 4 of 4 trials). `elipsis relay print-config` emits this as `sysctls:` in
@@ -218,11 +218,11 @@ stop the daemon, replace the binary, start the daemon, then run `elipsis doctor`
 * **Likely cause.** Relay down or restarting; client nodes reconnect, then live relay can stay broken for minutes (about 9 minutes observed once; in later
   acceptance runs the clients were usable in seconds, cause unknown). Store holds only what the retention window kept and what was published with a valid
   timestamp.
-* **Check.** `elipsis network status`; `elipsis doctor` (`node reachable`, `history sync`); the relay container and its `/health`. Check that Store
+* **Check.** `elipsis status`; `elipsis doctor` (`node reachable`, `history sync`); the relay container and its `/health`. Check that Store
   retention and the data volume are as intended (`docs/relay-setup.md` section 6).
   Doctor's `local inbox database` line checks the local SQLite inbox, not relay Store retrieval; a green line there says nothing about the Store. The
   Store is probed through the `history sync` line: it shows when the last history pass finished without a Store failure (the same time as
-  `last history sync` in `elipsis network status`). The line is `warn` when no pass has completed since the daemon started, when the last one is older than
+  `last history sync` in `elipsis status`). The line is `warn` when no pass has completed since the daemon started, when the last one is older than
   four sync intervals (at least 60 s), or while recovery is pending, which means the Store has not answered recently. It cannot show whether the Store
   still holds a particular message: inspect the service node's Store separately (`docs/relay-setup.md`).
 * **Action.** Restore the relay (start order: service node first). Wait for the clients to redial; do not restart the daemons unnecessarily. Messages in
@@ -236,21 +236,21 @@ stop the daemon, replace the binary, start the daemon, then run `elipsis doctor`
 * **Likely cause.** Duplicates: the engine de-duplicates on `(sender, message_id)`, so a visible duplicate is usually a sender that sent twice (use
   `--idempotency-key`) or an event consumer that does not de-duplicate (events are at-least-once; use `event_id`). Replay after a restored database or an
   identity import: the replay guard holds older messages (`doctor` reports it). Quarantine: `policy.unknown_senders = "quarantine"` is the default.
-* **Check.** `elipsis quarantine list` (one page; continue with `--cursor`); `elipsis contact list`; `elipsis doctor` (replay guard line); `elipsis inbox --include-quarantined`.
+* **Check.** `elipsis inbox --quarantined` (one page; continue with `--cursor`); `elipsis contact list`; `elipsis doctor` (replay guard line); `elipsis inbox --include-quarantined`.
 * **Action.** Verify the sender's address out of band, then add them (`contact add ... --expect <address>`) or `contact trust <address> trusted`, and
-  `elipsis quarantine release <message id>` (the sender must be trusted by then). Block abusers with `elipsis contact trust <address> blocked`.
+  `elipsis inbox --release <message id>` (the sender must be trusted by then). Block abusers with `elipsis contact trust <address> blocked`.
   After a deliberate restore, run `elipsis doctor --accept-rollback` with the daemon stopped only if you accept that acknowledged messages from before
   the rollback cannot be recovered and frames replayed from before it are accepted again within their TTL. Quarantine is capped (`storage.max_quarantined`,
   default 1000; beyond it messages are dropped). Hostile flood load is untested.
 
 ### 6.6 Webhook delivery failures
 
-* **Symptom.** The harness is not woken; `network status` shows webhook `parked` greater than 0, rising `retries`, or a `last_error`.
+* **Symptom.** The harness is not woken; `status` shows webhook `parked` greater than 0, rising `retries`, or a `last_error`.
 * **Likely cause.** The receiver is down, answers non-2xx (redirects are never followed), rejects the signature or the timestamp (+-300 s), the URL is not
   loopback/private and `allow_remote` is false, or the secret file is missing, too short (under 32 bytes) or not mode 0600.
-* **Check.** `elipsis network status` (webhook counters), the daemon's stderr, the receiver's logs, `[webhook]` in `elipsis.toml` (`docs/configuration.md`).
+* **Check.** `elipsis status` (webhook counters), the daemon's stderr, the receiver's logs, `[webhook]` in `elipsis.toml` (`docs/configuration.md`).
 * **Action.** Fix the receiver. After `max_attempts` (default 5) an event is parked and not retried automatically. The parked record and the cursor advance are written in one SQLite transaction, and `parked` counts only committed rows; if `webhook.db` cannot be written (disk full, read-only), the cursor stays and the same event is retried (daemon log: `webhook: cannot park event; it will be retried`) instead of being skipped. Tested with an injected insert failure; a real full disk is UNTESTED. Recover by replaying from an earlier cursor:
-  `elipsis events tail --since <cursor>` (or `--all`), de-duplicating on `event_id`. Receiver duties and the signature scheme: `docs/host-integration.md` section 2.
+  `elipsis events --since <cursor>` (or `--all`), de-duplicating on `event_id`. Receiver duties and the signature scheme: `docs/host-integration.md` section 2.
   Events are recoverable only until `storage.event_max_age_hours` (default 720) for unacknowledged and `storage.event_retention_hours` (default 168) for acknowledged ones.
 
 ### 6.7 Suspected key compromise
@@ -280,11 +280,11 @@ revocation list, and it reaches only contacts that are reachable within the TTL 
 
   ```sh
   elipsis --data-dir <dir> identity revoke --reason "<text, 1-256 bytes>"
-  elipsis --data-dir <dir> identity show-revocation
+  elipsis --data-dir <dir> identity show --revocation
   ```
 
   This is irreversible for the address. The daemon then sends nothing except the revocation notice, delivered to Trusted contacts at the next start. Hand the
-  `show-revocation` document to contacts out of band; they import it with `elipsis contact revoke @<file>`. Create a new identity with `elipsis init` in a new
+  `show --revocation` document to contacts out of band; they import it with `elipsis contact revoke @<file>`. Create a new identity with `elipsis init` in a new
   data directory and exchange records again. Until a peer learns of the revocation notice, a thief of the primary key can impersonate you, and a thief can also issue
   a revocation notice for your address (denial of service).
 * **A contact's key is compromised.** `elipsis contact trust <address> blocked`, and import their revocation notice if you have one.
@@ -306,8 +306,8 @@ It creates a fresh OpenPGP identity (an `an1` address cannot become an `an2` add
 * **Lost data dir with an export.** Restore into a directory that has no identity:
 
   ```sh
-  # Native backend:
-  elipsis --data-dir <new dir> identity import --in <export file> --native --peer <relay multiaddr>
+  # Native backend (default):
+  elipsis --data-dir <new dir> identity import --in <export file> --peer <relay multiaddr>
   # Or Logos Delivery sidecar backend:
   elipsis --data-dir <new dir> identity import --in <export file> --node-url http://127.0.0.1:<client REST port> --peer <relay multiaddr>
   ```
