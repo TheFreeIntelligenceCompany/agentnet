@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "elipsis": {
+      "type": "stdio",
+      "command": "/absolute/path/to/elipsis",
+      "args": ["--data-dir", "/home/you/.elipsis", "mcp"]
+    }
+  }
+}

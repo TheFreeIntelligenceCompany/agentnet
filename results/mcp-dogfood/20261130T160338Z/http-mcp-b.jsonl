@@ -1,0 +1,4 @@
+{"probe": "missing_bearer", "status": 401, "www_authenticate": "Bearer"}
+{"probe": "wrong_bearer", "status": 401}
+{"probe": "valid_bearer_initialize", "status": 200, "protocolVersion": "2025-11-25"}
+{"probe": "valid_bearer_get_identity", "status": 200, "agent_id": "an2gbdsbrnjcxx43xlhuiprtpu3yds6sczjptv75kladugkeggzihxtw6ugg4"}
