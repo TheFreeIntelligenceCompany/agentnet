@@ -69,13 +69,7 @@ jobs:
             static_musl: false
             openssl_brew: true
             openssl_apt: false
-          - target: aarch64-apple-darwin
-            artifact_target: aarch64-apple-darwin-standalone
-            os: macos-latest
-            features: "--no-default-features --features crypto-rust"
-            static_musl: false
-            openssl_brew: false
-            openssl_apt: false
+            also_build_standalone: true
 
     steps:
       - name: Checkout repository
@@ -202,6 +196,42 @@ jobs:
             cp "${LGPL_SRC}" "${STAGE}/LICENSE-LGPL-2.0.txt"
           else
             echo "WARNING: sequoia-openpgp-2.5.0/LICENSE.txt not found in Cargo cache" >&2
+          fi
+
+          tar -C stage -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"
+          ls -lh "dist/${PKG_NAME}.tar.gz"
+
+      - name: Build & package standalone crypto-rust tarball (same macOS runner)
+        if: ${{ matrix.also_build_standalone }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.value }}"
+          ART="${{ matrix.artifact_target }}-standalone"
+          PKG_NAME="elipsis-${TAG}-${ART}"
+          STAGE="stage/${PKG_NAME}"
+
+          cargo build --release --locked \
+            --target "${{ matrix.target }}" \
+            -p elipsis-cli \
+            --no-default-features \
+            --features crypto-rust
+
+          BIN="target/${{ matrix.target }}/release/elipsis"
+          "${BIN}" --version
+          "${BIN}" --help >/dev/null
+
+          mkdir -p "${STAGE}/docs" dist
+          cp "${BIN}" "${STAGE}/elipsis"
+          chmod 0755 "${STAGE}/elipsis"
+          cp LICENSE "${STAGE}/LICENSE"
+          cp README.md "${STAGE}/README.md"
+          cp docs/cli-help.txt "${STAGE}/docs/cli-help.txt"
+          cp THIRD-PARTY-NOTICES.md "${STAGE}/THIRD-PARTY-NOTICES.md"
+
+          LGPL_SRC="$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -path '*/sequoia-openpgp-2.5.0/LICENSE.txt' -print -quit || true)"
+          if [ -n "${LGPL_SRC}" ] && [ -f "${LGPL_SRC}" ]; then
+            cp "${LGPL_SRC}" "${STAGE}/LICENSE-LGPL-2.0.txt"
           fi
 
           tar -C stage -czf "dist/${PKG_NAME}.tar.gz" "${PKG_NAME}"

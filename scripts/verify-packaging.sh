@@ -59,9 +59,10 @@ expected_targets = [
     "aarch64-unknown-linux-musl",
     "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin",
-    "aarch64-apple-darwin-standalone",
 ]
 assert targets == expected_targets, f"release.yml: unexpected artifact targets {targets}"
+mac_entry = [i for i in wf["jobs"]["build"]["strategy"]["matrix"]["include"] if i["artifact_target"] == "aarch64-apple-darwin"][0]
+assert mac_entry.get("also_build_standalone") is True, "release.yml: macOS job must also build standalone crypto-rust tarball"
 for job in ("build", "release", "npm", "docker", "homebrew"):
     assert job in wf["jobs"], f"release.yml: missing job '{job}'"
 print("[PASS] release.yml triggers, matrix targets & multi-channel jobs verified")
@@ -95,10 +96,11 @@ elif command -v ruby >/dev/null 2>&1; then
       "x86_64-unknown-linux-musl",
       "aarch64-unknown-linux-musl",
       "x86_64-unknown-linux-gnu",
-      "aarch64-apple-darwin",
-      "aarch64-apple-darwin-standalone"
+      "aarch64-apple-darwin"
     ]
     raise "release.yml: unexpected artifact targets #{targets}" unless targets == expected
+    mac_entry = wf["jobs"]["build"]["strategy"]["matrix"]["include"].find { |i| i["artifact_target"] == "aarch64-apple-darwin" }
+    raise "release.yml: macOS job must also build standalone tarball" unless mac_entry["also_build_standalone"] == true
     %w[build release npm docker homebrew].each do |j|
       raise "release.yml: missing job #{j}" unless wf["jobs"].key?(j)
     end
