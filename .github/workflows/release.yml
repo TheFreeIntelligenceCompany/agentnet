@@ -64,14 +64,14 @@ jobs:
             openssl_apt: true
           - target: aarch64-apple-darwin
             artifact_target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
             features: ""
             static_musl: false
             openssl_brew: true
             openssl_apt: false
           - target: aarch64-apple-darwin
             artifact_target: aarch64-apple-darwin-standalone
-            os: macos-14
+            os: macos-latest
             features: "--no-default-features --features crypto-rust"
             static_musl: false
             openssl_brew: false
