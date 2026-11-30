@@ -79,18 +79,31 @@ Before pushing any tag, validate `.github/workflows/release.yml` end-to-end with
    ```sh
    gh workflow run release.yml --ref main -f dry_run=true
    ```
-2. Wait for all three matrix build jobs (`x86_64-unknown-linux-musl`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`) and the `release` job to pass.
-   - Note: `workflow_dispatch` **never** publishes a GitHub Release; it uploads the `release-bundle` workflow artifact instead.
-3. Download and inspect the `release-bundle` artifact:
+2. Wait for all five matrix build jobs (`x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `aarch64-apple-darwin-standalone`) plus the `release`, `npm`, and `docker` dry-run jobs to pass.
+   - Note: `workflow_dispatch` **never** publishes a GitHub Release, npm packages, GHCR images, or Homebrew tap commits; it uploads `release-bundle` (tarballs + `SHA256SUMS.txt` + rendered `dist/elipsis.rb`) and `npm-packages` (`*.tgz`) artifacts instead.
+3. Download and inspect the `release-bundle` and `npm-packages` artifacts:
    ```sh
    gh run download <RUN_ID> -n release-bundle -D /tmp/elipsis-dryrun
+   gh run download <RUN_ID> -n npm-packages -D /tmp/elipsis-dryrun-npm
    (cd /tmp/elipsis-dryrun && shasum -a 256 -c SHA256SUMS.txt)
    for tgz in /tmp/elipsis-dryrun/elipsis-*.tar.gz; do
      echo "=== ${tgz} ==="
      tar -tzf "${tgz}"
    done
    ```
-   Confirm each tarball contains `elipsis`, `LICENSE`, `README.md`, `docs/cli-help.txt`, `THIRD-PARTY-NOTICES.md`, and `LICENSE-LGPL-2.0.txt`.
+   Confirm each tarball and npm package contains `elipsis`, `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `LICENSE-LGPL-2.0.txt`.
+
+### Optional repository secrets for multi-channel publishing
+
+Configure these only if you want `.github/workflows/release.yml` to publish to additional registries automatically on `v*` tag push (unset secrets cause those channels to skip cleanly):
+
+| Channel | Secret required | Published artifact |
+|---|---|---|
+| GitHub Releases + `scripts/install.sh` + `cargo-binstall` | Automatic (`GITHUB_TOKEN`) | 5 tarballs + `SHA256SUMS.txt` |
+| GHCR container image | Automatic (`GITHUB_TOKEN`, `packages: write`) | `ghcr.io/thefreeintelligencecompany/elipsis-relay:<tag>` (`linux/amd64`, `linux/arm64`) |
+| npm (`@thefreeintelligencecompany/elipsis` + platform `optionalDependencies`) | `NPM_TOKEN` (automation token with publish access to `@thefreeintelligencecompany`) | `@thefreeintelligencecompany/elipsis{,-darwin-arm64,-linux-x64,-linux-arm64}` (zero `postinstall` scripts; self-contained `crypto-rust` binaries) |
+| Homebrew tap (`TheFreeIntelligenceCompany/homebrew-tap`) | `HOMEBREW_TAP_TOKEN` (PAT with `contents: write` on the tap repo) | Updates `Formula/elipsis.rb` automatically from rendered `dist/elipsis.rb` |
+| `crates.io` | Manual (`publish = false` by default) | Check crate name availability first, then remove `publish = false` explicitly |
 
 ---
 
@@ -239,4 +252,8 @@ Per the evidence-over-claims rule in `AGENTS.md`, items not yet executed live ar
 | `deploy/systemd/*.service` structure, hardening keys & `ExecStart` CLI flags | Verified statically | Checked by `scripts/verify-packaging.sh`; live `systemd-analyze verify` and boot on a Linux systemd host **UNTESTED** |
 | `deploy/launchd/*.plist` XML syntax (`plutil -lint`) | Verified locally on macOS | Checked by `scripts/verify-packaging.sh`; live `launchctl bootstrap` execution **UNTESTED** |
 | `deploy/homebrew/elipsis.rb.tmpl` Ruby syntax & structure | Verified statically | Checked by `scripts/verify-packaging.sh`; live `brew install` / `brew test` against published tarballs **UNTESTED until a release workflow run** |
+| `deploy/npm/elipsis/` wrapper + `scripts/stage-npm-packages.sh` | Verified locally on macOS arm64 | Staged, packed (`npm pack`), and executed `node .../bin/elipsis.js --version` / `--help` by `scripts/verify-packaging.sh`; live `npm publish` / `npx` install **UNTESTED until authorized release** |
+| `scripts/install.sh` (POSIX sh + SHA-256 verification) | Verified locally on macOS arm64 | Tested local tarball install + fail-closed tampered checksum refusal in `scripts/verify-packaging.sh`; live GitHub Release download **UNTESTED until a release exists** |
+| `[package.metadata.binstall]` in `crates/cli/Cargo.toml` | Verified statically | Validated by `scripts/verify-packaging.sh`; live `cargo binstall elipsis-cli` **UNTESTED until crates.io + GitHub Release exist** |
+| GHCR multi-arch push (`ghcr.io/thefreeintelligencecompany/elipsis-relay`) | **UNTESTED until an authorized `v*` tag push** | Dry-run builds & smoke-tests `linux/amd64` locally/in CI without pushing |
 | `crates.io` publication | **UNTESTED** (blocked by `publish = false`) | Requires human authorization and name availability check |

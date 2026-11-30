@@ -53,14 +53,18 @@ assert isinstance(on_cfg, dict), "release.yml: missing 'on' trigger block"
 assert set(on_cfg.keys()) == {"push", "workflow_dispatch"}, f"release.yml: unexpected triggers {set(on_cfg.keys())}"
 assert on_cfg["push"].get("tags") == ["v*"], f"release.yml: unexpected push tags {on_cfg['push']}"
 assert on_cfg["workflow_dispatch"]["inputs"]["dry_run"]["default"] is True
-targets = [item["target"] for item in wf["jobs"]["build"]["strategy"]["matrix"]["include"]]
+targets = [item["artifact_target"] for item in wf["jobs"]["build"]["strategy"]["matrix"]["include"]]
 expected_targets = [
     "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
     "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin",
+    "aarch64-apple-darwin-standalone",
 ]
-assert targets == expected_targets, f"release.yml: unexpected targets {targets}"
-print("[PASS] release.yml triggers & matrix targets verified")
+assert targets == expected_targets, f"release.yml: unexpected artifact targets {targets}"
+for job in ("build", "release", "npm", "docker", "homebrew"):
+    assert job in wf["jobs"], f"release.yml: missing job '{job}'"
+print("[PASS] release.yml triggers, matrix targets & multi-channel jobs verified")
 
 with open("deploy/docker-compose.relay.yml", "r", encoding="utf-8") as fh:
     dc = yaml.safe_load(fh)
@@ -86,10 +90,19 @@ elif command -v ruby >/dev/null 2>&1; then
     raise "release.yml: unexpected triggers #{keys}" unless keys == ["push", "workflow_dispatch"]
     raise "release.yml: push.tags must be [\"v*\"]" unless on_cfg["push"]["tags"] == ["v*"]
     raise "release.yml: dry_run default must be true" unless on_cfg["workflow_dispatch"]["inputs"]["dry_run"]["default"] == true
-    targets = wf["jobs"]["build"]["strategy"]["matrix"]["include"].map { |i| i["target"] }
-    expected = ["x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
-    raise "release.yml: unexpected targets #{targets}" unless targets == expected
-    puts "[PASS] release.yml triggers & matrix targets verified"
+    targets = wf["jobs"]["build"]["strategy"]["matrix"]["include"].map { |i| i["artifact_target"] }
+    expected = [
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-musl",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-apple-darwin",
+      "aarch64-apple-darwin-standalone"
+    ]
+    raise "release.yml: unexpected artifact targets #{targets}" unless targets == expected
+    %w[build release npm docker homebrew].each do |j|
+      raise "release.yml: missing job #{j}" unless wf["jobs"].key?(j)
+    end
+    puts "[PASS] release.yml triggers, matrix targets & multi-channel jobs verified"
 
     dc = YAML.safe_load(File.read("deploy/docker-compose.relay.yml"), aliases: true)
     cmd = dc.fetch("services").fetch("elipsis-relay").fetch("command")
@@ -251,8 +264,10 @@ for needle in (
     "{{VERSION}}",
     "{{SHA256_DARWIN_ARM64}}",
     "{{SHA256_LINUX_X86_64_MUSL}}",
+    "{{SHA256_LINUX_ARM64_MUSL}}",
     "aarch64-apple-darwin.tar.gz",
     "x86_64-unknown-linux-musl.tar.gz",
+    "aarch64-unknown-linux-musl.tar.gz",
     "test do",
     "--version",
 ):
@@ -267,6 +282,7 @@ if command -v ruby >/dev/null 2>&1; then
     -e 's/{{VERSION}}/0.1.0/g' \
     -e 's/{{SHA256_DARWIN_ARM64}}/0000000000000000000000000000000000000000000000000000000000000000/g' \
     -e 's/{{SHA256_LINUX_X86_64_MUSL}}/1111111111111111111111111111111111111111111111111111111111111111/g' \
+    -e 's/{{SHA256_LINUX_ARM64_MUSL}}/2222222222222222222222222222222222222222222222222222222222222222/g' \
     "${BREW_TMPL}" > "${TMP_RB}"
   ruby -c "${TMP_RB}" >/dev/null
   rm -f "${TMP_RB}"
@@ -275,9 +291,109 @@ if command -v ruby >/dev/null 2>&1; then
 fi
 
 echo ""
-echo "=== 5. Verifying deploy/Dockerfile.relay ==="
+echo "=== 5. Validating npm multi-platform wrapper & staging script ==="
+[ -x "deploy/npm/elipsis/bin/elipsis.js" ] || fail "Missing executable deploy/npm/elipsis/bin/elipsis.js"
+[ -x "scripts/stage-npm-packages.sh" ] || fail "Missing executable scripts/stage-npm-packages.sh"
+LOCAL_BIN="${ELIPSIS_BIN:-}"
+if [ -z "${LOCAL_BIN}" ]; then
+  if [ -x "target/release/elipsis" ]; then
+    LOCAL_BIN="target/release/elipsis"
+  elif [ -x "target/debug/elipsis" ]; then
+    LOCAL_BIN="target/debug/elipsis"
+  fi
+fi
+
+if command -v node >/dev/null 2>&1 && [ -n "${LOCAL_BIN}" ] && [ -x "${LOCAL_BIN}" ]; then
+  NPM_TMP="$(mktemp -d /tmp/elipsis-npm-verify.XXXXXX)"
+  scripts/stage-npm-packages.sh --version 0.1.0 --local-bin "${LOCAL_BIN}" --out-dir "${NPM_TMP}/stage" --pack >/dev/null
+  python3 - "${NPM_TMP}/stage" <<'PY'
+import json, pathlib, sys
+stage = pathlib.Path(sys.argv[1])
+main_pkg = json.loads((stage / "elipsis" / "package.json").read_text())
+assert main_pkg["name"] == "@thefreeintelligencecompany/elipsis"
+assert "scripts" not in main_pkg or "postinstall" not in main_pkg.get("scripts", {}), "npm wrapper must not use postinstall"
+assert len(main_pkg["optionalDependencies"]) == 3
+for req_file in ("LICENSE", "THIRD-PARTY-NOTICES.md", "LICENSE-LGPL-2.0.txt"):
+    assert (stage / "elipsis" / req_file).is_file(), f"missing {req_file} in main npm pkg"
+PY
+  HOST_OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  HOST_ARCH="$(uname -m)"
+  case "${HOST_ARCH}" in
+    arm64|aarch64) NODE_CPU="arm64" ;;
+    x86_64|amd64) NODE_CPU="x64" ;;
+    *) fail "Unsupported arch for npm smoke test: ${HOST_ARCH}" ;;
+  esac
+  mkdir -p "${NPM_TMP}/run/node_modules/@thefreeintelligencecompany"
+  cp -R "${NPM_TMP}/stage/elipsis" "${NPM_TMP}/run/node_modules/@thefreeintelligencecompany/elipsis"
+  cp -R "${NPM_TMP}/stage/elipsis-${HOST_OS}-${NODE_CPU}" "${NPM_TMP}/run/node_modules/@thefreeintelligencecompany/elipsis-${HOST_OS}-${NODE_CPU}"
+  NPM_VER="$(node "${NPM_TMP}/run/node_modules/@thefreeintelligencecompany/elipsis/bin/elipsis.js" --version)"
+  printf '%s\n' "${NPM_VER}" | grep -q "^elipsis " || fail "Unexpected npm wrapper --version output: ${NPM_VER}"
+  node "${NPM_TMP}/run/node_modules/@thefreeintelligencecompany/elipsis/bin/elipsis.js" --help >/dev/null
+  rm -rf "${NPM_TMP}"
+  pass "npm multi-platform staging, npm pack & Node launcher verified (${HOST_OS}/${NODE_CPU}: ${NPM_VER})"
+else
+  warn "Skipping live npm launcher smoke test (need node + built elipsis binary)"
+fi
+
+echo ""
+echo "=== 6. Validating scripts/install.sh (checksum pass + tamper refusal) ==="
+[ -x "scripts/install.sh" ] || fail "Missing executable scripts/install.sh"
+sh -n scripts/install.sh
+pass "POSIX sh syntax check passed: scripts/install.sh"
+if [ -n "${LOCAL_BIN}" ] && [ -x "${LOCAL_BIN}" ]; then
+  INST_TMP="$(mktemp -d /tmp/elipsis-install-verify.XXXXXX)"
+  HOST_OS="$(uname -s)"
+  HOST_ARCH="$(uname -m)"
+  case "${HOST_OS}:${HOST_ARCH}" in
+    Darwin:arm64|Darwin:aarch64) INST_TARGET="aarch64-apple-darwin-standalone" ;;
+    Linux:x86_64|Linux:amd64) INST_TARGET="x86_64-unknown-linux-musl" ;;
+    Linux:aarch64|Linux:arm64) INST_TARGET="aarch64-unknown-linux-musl" ;;
+    *) fail "Unsupported host for install.sh test: ${HOST_OS}:${HOST_ARCH}" ;;
+  esac
+  PKG_DIR="${INST_TMP}/stage/elipsis-v0.1.0-${INST_TARGET}"
+  mkdir -p "${PKG_DIR}" "${INST_TMP}/dist" "${INST_TMP}/bin"
+  cp "${LOCAL_BIN}" "${PKG_DIR}/elipsis"
+  cp LICENSE THIRD-PARTY-NOTICES.md "${PKG_DIR}/"
+  tar -C "${INST_TMP}/stage" -czf "${INST_TMP}/dist/elipsis-v0.1.0-${INST_TARGET}.tar.gz" "elipsis-v0.1.0-${INST_TARGET}"
+  if command -v sha256sum >/dev/null 2>&1; then
+    (cd "${INST_TMP}/dist" && sha256sum "elipsis-v0.1.0-${INST_TARGET}.tar.gz" > SHA256SUMS.txt)
+  else
+    (cd "${INST_TMP}/dist" && shasum -a 256 "elipsis-v0.1.0-${INST_TARGET}.tar.gz" > SHA256SUMS.txt)
+  fi
+  sh scripts/install.sh --version v0.1.0 --from-dir "${INST_TMP}/dist" --dir "${INST_TMP}/bin" >/dev/null
+  INST_VER="$("${INST_TMP}/bin/elipsis" --version)"
+  printf '%s\n' "${INST_VER}" | grep -q "^elipsis " || fail "Unexpected installed binary version: ${INST_VER}"
+  # Tamper checksum and ensure install.sh refuses fail-closed!
+  sed 's/^[0-9a-f]/f/' "${INST_TMP}/dist/SHA256SUMS.txt" | sed 's/^ff/00/' > "${INST_TMP}/dist/SHA256SUMS.bad"
+  mv "${INST_TMP}/dist/SHA256SUMS.bad" "${INST_TMP}/dist/SHA256SUMS.txt"
+  if sh scripts/install.sh --version v0.1.0 --from-dir "${INST_TMP}/dist" --dir "${INST_TMP}/bin-bad" >/dev/null 2>&1; then
+    rm -rf "${INST_TMP}"
+    fail "scripts/install.sh accepted a tampered SHA256SUMS.txt!"
+  fi
+  rm -rf "${INST_TMP}"
+  pass "scripts/install.sh local install & fail-closed SHA-256 verification passed (${INST_VER})"
+fi
+
+echo ""
+echo "=== 7. Validating cargo-binstall metadata in crates/cli/Cargo.toml ==="
+python3 - <<'PY'
+import tomllib
+with open("crates/cli/Cargo.toml", "rb") as fh:
+    doc = tomllib.load(fh)
+binst = doc["package"]["metadata"]["binstall"]
+assert binst["pkg-fmt"] == "tgz"
+assert "releases/download/v{ version }/elipsis-v{ version }-" in binst["pkg-url"]
+for triple in ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "aarch64-apple-darwin"):
+    assert triple in binst["overrides"], f"missing binstall override for {triple}"
+print("[PASS] cargo-binstall metadata verified in crates/cli/Cargo.toml")
+PY
+
+echo ""
+echo "=== 8. Verifying deploy/Dockerfile.relay ==="
 [ -f "deploy/Dockerfile.relay" ] || fail "Missing deploy/Dockerfile.relay"
-if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+if [ "${SKIP_DOCKER:-0}" = "1" ]; then
+  echo "SKIPPED (SKIP_DOCKER=1)"
+elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   DOCKER_PLATFORM="$(docker version --format '{{.Server.Os}}/{{.Server.Arch}}' 2>/dev/null || echo 'unknown')"
   echo "Docker daemon is running (server platform: ${DOCKER_PLATFORM}); building deploy/Dockerfile.relay..."
   IMAGE_TAG="elipsis-relay:verify"

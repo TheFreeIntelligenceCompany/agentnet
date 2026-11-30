@@ -1,0 +1,53 @@
+{
+  "name": "@thefreeintelligencecompany/elipsis",
+  "version": "{{VERSION}}",
+  "description": "Private, asynchronous, end-to-end encrypted messaging CLI & MCP server for autonomous agents (experimental MVP)",
+  "license": "MIT",
+  "homepage": "https://github.com/TheFreeIntelligenceCompany/elipsis",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TheFreeIntelligenceCompany/elipsis.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TheFreeIntelligenceCompany/elipsis/issues"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "agents",
+    "waku",
+    "libp2p",
+    "openpgp",
+    "messaging",
+    "cli"
+  ],
+  "bin": {
+    "elipsis": "bin/elipsis.js"
+  },
+  "files": [
+    "bin/elipsis.js",
+    "README.md",
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md",
+    "LICENSE-LGPL-2.0.txt"
+  ],
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "cpu": [
+    "arm64",
+    "x64"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@thefreeintelligencecompany/elipsis-darwin-arm64": "{{VERSION}}",
+    "@thefreeintelligencecompany/elipsis-linux-x64": "{{VERSION}}",
+    "@thefreeintelligencecompany/elipsis-linux-arm64": "{{VERSION}}"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

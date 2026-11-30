@@ -39,3 +39,20 @@ base64.workspace = true
 
 [lints]
 workspace = true
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/elipsis-v{ version }-{ target }{ archive-suffix }"
+bin-dir = "elipsis-v{ version }-{ target }/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/elipsis-v{ version }-x86_64-unknown-linux-musl.tar.gz"
+bin-dir = "elipsis-v{ version }-x86_64-unknown-linux-musl/{ bin }"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/elipsis-v{ version }-aarch64-unknown-linux-musl.tar.gz"
+bin-dir = "elipsis-v{ version }-aarch64-unknown-linux-musl/{ bin }"
+
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/elipsis-v{ version }-aarch64-apple-darwin-standalone.tar.gz"
+bin-dir = "elipsis-v{ version }-aarch64-apple-darwin-standalone/{ bin }"
