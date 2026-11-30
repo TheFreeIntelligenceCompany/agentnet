@@ -7,6 +7,7 @@
 //! `/vac/waku/store-query/3.0.0`.
 
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::behaviour::{build_behaviour, build_swarm, WakuBehaviourEvent};
 use super::config::{keypair_from_hex_or_random, NativeRelayConfig};
+use super::metrics::{MetricsServer, RelayMetrics, RelayMetricsConfig};
 use super::proto::{
     StoreQueryRequest, StoreQueryResponse, WakuMessage, WakuMetadataMessage, MAX_WAKU_META_BYTES,
 };
@@ -173,18 +175,42 @@ impl Drop for CancelOnDrop {
 pub struct NativeWakuRelay {
     peer_id: PeerId,
     listen_addrs: Vec<Multiaddr>,
+    metrics: Arc<RelayMetrics>,
+    metrics_server: Option<MetricsServer>,
     cancel: CancellationToken,
     task: Option<JoinHandle<()>>,
 }
 
 impl NativeWakuRelay {
-    /// Starts the relay + Store v3 server and waits until all configured
-    /// listeners are bound (so ephemeral `/tcp/0` ports are immediately known).
+    /// Starts the relay + Store v3 server without an HTTP metrics listener and
+    /// waits until all configured listeners are bound (so ephemeral `/tcp/0`
+    /// ports are immediately known).
     pub async fn start(cfg: NativeRelayConfig) -> Result<Self, TransportError> {
+        Self::start_with_metrics(cfg, None).await
+    }
+
+    /// Starts the relay + Store v3 server with an optional HTTP `/healthz` +
+    /// `/metrics` server (`metrics_cfg`). Fails closed if `metrics_cfg` binds a
+    /// non-loopback address without `allow_non_loopback = true`.
+    pub async fn start_with_metrics(
+        cfg: NativeRelayConfig,
+        metrics_cfg: Option<RelayMetricsConfig>,
+    ) -> Result<Self, TransportError> {
+        if let Some(ref mc) = metrics_cfg {
+            mc.validate()?;
+        }
         let (listen_addrs_cfg, allowed_peers) = cfg.validate()?;
         let keypair = keypair_from_hex_or_random(cfg.node_key_hex.as_deref())?;
         let peer_id = PeerId::from(keypair.public());
         let pubsub_topic_str = cfg.pubsub_topic();
+        let metrics = Arc::new(RelayMetrics::new(peer_id.to_string()));
+
+        let cancel = CancellationToken::new();
+        let mut startup_guard = CancelOnDrop::new(cancel.clone());
+        let metrics_server = match metrics_cfg {
+            Some(mc) => Some(MetricsServer::start(mc, metrics.clone(), cancel.clone()).await?),
+            None => None,
+        };
 
         let limits = StoreDbLimits {
             retention_seconds: cfg.retention_seconds,
@@ -198,6 +224,7 @@ impl NativeWakuRelay {
         // Prune expired records before announcing readiness so restarted relays
         // never serve stale data during the first retention interval.
         let _ = store_db.prune(next_timestamp_ns());
+        metrics.sync_store_stats(store_db.stats());
 
         let gate = if allowed_peers.is_empty() {
             None
@@ -240,6 +267,7 @@ impl NativeWakuRelay {
             mpsc::channel::<(ResponseChannel<StoreQueryResponse>, StoreQueryResponse)>(256);
         let pending_queries = Arc::new(AtomicUsize::new(0));
         let worker_pending_queries = pending_queries.clone();
+        let worker_metrics = metrics.clone();
         let db_worker = tokio::task::spawn_blocking(move || {
             while let Some(op) = db_rx.blocking_recv() {
                 match op {
@@ -249,16 +277,14 @@ impl NativeWakuRelay {
                         msg,
                         raw,
                         now_ns,
-                    } => {
-                        if let Err(e) = store_db.insert(&pubsub, &hash, &msg, &raw, now_ns) {
-                            tracing::warn!(error = %e, "failed to archive Waku message");
-                        }
-                    }
-                    DbOp::Prune { now_ns } => {
-                        if let Err(e) = store_db.prune(now_ns) {
-                            tracing::warn!(error = %e, "relay store prune failed");
-                        }
-                    }
+                    } => match store_db.insert(&pubsub, &hash, &msg, &raw, now_ns) {
+                        Ok(_) => worker_metrics.sync_store_stats(store_db.stats()),
+                        Err(e) => tracing::warn!(error = %e, "failed to archive Waku message"),
+                    },
+                    DbOp::Prune { now_ns } => match store_db.prune(now_ns) {
+                        Ok(_) => worker_metrics.sync_store_stats(store_db.stats()),
+                        Err(e) => tracing::warn!(error = %e, "relay store prune failed"),
+                    },
                     DbOp::Query { req, channel } => {
                         if store_reply_tx.is_closed() {
                             // Swarm is shutting down; skip read-only queries and keep
@@ -276,9 +302,8 @@ impl NativeWakuRelay {
             }
         });
 
-        let cancel = CancellationToken::new();
-        let mut startup_guard = CancelOnDrop::new(cancel.clone());
         let loop_cancel = cancel.clone();
+        let loop_metrics = metrics.clone();
         let (ready_tx, ready_rx) = oneshot::channel::<Result<Vec<Multiaddr>, TransportError>>();
         let cluster_id = cfg.cluster_id;
         let shard = cfg.shard;
@@ -287,6 +312,7 @@ impl NativeWakuRelay {
         let task = tokio::spawn(async move {
             let mut bound: Vec<Multiaddr> = Vec::new();
             let mut ready_tx = Some(ready_tx);
+            let mut connected_peers: HashSet<PeerId> = HashSet::new();
             let mut verified_peers: HashSet<PeerId> = HashSet::new();
             let mut gossip_limits = PeerRateLimiter::new(
                 PEER_GOSSIP_BURST,
@@ -349,6 +375,8 @@ impl NativeWakuRelay {
                             }
                             SwarmEvent::ConnectionEstablished { peer_id: remote, .. } => {
                                 tracing::debug!(%remote, "relay accepted connection");
+                                connected_peers.insert(remote);
+                                loop_metrics.set_connected_peers(connected_peers.len() as u64);
                                 swarm.behaviour_mut().metadata.send_request(
                                     &remote,
                                     WakuMetadataMessage::single(cluster_id, shard),
@@ -356,7 +384,9 @@ impl NativeWakuRelay {
                             }
                             SwarmEvent::ConnectionClosed { peer_id: remote, num_established, .. } => {
                                 if num_established == 0 {
+                                    connected_peers.remove(&remote);
                                     verified_peers.remove(&remote);
+                                    loop_metrics.set_connected_peers(connected_peers.len() as u64);
                                     // Intentionally retain depleted rate-limit buckets across
                                     // reconnects until their refill interval elapses.
                                 }
@@ -453,6 +483,7 @@ impl NativeWakuRelay {
                                 }
                                 let allowed = gossip_limits.allow(propagation_source, Instant::now());
                                 if !allowed {
+                                    loop_metrics.inc_gossipsub_rate_limited();
                                     tracing::warn!(%propagation_source, "relay rate-limited GossipSub message from peer");
                                     let _ = swarm
                                         .behaviour_mut()
@@ -491,6 +522,7 @@ impl NativeWakuRelay {
                                         acceptance,
                                     );
                                 if let Some(wmsg) = validated {
+                                    loop_metrics.inc_gossipsub_frames();
                                     let ts = wmsg.timestamp.unwrap_or(0);
                                     let hash = waku_message_hash(
                                         &pubsub_topic_str,
@@ -536,8 +568,10 @@ impl NativeWakuRelay {
                                     let _ = swarm.behaviour_mut().store.send_response(channel, resp);
                                     continue;
                                 }
+                                loop_metrics.inc_store_queries();
                                 let allowed = store_limits.allow(peer, Instant::now());
                                 if !allowed {
+                                    loop_metrics.inc_store_rate_limited();
                                     tracing::warn!(%peer, "relay rate-limited Store v3 query from peer");
                                     let resp = StoreQueryResponse {
                                         request_id: bounded_request_id(&request.request_id),
@@ -599,11 +633,17 @@ impl NativeWakuRelay {
             Ok(Ok(Ok(addrs))) => addrs,
             Ok(Ok(Err(e))) => {
                 cancel.cancel();
+                if let Some(ms) = metrics_server {
+                    ms.shutdown().await;
+                }
                 let _ = task.await;
                 return Err(e);
             }
             Ok(Err(_)) => {
                 cancel.cancel();
+                if let Some(ms) = metrics_server {
+                    ms.shutdown().await;
+                }
                 let _ = task.await;
                 return Err(TransportError::Unavailable(
                     "relay task exited during startup".into(),
@@ -611,6 +651,9 @@ impl NativeWakuRelay {
             }
             Err(_) => {
                 cancel.cancel();
+                if let Some(ms) = metrics_server {
+                    ms.shutdown().await;
+                }
                 let _ = task.await;
                 return Err(TransportError::Unavailable(
                     "timed out binding relay listener".into(),
@@ -622,6 +665,8 @@ impl NativeWakuRelay {
         Ok(Self {
             peer_id,
             listen_addrs,
+            metrics,
+            metrics_server,
             cancel,
             task: Some(task),
         })
@@ -646,9 +691,22 @@ impl NativeWakuRelay {
             .collect()
     }
 
+    /// Lock-free handle to this relay's live observability metrics.
+    pub fn metrics(&self) -> Arc<RelayMetrics> {
+        self.metrics.clone()
+    }
+
+    /// Bound HTTP `/healthz` + `/metrics` address, if enabled.
+    pub fn metrics_addr(&self) -> Option<SocketAddr> {
+        self.metrics_server.as_ref().map(MetricsServer::local_addr)
+    }
+
     /// Shuts down the relay cleanly.
     pub async fn shutdown(mut self) {
         self.cancel.cancel();
+        if let Some(ms) = self.metrics_server.take() {
+            ms.shutdown().await;
+        }
         if let Some(t) = self.task.take() {
             let _ = t.await;
         }

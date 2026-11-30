@@ -128,12 +128,25 @@ impl TopicIndex {
     }
 }
 
+/// Lightweight snapshot of Store archive size and cumulative evictions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreStats {
+    /// Current number of archived messages.
+    pub rows: u64,
+    /// Current aggregate byte length of archived `raw_message` blobs.
+    pub bytes: u64,
+    /// Cumulative messages removed by age pruning or capacity/topic eviction.
+    pub evictions: u64,
+}
+
 /// SQLite-backed Waku Store v3 archive bound to a single serving pubsub shard.
 pub struct StoreDb {
     conn: Connection,
     limits: StoreDbLimits,
     pubsub_topic: String,
     row_count: Cell<usize>,
+    total_bytes: Cell<u64>,
+    evictions: Cell<u64>,
     topic_index: RefCell<TopicIndex>,
 }
 
@@ -231,47 +244,68 @@ impl StoreDb {
             }
         }
 
-        let (initial_count, topic_index) = Self::load_topic_index(&conn)?;
+        let (initial_count, initial_bytes, topic_index) = Self::load_topic_index(&conn)?;
         Ok(Self {
             conn,
             limits,
             pubsub_topic,
             row_count: Cell::new(initial_count),
+            total_bytes: Cell::new(initial_bytes),
+            evictions: Cell::new(0),
             topic_index: RefCell::new(topic_index),
         })
     }
 
-    fn load_topic_index(conn: &Connection) -> Result<(usize, TopicIndex), TransportError> {
+    fn load_topic_index(conn: &Connection) -> Result<(usize, u64, TopicIndex), TransportError> {
         let mut st = conn
             .prepare(
-                "SELECT content_topic, COUNT(*)
+                "SELECT content_topic, COUNT(*), COALESCE(SUM(LENGTH(raw_message)), 0)
                  FROM waku_messages
                  GROUP BY content_topic
                  ORDER BY MAX(timestamp_ns) ASC, content_topic ASC",
             )
             .map_err(|e| TransportError::Protocol(format!("prepare topic counts: {e}")))?;
         let rows = st
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            })
             .map_err(|e| TransportError::Protocol(format!("query topic counts: {e}")))?;
         let mut idx = TopicIndex::default();
         let mut total = 0usize;
+        let mut total_bytes = 0u64;
         for row in rows {
-            let (topic, cnt) =
+            let (topic, cnt, bytes) =
                 row.map_err(|e| TransportError::Protocol(format!("read topic count: {e}")))?;
             let c = usize::try_from(cnt).unwrap_or(0);
+            let b = u64::try_from(bytes).unwrap_or(0);
             if c > 0 {
                 total = total.saturating_add(c);
+                total_bytes = total_bytes.saturating_add(b);
                 idx.record_insert(&topic, c);
             }
         }
-        Ok((total, idx))
+        Ok((total, total_bytes, idx))
     }
 
     fn refresh_counts(&self) -> Result<(), TransportError> {
-        let (total, idx) = Self::load_topic_index(&self.conn)?;
+        let (total, bytes, idx) = Self::load_topic_index(&self.conn)?;
         self.row_count.set(total);
+        self.total_bytes.set(bytes);
         *self.topic_index.borrow_mut() = idx;
         Ok(())
+    }
+
+    /// Lightweight O(1) snapshot of stored rows, raw payload bytes, and cumulative evictions.
+    pub fn stats(&self) -> StoreStats {
+        StoreStats {
+            rows: self.row_count.get() as u64,
+            bytes: self.total_bytes.get(),
+            evictions: self.evictions.get(),
+        }
     }
 
     /// Archives a validated message unless it is ephemeral, for another shard,
@@ -318,6 +352,11 @@ impl StoreDb {
         if changed > 0 {
             self.row_count
                 .set(self.row_count.get().saturating_add(changed));
+            self.total_bytes.set(
+                self.total_bytes
+                    .get()
+                    .saturating_add(raw_message.len() as u64),
+            );
             self.topic_index
                 .borrow_mut()
                 .record_insert(&msg.content_topic, changed);
@@ -340,6 +379,8 @@ impl StoreDb {
             )
             .map_err(|e| TransportError::Protocol(format!("store age prune: {e}")))?;
         if removed_age > 0 {
+            self.evictions
+                .set(self.evictions.get().saturating_add(removed_age as u64));
             self.refresh_counts()?;
         }
         let removed_cap = self.enforce_capacity()?;
@@ -379,24 +420,36 @@ impl StoreDb {
                 // Never wipe a multi-row topic solely for the distinct-topic cap.
                 break;
             }
-            let r = self
+            let mut st = self
                 .conn
-                .execute(
+                .prepare_cached(
                     "DELETE FROM waku_messages WHERE rowid IN (
                         SELECT rowid FROM waku_messages
                         WHERE pubsub_topic = ?1 AND content_topic = ?2
                         ORDER BY timestamp_ns ASC, message_hash ASC
                         LIMIT 1
-                     )",
-                    params![&self.pubsub_topic, &victim],
+                     ) RETURNING LENGTH(raw_message)",
                 )
                 .map_err(|e| TransportError::Protocol(format!("store topic cap prune: {e}")))?;
+            let deleted_lens: Vec<u64> = st
+                .query_map(params![&self.pubsub_topic, &victim], |r| {
+                    Ok(u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0))
+                })
+                .map_err(|e| TransportError::Protocol(format!("store topic cap prune: {e}")))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| TransportError::Protocol(format!("store topic cap prune: {e}")))?;
+            let r = deleted_lens.len();
             if r == 0 {
                 self.refresh_counts()?;
                 break;
             }
+            let bytes_removed: u64 = deleted_lens.into_iter().sum();
             self.topic_index.borrow_mut().record_delete(&victim, r);
             self.row_count.set(self.row_count.get().saturating_sub(r));
+            self.total_bytes
+                .set(self.total_bytes.get().saturating_sub(bytes_removed));
+            self.evictions
+                .set(self.evictions.get().saturating_add(r as u64));
             total_removed = total_removed.saturating_add(r);
         }
 
@@ -404,31 +457,42 @@ impl StoreDb {
         while self.row_count.get() > self.limits.retention_capacity {
             let excess = self.row_count.get() - self.limits.retention_capacity;
             let (largest, second_count) = self.topic_index.borrow().largest_and_second();
-            let removed = if let Some((topic, max_count)) = largest.filter(|(_, c)| *c > 1) {
+            let (removed, bytes_removed) = if let Some((topic, max_count)) =
+                largest.filter(|(_, c)| *c > 1)
+            {
                 let to_delete = excess.min(max_count.saturating_sub(second_count).max(1));
-                let r = self
+                let mut st = self
                     .conn
-                    .execute(
+                    .prepare_cached(
                         "DELETE FROM waku_messages WHERE rowid IN (
                             SELECT rowid FROM waku_messages
                             WHERE pubsub_topic = ?1 AND content_topic = ?2
                             ORDER BY timestamp_ns ASC, message_hash ASC
                             LIMIT ?3
-                         )",
+                         ) RETURNING LENGTH(raw_message)",
+                    )
+                    .map_err(|e| TransportError::Protocol(format!("store capacity prune: {e}")))?;
+                let deleted_lens: Vec<u64> = st
+                    .query_map(
                         params![
                             &self.pubsub_topic,
                             &topic,
                             i64::try_from(to_delete).unwrap_or(i64::MAX),
                         ],
+                        |r| Ok(u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0)),
                     )
+                    .map_err(|e| TransportError::Protocol(format!("store capacity prune: {e}")))?
+                    .collect::<Result<Vec<_>, _>>()
                     .map_err(|e| TransportError::Protocol(format!("store capacity prune: {e}")))?;
+                let r = deleted_lens.len();
+                let b: u64 = deleted_lens.into_iter().sum();
                 if r > 0 {
                     self.topic_index.borrow_mut().record_delete(&topic, r);
                 }
-                r
+                (r, b)
             } else {
                 // Every topic holds at most 1 row: delete oldest rows and
-                // decrement exact deleted topics via `RETURNING content_topic`
+                // decrement exact deleted topics via `RETURNING content_topic, LENGTH(raw_message)`
                 // (no table-wide `GROUP BY` rescan).
                 let mut st = self
                     .conn
@@ -437,22 +501,27 @@ impl StoreDb {
                             SELECT rowid FROM waku_messages
                             ORDER BY timestamp_ns ASC, message_hash ASC
                             LIMIT ?1
-                         ) RETURNING content_topic",
+                         ) RETURNING content_topic, LENGTH(raw_message)",
                     )
                     .map_err(|e| TransportError::Protocol(format!("store capacity prune: {e}")))?;
-                let deleted_topics: Vec<String> = st
+                let deleted_rows: Vec<(String, u64)> = st
                     .query_map(params![i64::try_from(excess).unwrap_or(i64::MAX)], |r| {
-                        r.get::<_, String>(0)
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                        ))
                     })
                     .map_err(|e| TransportError::Protocol(format!("store capacity prune: {e}")))?
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|e| TransportError::Protocol(format!("store capacity prune: {e}")))?;
-                let r = deleted_topics.len();
+                let r = deleted_rows.len();
+                let mut b = 0u64;
                 let mut idx = self.topic_index.borrow_mut();
-                for t in &deleted_topics {
+                for (t, len) in &deleted_rows {
                     idx.record_delete(t, 1);
+                    b = b.saturating_add(*len);
                 }
-                r
+                (r, b)
             };
 
             if removed == 0 {
@@ -461,6 +530,10 @@ impl StoreDb {
             }
             self.row_count
                 .set(self.row_count.get().saturating_sub(removed));
+            self.total_bytes
+                .set(self.total_bytes.get().saturating_sub(bytes_removed));
+            self.evictions
+                .set(self.evictions.get().saturating_add(removed as u64));
             total_removed = total_removed.saturating_add(removed);
         }
         Ok(total_removed)

@@ -1162,7 +1162,31 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 open,
                 retention_seconds,
                 retention_capacity,
+                metrics_listen,
+                metrics_allow_non_loopback,
             } => {
+                let metrics_cfg = match metrics_listen {
+                    Some(raw) => {
+                        let listen: std::net::SocketAddr = raw.parse().map_err(|e| {
+                            CliError::new(
+                                exit::INVALID,
+                                "invalid_argument",
+                                format!(
+                                    "invalid --metrics-listen {raw:?} (expected HOST:PORT such as 127.0.0.1:9100): {e}"
+                                ),
+                            )
+                        })?;
+                        let mc = elipsis_transport::waku_native::RelayMetricsConfig {
+                            listen,
+                            allow_non_loopback: metrics_allow_non_loopback,
+                        };
+                        mc.validate().map_err(|e| {
+                            CliError::new(exit::INVALID, "invalid_argument", e.to_string())
+                        })?;
+                        Some(mc)
+                    }
+                    None => None,
+                };
                 let listen_addrs = if listen.is_empty() {
                     vec!["/ip4/127.0.0.1/tcp/60000".to_owned()]
                 } else {
@@ -1259,16 +1283,23 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     retention_capacity,
                     ..Default::default()
                 };
-                let relay = elipsis_transport::waku_native::NativeWakuRelay::start(cfg)
-                    .await
-                    .map_err(|e| CliError::new(exit::UNAVAILABLE, "unavailable", e.to_string()))?;
+                let relay = elipsis_transport::waku_native::NativeWakuRelay::start_with_metrics(
+                    cfg,
+                    metrics_cfg,
+                )
+                .await
+                .map_err(|e| CliError::new(exit::UNAVAILABLE, "unavailable", e.to_string()))?;
                 let addrs = relay.multiaddrs();
-                let out = json!({
+                let metrics_addr_str = relay.metrics_addr().map(|a| a.to_string());
+                let mut out = json!({
                     "peer_id": relay.peer_id().to_string(),
                     "cluster_id": cluster_id,
                     "multiaddrs": addrs,
                     "memory_only": memory_only,
                 });
+                if let Some(ref ma) = metrics_addr_str {
+                    out["metrics_addr"] = json!(ma);
+                }
                 emit(json, &out, |_| {
                     let mut s = format!(
                         "Native Waku v2 relay listening (cluster_id={cluster_id}, peer_id={})\n",
@@ -1276,6 +1307,11 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     );
                     for a in &addrs {
                         s.push_str(&format!("  {a}\n"));
+                    }
+                    if let Some(ref ma) = metrics_addr_str {
+                        s.push_str(&format!(
+                            "Metrics: http://{ma}/metrics (health: http://{ma}/healthz)\n"
+                        ));
                     }
                     s.push_str("Stop with Ctrl-C or SIGTERM.");
                     s

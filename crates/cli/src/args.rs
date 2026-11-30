@@ -529,6 +529,12 @@ pub enum RelayCmd {
         /// Maximum stored frames (default 100000).
         #[arg(long, default_value_t = 100_000, value_name = "N")]
         retention_capacity: usize,
+        /// Optional HTTP `/healthz` + Prometheus `/metrics` bind address (e.g. `127.0.0.1:9100` or `127.0.0.1:0`; off by default; non-loopback refused unless `--metrics-allow-non-loopback` is set).
+        #[arg(long, value_name = "HOST:PORT")]
+        metrics_listen: Option<String>,
+        /// Explicitly allow `--metrics-listen` to bind a non-loopback address (metrics/health endpoints have no authentication).
+        #[arg(long)]
+        metrics_allow_non_loopback: bool,
     },
     /// Generate a fresh 32-byte secp256k1 node key and print its deterministic libp2p peer ID.
     Keygen,
