@@ -138,7 +138,7 @@ new_agent() {
   log "agent $n: $(addr_of "$n") node=$url topic=$topic (init attempts: $try)"
 }
 
-net_ready() { anj "$1" network status 2>/dev/null | jq -e '.network.ready==true' >/dev/null; }
+net_ready() { anj "$1" status 2>/dev/null | jq -e '.network.ready==true' >/dev/null; }
 
 # start_daemon NAME [nowait]; sets STARTUP_MS (spawn -> network.ready)
 start_daemon() {
@@ -197,7 +197,7 @@ inbox_count() { # dir conversation
 state_is() { [ "$(mstate "$1" "$2")" = "$3" ]; }
 inbox_is() { [ "$(inbox_count "$1" "$2")" = "$3" ]; }
 lines_ge() { [ -f "$1" ] && [ "$(wc -l < "$1" | tr -d ' ')" -ge "$2" ]; }
-quar_has() { [ "$(anj "$1" quarantine list | jq --arg m "$2" '[.records[]|select(.message_id==$m)]|length')" = 1 ]; }
+quar_has() { [ "$(anj "$1" inbox --quarantined | jq --arg m "$2" '[.records[]|select(.message_id==$m)]|length')" = 1 ]; }
 inbox_any_q() { [ "$(anj "$1" inbox --include-quarantined --conversation "$2" --limit 50 | jq '.records|length')" -ge 1 ]; }
 mcp() { # dir tool [args-json]
   "$DRV" mcp-call --bin "$BIN" --data-dir "$WORK/$1" --tool "$2" --args "${3:-{\}}"
@@ -428,18 +428,18 @@ step1() {
       "elipsis --data-dir \$A contact add @b.record --expect $(addr_of b); elipsis --data-dir \$B contact add @a.record --expect $(addr_of a)"
   else fail "1.contacts" "contact add failed: $ERR" "elipsis contact add"; fi
 
-  # doctor and network status
+  # doctor and status
   local d
   for d in a b; do
     q "step1-doctor-$d" "$BIN" --data-dir "$WORK/$d" doctor
     if [ "$RC" = 0 ]; then pass "1.doctor.$d" "elipsis doctor exit 0 (see logs/step1-doctor-$d.log)" "elipsis --data-dir \$$(echo $d | tr a-z A-Z) doctor"
     else fail "1.doctor.$d" "elipsis doctor exit $RC (see logs/step1-doctor-$d.log)" "elipsis --data-dir \$X doctor"; fi
-    q "step1-netstatus-$d" "$BIN" --data-dir "$WORK/$d" network status --verbose
-    q "step1-netstatus-$d" "$BIN" --json --data-dir "$WORK/$d" network status --verbose
+    q "step1-netstatus-$d" "$BIN" --data-dir "$WORK/$d" status --verbose
+    q "step1-netstatus-$d" "$BIN" --json --data-dir "$WORK/$d" status --verbose
     printf '%s\n' "$OUT" > "$RES/evidence/network-status-$d.json"
     if printf '%s' "$OUT" | jq -e --arg id "$R1_PEER_ID" '.network.ready==true and .network.mode=="private" and (.network.isolation_violation==null) and ((.network.peers//[])|length==1) and ((.network.peers//[])[0]|contains($id))' >/dev/null; then
-      pass "1.netstatus.$d" "network status --verbose: private, ready, no isolation violation, exactly one peer = R1 ($R1_PEER_ID)" "elipsis --json --data-dir \$X network status --verbose"
-    else fail "1.netstatus.$d" "unexpected network status: $(printf '%s' "$OUT" | jq -c .network 2>/dev/null)" "elipsis network status --verbose"; fi
+      pass "1.netstatus.$d" "status --verbose: private, ready, no isolation violation, exactly one peer = R1 ($R1_PEER_ID)" "elipsis --json --data-dir \$X status --verbose"
+    else fail "1.netstatus.$d" "unexpected network status: $(printf '%s' "$OUT" | jq -c .network 2>/dev/null)" "elipsis status --verbose"; fi
   done
 
   # negative: tampered record
@@ -631,7 +631,7 @@ step3() {
   local t_r1_down; t_r1_down=$(now_ms)
   node_start an-nb "$NB"; start_daemon b nowait
   sleep 60
-  q step3c-b-down "$BIN" --json --data-dir "$WORK/b" network status
+  q step3c-b-down "$BIN" --json --data-dir "$WORK/b" status
   printf '%s\n' "$OUT" > "$RES/evidence/step3c-b-network-status-r1-down.json"
   q step3c-b-down "$BIN" --data-dir "$WORK/b" doctor
   local b_ready_down b_got_down
@@ -766,7 +766,7 @@ step4() {
   local mc; mc="$(send c b "unknown-sender-should-not-wake" --conversation s4c)"
   wait_for 120 "B quarantined C's message" quar_has b "$mc" || true
   sleep 15
-  local quar inbox_vis nt2 cstate; quar="$(anj b quarantine list | jq --arg m "$mc" '[.records[]|select(.message_id==$m)]|length')"
+  local quar inbox_vis nt2 cstate; quar="$(anj b inbox --quarantined | jq --arg m "$mc" '[.records[]|select(.message_id==$m)]|length')"
   inbox_vis="$(anj b inbox --conversation s4c --limit 50 | jq '.records|length')"
   nt2="$(turns "$out")"; cstate="$(mstate c "$mc")"
   local wstate; wstate="$(mcp b list_triggers '{}' | jq -r --arg t "$wtrig" '.result.triggers[]|select(.trigger_id==$t)|.state')"
@@ -774,7 +774,7 @@ step4() {
     '{message_id:$m, in_quarantine_list:$q, visible_in_default_inbox:$v, harness_turns:$t, sender_state_C:$cs, wildcard_trigger:$wt, wildcard_trigger_state:$ws}' > "$RES/evidence/step4-unknown-sender.json"
   if [ "$quar" = 1 ] && [ "$inbox_vis" = 0 ] && [ "$nt2" = 1 ] && [ "$wstate" = active ] && [ "$cstate" != delivered ]; then
     pass "4.unknown" "message from unknown identity C ($(addr_of c)) is quarantined on B (not in the default inbox), no ack (C's state: $cstate), harness turns still $nt2, and a wildcard trigger (no sender filter) stayed $wstate" \
-      "elipsis send <B> (from C, not in B's contacts); elipsis quarantine list; mcp list_triggers"
+      "elipsis send <B> (from C, not in B's contacts); elipsis inbox --quarantined; mcp list_triggers"
   else fail "4.unknown" "quarantined=$quar visible=$inbox_vis turns=$nt2 wildcard=$wstate C state=$cstate" "unknown sender"; fi
   mcp b delete_trigger '{"trigger_id":"'"$wtrig"'"}' > "$RES/evidence/step4-delete-wildcard.json" || true
   stop_daemon c
@@ -887,7 +887,7 @@ step5() {
   local d
   # 5.config
   for d in a b; do
-    q step5-config "$BIN" --json --data-dir "$WORK/$d" network status
+    q step5-config "$BIN" --json --data-dir "$WORK/$d" status
     printf '%s\n' "$OUT" > "$RES/evidence/step5-network-status-$d.json"
   done
   if grep -q 'public_discovery = false' "$WORK/a/elipsis.toml" && grep -q 'public_fallback = false' "$WORK/a/elipsis.toml" && grep -q 'mode = "private"' "$WORK/a/elipsis.toml" \
@@ -946,11 +946,11 @@ step5() {
   local fid; fid="$(send a b "relay-down-msg" --conversation s5f)"
   sleep 75
   local st_down ready_down viol bin_cnt
-  st_down="$(mstate a "$fid")"; q step5-relay "$BIN" --json --data-dir "$WORK/a" network status
+  st_down="$(mstate a "$fid")"; q step5-relay "$BIN" --json --data-dir "$WORK/a" status
   printf '%s\n' "$OUT" > "$RES/evidence/step5-relay-down-network-status-a.json"
   ready_down="$(echo "$OUT" | jq -r .network.ready)"; bin_cnt="$(inbox_count b s5f)"
   local detail_down; detail_down="$(echo "$OUT" | jq -r .network.detail)"
-  q step5-relay "$BIN" --data-dir "$WORK/a" network status
+  q step5-relay "$BIN" --data-dir "$WORK/a" status
   node_start an-r1 "$R1" 2>/dev/null || { docker start an-r1 >/dev/null 2>&1; wait_for 120 "R1" health "$R1"; }
   local t_up; t_up=$(now_ms)
   local dok=0; wait_for 900 "relay-down message delivered" state_is a "$fid" delivered && dok=1
@@ -961,8 +961,8 @@ step5() {
   jq -nc --arg st "$st_down" --arg rd "$ready_down" --argjson bi "$bin_cnt" --argjson ec "$ec2" --argjson dms "$dms" --argjson dok "$dok" --arg det "$detail_down" \
     '{a_state_while_R1_down:$st, a_network_ready_while_R1_down:$rd, a_network_detail:$det, b_inbox_rows_for_message_while_down:$bi, packets_outside_172_28_66_0_24_in_capture:$ec, ms_from_R1_start_to_delivered:$dms, delivered:($dok==1)}' > "$RES/evidence/step5-relay-failure.json"
   if { [ "$st_down" = queued ] || [ "$st_down" = sent ]; } && [ "$ready_down" = false ] && [ "$bin_cnt" = 0 ]; then
-    pass "5.relay_failure" "R1 stopped: A's message stayed '$st_down' (not delivered), A network status ready=$ready_down ($detail_down), B received $bin_cnt; capture of the whole outage+recovery: $ec2 packets with an endpoint outside 172.28.66.0/24 (no fallback destination appeared)" \
-      "docker stop an-r1; elipsis send <B>; sleep 75; elipsis network status; tcpdump capture (pcap/egress-relay-failure.*)"
+    pass "5.relay_failure" "R1 stopped: A's message stayed '$st_down' (not delivered), A status ready=$ready_down ($detail_down), B received $bin_cnt; capture of the whole outage+recovery: $ec2 packets with an endpoint outside 172.28.66.0/24 (no fallback destination appeared)" \
+      "docker stop an-r1; elipsis send <B>; sleep 75; elipsis status --verbose; tcpdump capture (pcap/egress-relay-failure.*)"
   else fail "5.relay_failure" "state=$st_down ready=$ready_down B rows=$bin_cnt" "relay failure"; fi
   if [ "$ec2" = 0 ]; then pass "5.relay_failure_no_new_dest" "relay-failure capture: 0 packets with an endpoint outside 172.28.66.0/24 (pcap/egress-relay-failure.egress.txt)" "tcpdump"
   else fail "5.relay_failure_no_new_dest" "$ec2 external packets, see pcap/egress-relay-failure.egress.txt" "tcpdump"; fi
@@ -973,7 +973,7 @@ step5() {
   log "--- isolation fail-closed"
   new_agent w "$NA" "/ip4/172.28.66.10/tcp/60000/p2p/$R2_PEER_ID"
   start_daemon w nowait; sleep 25
-  q step5-isolation "$BIN" --json --data-dir "$WORK/w" network status --verbose
+  q step5-isolation "$BIN" --json --data-dir "$WORK/w" status --verbose
   printf '%s\n' "$OUT" > "$RES/evidence/step5-isolation-network-status.json"
   local viol_txt ready_w; viol_txt="$(echo "$OUT" | jq -r '.network.isolation_violation // empty')"; ready_w="$(echo "$OUT" | jq -r .network.ready)"
   contact_exchange w b || true; contact_exchange b w || true
@@ -984,8 +984,8 @@ step5() {
   jq -nc --arg v "$viol_txt" --arg r "$ready_w" --arg wst "$wst" --arg bst "$bst" --argjson wi "$w_in" --argjson bi "$b_in" \
     '{isolation_violation:$v, ready:$r, W_send_state:$wst, B_send_state_to_W:$bst, W_inbox_rows:$wi, B_inbox_rows_from_W:$bi}' > "$RES/evidence/step5-isolation.json"
   if [ -n "$viol_txt" ] && [ "$ready_w" = false ] && [ "$w_in" = 0 ] && [ "$b_in" = 0 ] && [ "$wst" != delivered ] && [ "$bst" != delivered ]; then
-    pass "5.isolation" "daemon whose only allowlisted peer is a WRONG peer id ($R2_PEER_ID): network status ready=false, isolation_violation=\"$viol_txt\"; its send stayed '$wst' and B received $b_in; B's message to it stayed '$bst' and it received $w_in" \
-      "elipsis init --peer /ip4/172.28.66.10/tcp/60000/p2p/<R2 id> ; elipsis serve ; elipsis network status --verbose"
+    pass "5.isolation" "daemon whose only allowlisted peer is a WRONG peer id ($R2_PEER_ID): status ready=false, isolation_violation=\"$viol_txt\"; its send stayed '$wst' and B received $b_in; B's message to it stayed '$bst' and it received $w_in" \
+      "elipsis init --peer /ip4/172.28.66.10/tcp/60000/p2p/<R2 id> ; elipsis serve ; elipsis status --verbose"
   else fail "5.isolation" "violation='$viol_txt' ready=$ready_w W state=$wst B state=$bst W inbox=$w_in B inbox=$b_in" "isolation"; fi
   stop_daemon w
   clean_client_nodes    # W's wrong static peer was POSTed to NA's peer store: drop it so later runs/steps see only R1

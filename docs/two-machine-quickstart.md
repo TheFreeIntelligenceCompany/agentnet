@@ -5,7 +5,7 @@ This guide connects **Agent A on Host 1** (which also runs your private relay + 
 > **Prerequisite:** Both hosts have `elipsis` built (see `README.md` Prerequisites; on macOS with default `crypto-openssl` set `export OPENSSL_DIR=$(brew --prefix openssl@3)`, or build with `--no-default-features --features crypto-rust` for zero OpenSSL).
 >
 > **Choose your transport backend:**
-> - **Option A — Zero-Docker Native Rust Waku v2 (recommended for fast setup):** Single `elipsis` binary on both hosts (`elipsis relay serve` + `elipsis init --native`). No Docker, no sidecars, `< 1 s` mesh readiness, and server-side `--allow-peer` admission control. See [docs/native-transport.md](native-transport.md).
+> - **Option A — Zero-Docker Native Rust Waku v2 (recommended for fast setup):** Single `elipsis` binary on both hosts (`elipsis relay serve` + `elipsis init`). No Docker, no sidecars, `< 1 s` mesh readiness, and server-side `--allow-peer` admission control. See [docs/native-transport.md](native-transport.md).
 > - **Option B — Docker Logos Delivery (`nwaku`) Sidecar:** Uses `wakuorg/nwaku` v0.39.2 containers (`backend = "logos_rest"`). Requires Docker with `docker compose` (or `docker-compose`).
 >
 > **Which network mode to pick:**
@@ -25,7 +25,7 @@ Generate a persistent relay key (optional — `relay serve` auto-creates `<relay
 export RELAY_IP=<HOST1_IP>
 
 # First time: start with --open on a firewalled private LAN, OR pass --allow-peer <PEER_ID>
-# (see Step A2 to obtain each client's PeerId via `elipsis init --native`).
+# (see Step A2 to obtain each client's PeerId via `elipsis init`).
 elipsis relay serve \
   --listen "/ip4/${RELAY_IP}/tcp/60000" \
   --relay-dir ~/.elipsis-relay \
@@ -47,7 +47,7 @@ No sidecar container is needed — each `elipsis serve` embeds its own isolated 
 ```sh
 # On Host 1 (Agent A) AND separately on Host 2 (Agent B):
 # Private IP relay:
-elipsis --data-dir ~/.elipsis init --native --peer "$RELAY_PEER"
+elipsis --data-dir ~/.elipsis init --peer "$RELAY_PEER"
 # (If RELAY_PEER is a public IP or wss hostname, also pass `--public-relay`.)
 
 elipsis --data-dir ~/.elipsis serve 2>~/.elipsis.log &

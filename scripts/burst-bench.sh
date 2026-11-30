@@ -80,7 +80,7 @@ history_sync_interval_s = $HIST_S
     echo $! > "$WORK/$x.pid"
   done
   for x in a b; do
-    wait_for 120 bash -c '"$1" --json --data-dir "$2" network status | jq -e ".network.ready==true"' _ "$BIN" "$WORK/$x" || { log "daemon $x not ready"; exit 1; }
+    wait_for 120 bash -c '"$1" --json --data-dir "$2" status | jq -e ".network.ready==true"' _ "$BIN" "$WORK/$x" || { log "daemon $x not ready"; exit 1; }
   done
   "$BIN" --data-dir "$WORK/a" contact add "@$WORK/b.record" --expect "$(cat "$WORK/b.addr")" --alias b >/dev/null
   "$BIN" --data-dir "$WORK/b" contact add "@$WORK/a.record" --expect "$(cat "$WORK/a.addr")" --alias a >/dev/null

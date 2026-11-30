@@ -71,7 +71,7 @@ fn spawn_serve(dir: &std::path::Path, log_path: &std::path::Path) -> Child {
 }
 
 fn ready(dir: &std::path::Path) -> bool {
-    let o = elipsis(dir, &["--json", "network", "status"]);
+    let o = elipsis(dir, &["--json", "status"]);
     if !o.status.success() {
         return false;
     }
@@ -144,7 +144,7 @@ async fn run(a: &std::path::Path, b: &std::path::Path, addr_a: &str, addr_b: &st
         || ready(a),
     );
     wait_for("serve B ready", 240, || ready(b));
-    let st = json_ok(a, &["network", "status", "--verbose"]);
+    let st = json_ok(a, &["status", "--verbose"]);
     log!("A network status: {}", st);
 
     // contacts exchanged via the CLI

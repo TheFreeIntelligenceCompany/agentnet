@@ -135,7 +135,7 @@ wait_for() {
 
 ag() { local dir=$1; shift; "$BIN" --data-dir "$dir" "$@"; }
 
-ready() { ag "$1" --json network status 2>/dev/null | jq -e '.network.ready == true' >/dev/null; }
+ready() { ag "$1" --json status 2>/dev/null | jq -e '.network.ready == true' >/dev/null; }
 health() { [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' "$1/health")" = 200 ]; }
 inbox_has() { ag "$1" --json inbox 2>/dev/null | jq -e --arg id "$2" '.records[] | select(.message_id == $id)' >/dev/null; }
 is_delivered() { ag "$1" --json status "$2" 2>/dev/null | jq -e '.state == "delivered"' >/dev/null; }
@@ -220,7 +220,7 @@ log "daemons started: A pid $PID_A, B pid $PID_B"
 
 STAGE="waiting for both daemons to become ready (node reachable, relay peer connected)"
 wait_for "daemon A ready" "$READY_TIMEOUT" ready "$A" ||
-  die "daemon A was not ready after ${READY_TIMEOUT} s. Run 'elipsis --data-dir <dir> network status' (use DEMO_KEEP=1 to keep the directory). A node that was just (re)created can take about a minute to reach the relay."
+  die "daemon A was not ready after ${READY_TIMEOUT} s. Run 'elipsis --data-dir <dir> status --verbose' (use DEMO_KEEP=1 to keep the directory). A node that was just (re)created can take about a minute to reach the relay."
 wait_for "daemon B ready" "$READY_TIMEOUT" ready "$B" ||
   die "daemon B was not ready after ${READY_TIMEOUT} s (same checks as for A)"
 

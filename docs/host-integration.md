@@ -186,7 +186,7 @@ Sender behaviour:
   the cursor begins at the current end of the event log (history is not replayed).
 * Retries with exponential backoff (`retry_base_ms` doubling up to `retry_max_ms`), at most `max_attempts`
   attempts per event, then the event is **parked**: recorded in `webhook.db` (`parked` table, capped at **10,000** rows with oldest evicted) and cursor advanced atomically in one SQLite transaction, counted,
-  shown by `elipsis network status` and `daemon.status`, and delivery continues with the next event.
+  shown by `elipsis status` and `daemon.status`, and delivery continues with the next event.
   Parked events are not retried automatically (poll `events.subscribe` from an earlier cursor to
   recover them).
 * Any non-2xx answer, including 3xx, is a failure: **redirects are never followed**. Proxy environment

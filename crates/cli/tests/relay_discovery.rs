@@ -79,7 +79,7 @@ fn spawn_serve(dir: &Path, log_path: &Path) -> Child {
 }
 
 fn ready(dir: &Path) -> bool {
-    let o = elipsis(dir, &["--json", "network", "status"]);
+    let o = elipsis(dir, &["--json", "status"]);
     o.status.success()
         && serde_json::from_str::<Value>(stdout(&o).trim())
             .map(|v| v["network"]["ready"] == true)
@@ -425,8 +425,8 @@ async fn phase_enabled(
         },
     );
     assert_eq!(listed(b, ctrl_topic).len(), 1);
-    let counters = ok(b, &["network", "status", "--verbose"]);
-    log!("B network status --verbose after injection:\n{counters}");
+    let counters = ok(b, &["status", "--verbose"]);
+    log!("B status --verbose after injection:\n{counters}");
 
     // ---- ordinary private messaging alongside discovery (A -> B)
     let fa = write_file(a, "peer.json", &contact_record(b));

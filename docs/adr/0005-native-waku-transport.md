@@ -28,7 +28,7 @@ Add an opt-in pure-Rust `waku-native` transport backend (`crates/transport/src/w
 5. **Standalone Pure-Rust Relay (`NativeWakuRelay` / `elipsis relay serve`):** listens on TCP or WebSocket (`/ws`; rejects `/wss` so TLS terminates at a reverse proxy), enforces preventive `--allow-peer` on non-loopback addresses unless `--open` is passed, acquires an exclusive `--relay-dir` lock, relays validated GossipSub frames, validates Metadata, archives non-ephemeral messages on a dedicated SQLite worker thread (or RAM for `--memory-only`) with shard isolation, retention, and clock-skew enforcement, and serves Store v3 queries.
 6. **Configuration & CLI:**
    - `[network] backend = "logos_rest" | "native"` (defaults to `"logos_rest"` for full backwards compatibility).
-   - `elipsis init --native [--public-relay] --peer <MULTIADDR>` and `elipsis identity import --native ...`.
+   - `elipsis init [--public-relay] --peer <MULTIADDR>` and `elipsis identity import ...`.
    - `elipsis relay serve [--listen ...] [--relay-dir ... | --memory-only] [--cluster-id ...] [--node-key-file ...] [--allow-peer ...] [--open] [--retention-seconds ...] [--retention-capacity ...]` and `elipsis relay keygen`. See [docs/native-transport.md](../native-transport.md) for full details.
 
 ## Quickstart (Zero Docker / Lightweight Sandbox)
@@ -40,8 +40,8 @@ elipsis relay serve --listen /ip4/127.0.0.1/tcp/60000 --memory-only
 
 # Terminal 2: initialize and run two agents with zero Docker
 RELAY=/ip4/127.0.0.1/tcp/60000/p2p/<PEER_ID_FROM_ABOVE>
-elipsis --data-dir /tmp/an-a init --native --peer "$RELAY"
-elipsis --data-dir /tmp/an-b init --native --peer "$RELAY"
+elipsis --data-dir /tmp/an-a init --peer "$RELAY"
+elipsis --data-dir /tmp/an-b init --peer "$RELAY"
 elipsis --data-dir /tmp/an-a serve &
 elipsis --data-dir /tmp/an-b serve &
 elipsis --data-dir /tmp/an-a doctor --ready --wait 30

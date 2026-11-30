@@ -2,7 +2,7 @@
 # How long after (re)creating the two client nodes does LIVE relay between them start to work?
 # (independent of Elipsis; uses scripts/relay-live-probe.py). Usage: mesh-warmup.sh [TRIALS=3]
 # For each trial: recreate an-na/an-nb, wait until both are healthy and connected to R1 (the point at which
-# `elipsis doctor` / `network status` call a node ready), then probe NA->NB every ~2 s (one frame, 2 s window)
+# `elipsis doctor` / `status` call a node ready), then probe NA->NB every ~2 s (one frame, 2 s window)
 # until one arrives. Prints one JSON line per trial: seconds from "connected to R1" to first live frame.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -41,7 +41,7 @@ pub(crate) const KV_GUARD_CLEAR: &str = "replay_guard_clear_request";
 /// Value of `inbox.hold_reason` for messages held by the guard.
 pub(crate) const HOLD_REPLAY_GUARD: &str = "replay_guard";
 
-/// Reason strings (stable; shown by `network status` and `doctor`).
+/// Reason strings (stable; shown by `status` and `doctor`).
 pub const REASON_ROLLBACK: &str = "rollback";
 /// See [`REASON_ROLLBACK`].
 pub const REASON_UNKNOWN_HISTORY: &str = "unknown_history";

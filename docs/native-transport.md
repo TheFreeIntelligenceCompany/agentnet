@@ -3,7 +3,7 @@
 Elipsis ships an opt-in, zero-Docker pure-Rust Waku v2 transport (`NativeWakuTransport`) and standalone relay/Store server (`NativeWakuRelay` / `elipsis relay serve`) implemented in `crates/transport/src/waku_native/` using `rust-libp2p` `0.57.1`, `libp2p-allow-block-list` `0.7.0`, `prost` `0.14.6`, and bundled SQLite (`rusqlite` `0.42.0`).
 
 - **Decision record:** [ADR 0005](adr/0005-native-waku-transport.md)
-- **Default backend:** `network.backend` still defaults to `"logos_rest"` for backwards compatibility; `"native"` is opt-in via `elipsis init --native`, `elipsis identity import --native`, or `backend = "native"` in `elipsis.toml`.
+- **Default backend:** `elipsis init` and `elipsis identity import` default to `backend = "native"` when `--node-url` is omitted (pass `--node-url <URL>` to configure `logos_rest`); omitting `network.backend` in an existing `elipsis.toml` still defaults to `"logos_rest"` for config backwards compatibility.
 - **Wire interoperability:** speaks the exact Waku v2 libp2p wire protocols and interoperates bidirectionally with real Nim `wakuorg/nwaku` `v0.39.2` over TCP and WebSocket (`/ws`), including `nwaku` querying our Rust SQLite Store v3 (`results/native-waku/nwaku-full-interop-macos-arm64.txt`).
 
 ---
@@ -182,13 +182,13 @@ scripts/demo-native.sh          # set DEMO_KEEP=1 to inspect dirs; ELIPSIS_BIN=/
    # Create a placeholder config or run init once relay peer ID is known via `elipsis relay keygen`:
    elipsis relay keygen --json    # on relay host -> save key to mode-0600 relay.key, note peer_id
    ```
-2. **Initialize each agent** with the relay's multiaddr (`init --native` creates mode-`0600` `node.key` and prints `Native libp2p peer ID: 16Uiu2HA...`):
+2. **Initialize each agent** with the relay's multiaddr (`init` creates mode-`0600` `node.key` and prints `Native libp2p peer ID: 16Uiu2HA...`):
    ```sh
    # Private LAN / WireGuard / Tailscale (TCP only):
-   elipsis --data-dir ~/.elipsis init --native --peer /ip4/10.0.0.10/tcp/60000/p2p/<RELAY_PEER_ID>
+   elipsis --data-dir ~/.elipsis init --peer /ip4/10.0.0.10/tcp/60000/p2p/<RELAY_PEER_ID>
 
    # Public IP or CA-signed wss:// edge (audited public mode):
-   elipsis --data-dir ~/.elipsis init --native --public-relay \
+   elipsis --data-dir ~/.elipsis init --public-relay \
      --peer /dns4/relay.example.org/tcp/443/wss/p2p/<RELAY_PEER_ID>
    ```
 3. **Start the relay** allowlisting the agents' `Native libp2p peer ID`s:

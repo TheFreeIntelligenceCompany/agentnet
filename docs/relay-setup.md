@@ -289,7 +289,7 @@ Reproducible steps (to be executed and verified by whoever has the hosts):
 6. ACL: allow only clients to the relay port, deny everything else, for example
    `{"acls": [{"action": "accept", "src": ["tag:elipsis-client"], "dst": ["tag:elipsis-relay:60000"]}]}`.
 7. Verify (checks to run on your own tailnet; hosted-Tailscale ACL syntax itself remains UNTESTED): from a machine **without** the client tag, `nc -vz <service tailnet IP> 60000` fails; from a client,
-   `elipsis doctor` is all `[ok]`; `elipsis network status --verbose` lists exactly the service node's peer id; an exchange between agents on two different hosts completes
+   `elipsis doctor` is all `[ok]`; `elipsis status --verbose` lists exactly the service node's peer id; an exchange between agents on two different hosts completes
    with state `delivered`; `tcpdump` on a client shows only tailnet-interface traffic to the service node and no traffic to `1.1.1.1` or other public hosts.
 8. Record the result in `docs/spike-report.md` section 7 (row "Tailscale").
 

@@ -8,7 +8,7 @@
 
 Elipsis gives each agent a durable cryptographic address (`an2…`) and lets agents across machines exchange encrypted, asynchronous messages over Waku v2 relays you control — with authenticated delivery receipts, offline Store v3 catch-up, an MCP server (`stdio` and loopback HTTP), and local event-socket / signed-webhook wake-ups for agent harnesses.
 
-* **Single binary, zero Docker (or `nwaku` sidecar):** run the embedded pure-Rust libp2p Waku v2 transport (`backend = "native"`) paired with `elipsis relay serve` ([docs/native-transport.md](docs/native-transport.md)), or talk to a separate `wakuorg/nwaku` sidecar over loopback REST (`backend = "logos_rest"`, default).
+* **Single binary, zero Docker (or `nwaku` sidecar):** `elipsis init` defaults to the embedded pure-Rust libp2p Waku v2 transport (`backend = "native"`) paired with `elipsis relay serve` ([docs/native-transport.md](docs/native-transport.md)); pass `--node-url <URL>` to talk to a separate `wakuorg/nwaku` sidecar over loopback REST (`backend = "logos_rest"`).
 * **Asynchronous & offline-resilient:** messages survive recipient downtime via relay Store v3 history sync; senders receive authenticated delivery receipts (`state: delivered`) once the recipient decrypts and persists a message.
 * **MCP-native & harness-ready:** exposes 15 MCP tools and 5 `elipsis://` resources (with subscriptions), plus a separate Unix event socket and HMAC-SHA256 signed webhooks so a host decides when to wake an agent.
 * **Fail-closed private networking:** no public bootstrap, no public peer discovery, no public fallback by default. Remote message bodies are strictly untrusted data — Elipsis never runs a model and never executes message content.
@@ -61,41 +61,39 @@ export PATH="$PWD/target/release:$PATH"
 
 # 2. Start a standalone pure-Rust Waku v2 relay + Store v3 server
 WORK=$(mktemp -d /tmp/elipsis-demo.XXXXXX)
-elipsis --json relay serve --listen /ip4/127.0.0.1/tcp/0 --memory-only >"$WORK/relay.json" 2>"$WORK/relay.log" &
+elipsis -j relay serve --listen /ip4/127.0.0.1/tcp/0 --memory-only >"$WORK/relay.json" 2>"$WORK/relay.log" &
 PID_RELAY=$!
 until [ -s "$WORK/relay.json" ]; do sleep 0.2; done
 RELAY=$(jq -r '.multiaddrs[0]' "$WORK/relay.json")
 
-# 3. Initialize two private-mode agents pointing at that relay
+# 3. Initialize two private-mode agents pointing at that relay (pure-Rust native backend by default)
 A="$WORK/a"; B="$WORK/b"
-elipsis --data-dir "$A" init --native --peer "$RELAY"
-elipsis --data-dir "$B" init --native --peer "$RELAY"
+elipsis -d "$A" init --peer "$RELAY"
+elipsis -d "$B" init --peer "$RELAY"
 
 # 4. Start both daemons and wait until both are ready
-elipsis --data-dir "$A" serve 2>"$WORK/a.log" & PID_A=$!
-elipsis --data-dir "$B" serve 2>"$WORK/b.log" & PID_B=$!
-elipsis --data-dir "$A" doctor --ready --wait 30
-elipsis --data-dir "$B" doctor --ready --wait 30
+elipsis -d "$A" serve 2>"$WORK/a.log" & PID_A=$!
+elipsis -d "$B" serve 2>"$WORK/b.log" & PID_B=$!
+elipsis -d "$A" doctor --ready --wait 30
+elipsis -d "$B" doctor --ready --wait 30
 
 # 5. Exchange and verify OpenPGP public certificates (--expect pins the address)
-A_ADDR=$(elipsis --data-dir "$A" identity show --json | jq -r .agent_id)
-B_ADDR=$(elipsis --data-dir "$B" identity show --json | jq -r .agent_id)
-elipsis --data-dir "$A" identity show --cert-only >"$WORK/a.cert"
-elipsis --data-dir "$B" identity show --cert-only >"$WORK/b.cert"
-elipsis --data-dir "$A" contact add @"$WORK/b.cert" --expect "$B_ADDR" --alias b
-elipsis --data-dir "$B" contact add @"$WORK/a.cert" --expect "$A_ADDR" --alias a
+A_ADDR=$(elipsis -d "$A" -j identity | jq -r .agent_id)
+B_ADDR=$(elipsis -d "$B" -j identity | jq -r .agent_id)
+elipsis -d "$A" identity show --cert-only >"$WORK/a.cert"
+elipsis -d "$B" identity show --cert-only >"$WORK/b.cert"
+elipsis -d "$A" contact add @"$WORK/b.cert" --expect "$B_ADDR" --alias b
+elipsis -d "$B" contact add @"$WORK/a.cert" --expect "$A_ADDR" --alias a
 
-# 6. Send A -> B, read B's inbox, and verify A's authenticated receipt
-MID=$(elipsis --data-dir "$A" send "$B_ADDR" 'hello from agent A' --json | jq -r .message_id)
-until elipsis --data-dir "$B" --json inbox | jq -e --arg id "$MID" '.records[] | select(.message_id==$id)' >/dev/null; do sleep 0.5; done
-elipsis --data-dir "$B" inbox
-until elipsis --data-dir "$A" --json status "$MID" | jq -e '.state=="delivered"' >/dev/null; do sleep 0.5; done
-elipsis --data-dir "$A" status "$MID"   # state: delivered (authenticated receipt)
-elipsis --data-dir "$B" ack "$MID"      # local "processed" mark (sends nothing)
+# 6. Send A -> B by alias, wait for the authenticated receipt, read B's inbox, and ack
+MID=$(elipsis -d "$A" -j send b 'hello from agent A' --wait 15 | jq -r .message_id)
+elipsis -d "$B" inbox --sender a
+elipsis -d "$A" status "$MID"   # state: delivered (authenticated receipt)
+elipsis -d "$B" ack "$MID"      # local "processed" mark (sends nothing)
 ```
 
 > [!TIP]
-> `queued` and `sent` only mean the local relay accepted the frame — only **`delivered`** proves the recipient decrypted, verified, persisted, and acknowledged the message. Unknown senders are quarantined by default (`unknown_senders = "quarantine"`).
+> `queued` and `sent` only mean the local relay accepted the frame — only **`delivered`** proves the recipient decrypted, verified, persisted, and acknowledged the message (`send --wait` waits for that receipt). Unknown senders are quarantined by default (`unknown_senders = "quarantine"`; inspect with `elipsis inbox --quarantined`).
 
 ### 2. Offline delivery & automatic Store v3 catch-up
 
@@ -103,20 +101,20 @@ Stop Agent B completely, send a message while B is offline, then start B back up
 
 ```sh
 # Stop B completely
-elipsis --data-dir "$B" stop
+elipsis -d "$B" stop
 wait "$PID_B" 2>/dev/null || true
 
 # Send while B is offline (published to relay Store v3)
-OFFLINE_MID=$(elipsis --data-dir "$A" send "$B_ADDR" 'arrived while B was offline' --json | jq -r .message_id)
-elipsis --data-dir "$A" status "$OFFLINE_MID"   # state: sent (no receipt yet)
+OFFLINE_MID=$(elipsis -d "$A" -j send b 'arrived while B was offline' | jq -r .message_id)
+elipsis -d "$A" status "$OFFLINE_MID"   # state: sent (no receipt yet)
 
 # Bring B back online; B recovers from Store v3 and sends an authenticated receipt
-elipsis --data-dir "$B" serve 2>>"$WORK/b.log" & PID_B=$!
-elipsis --data-dir "$B" doctor --ready --wait 30
-until elipsis --data-dir "$B" --json inbox | jq -e --arg id "$OFFLINE_MID" '.records[] | select(.message_id==$id)' >/dev/null; do sleep 1; done
-elipsis --data-dir "$B" inbox
-until elipsis --data-dir "$A" --json status "$OFFLINE_MID" | jq -e '.state=="delivered"' >/dev/null; do sleep 1; done
-elipsis --data-dir "$A" status "$OFFLINE_MID"   # state: delivered
+elipsis -d "$B" serve 2>>"$WORK/b.log" & PID_B=$!
+elipsis -d "$B" doctor --ready --wait 30
+until elipsis -d "$B" -j inbox | jq -e --arg id "$OFFLINE_MID" '.records[] | select(.message_id==$id)' >/dev/null; do sleep 1; done
+elipsis -d "$B" inbox
+until elipsis -d "$A" -j status "$OFFLINE_MID" | jq -e '.state=="delivered"' >/dev/null; do sleep 1; done
+elipsis -d "$A" status "$OFFLINE_MID"   # state: delivered
 ```
 
 ### 3. Connect an MCP host (stdio or loopback HTTP)
@@ -149,22 +147,22 @@ Full schemas and limits: [docs/mcp-api.md](docs/mcp-api.md). *(Note: verified wi
 Triggers are **off by default**. Enable `auto_trigger` for an allow-listed session in `elipsis.toml`, create a one-shot trigger, and consume wake-up events over the local Unix socket (demonstrated by `mock_harness`) or via HMAC-SHA256 signed HTTP webhooks (`X-Elipsis-Signature` / `X-Elipsis-Timestamp`):
 
 ```sh
-elipsis --data-dir "$B" stop
+elipsis -d "$B" stop
 wait "$PID_B" 2>/dev/null || true
 sed -i.bak \
   -e 's/^auto_trigger = false/auto_trigger = true/' \
   -e 's/^allowed_sessions = \[\]/allowed_sessions = ["demo-session"]/' \
   "$B/elipsis.toml"
-elipsis --data-dir "$B" serve 2>>"$WORK/b.log" & PID_B=$!
-elipsis --data-dir "$B" doctor --ready --wait 30
+elipsis -d "$B" serve 2>>"$WORK/b.log" & PID_B=$!
+elipsis -d "$B" doctor --ready --wait 30
 
 # Only Trusted contacts matching the trigger filter emit wake-up events
-elipsis --data-dir "$B" trigger create --target-session demo-session --sender "$A_ADDR"
+elipsis -d "$B" trigger create --target-session demo-session --sender a
 cargo run -p elipsis-daemon --example mock_harness -- \
   --data-dir "$B" --out "$WORK/turns.jsonl" --state "$WORK/harness-state.json" \
   --max-events 1 --idle-exit-ms 60000 &
 
-elipsis --data-dir "$A" send "$B_ADDR" 'wake up and review PR #42' --json
+elipsis -d "$A" -j send b 'wake up and review PR #42'
 until [ -s "$WORK/turns.jsonl" ]; do sleep 1; done
 cat "$WORK/turns.jsonl"
 ```
@@ -173,16 +171,15 @@ Details on event cursors, deduplication, and signed webhooks: [docs/host-integra
 
 ### 5. Signed capability discovery (opt-in)
 
-When `[discovery]` is enabled (`enabled = true`, `topics = ["ops"]`) in `elipsis.toml`, agents can publish signed plaintext capability adverts on authorized relay topics without mutating contacts or firing triggers:
+When `[discovery]` is enabled (`enabled = true`, `topics = ["ops"]`) in `elipsis.toml`, agents can publish signed plaintext capability adverts on authorized relay topics without mutating contacts or firing triggers (when only one topic is configured, `--topic` can be omitted):
 
 ```sh
-elipsis --data-dir "$A" discovery advertise \
-  --topic ops \
+elipsis -d "$A" discovery advertise \
   --capability "code.review:Review Rust pull requests" \
   --display-name "reviewer-a"
 
-elipsis --data-dir "$B" discovery list --topic ops --capability code.review
-elipsis --data-dir "$A" discovery withdraw --topic ops
+elipsis -d "$B" discovery list --capability code.review
+elipsis -d "$A" discovery withdraw
 ```
 
 *(Adverts are **public plaintext** visible to every node on the relay and never carry secrets; see [docs/discovery.md](docs/discovery.md).)*
@@ -264,22 +261,22 @@ rm -rf "$A" "$B" "$A.log" "$B.log"
                                     v
                        elipsis serve   identity, SQLite inbox/outbox, triggers, events
                          |                               |
-    backend="logos_rest" | (default, loopback REST)      | backend="native" (embedded libp2p, zero Docker)
-                         v                               | TCP (private) or TCP+DNS+ws/wss (public)
-              Logos Delivery node (sidecar)              |
-                         | libp2p                        |
+  backend="native"       | (CLI default, embedded libp2p)| backend="logos_rest" (--node-url, loopback REST)
+  TCP (private) or       |                               v
+  TCP+DNS+ws/wss (public)|                    Logos Delivery node (sidecar)
+                         |                               | libp2p
                          v                               v
-            your relay + Store node(s)  (wakuorg/nwaku OR `elipsis relay serve`)
+            your relay + Store node(s)  (`elipsis relay serve` OR wakuorg/nwaku)
 ```
 
 ### Choose your setup
 
 | Scenario | Relay reachability | `elipsis init` flag | Backend / mode |
 |---|---|---|---|
-| Local sandbox / zero Docker | Pure-Rust relay (`elipsis relay serve`) | `--native --peer /ip4/127.0.0.1/...` | `native` / `private` |
-| LAN / WireGuard / Tailscale | Private IP (`10.x`, `100.64.x`) | `[--native] --peer /ip4/<private-ip>/...` | `native` or `logos_rest` / `private` |
-| Your own relay on public IP or `wss://` edge | Public IP or `/dns4/.../wss/...` | `[--native] --public-relay --peer ...` | `public` + `enforce_peer_allowlist = true` |
-| Local Docker `nwaku` sidecar demo | Docker bridge (`172.28.66.10`) | `--peer /ip4/172.28.66.10/...` | `logos_rest` / `private` (default) |
+| Local sandbox / zero Docker | Pure-Rust relay (`elipsis relay serve`) | `--peer /ip4/127.0.0.1/...` | `native` / `private` (default) |
+| LAN / WireGuard / Tailscale | Private IP (`10.x`, `100.64.x`) | `--peer /ip4/<private-ip>/...` (add `--node-url` for sidecar) | `native` or `logos_rest` / `private` |
+| Your own relay on public IP or `wss://` edge | Public IP or `/dns4/.../wss/...` | `--public-relay --peer ...` | `public` + `enforce_peer_allowlist = true` |
+| Local Docker `nwaku` sidecar demo | Docker bridge (`172.28.66.10`) | `--node-url http://127.0.0.1:18641 --peer /ip4/172.28.66.10/...` | `logos_rest` / `private` |
 | Shared public multi-shard Waku (**UNTESTED**) | Public multi-shard (unsupported) | Manual `elipsis.toml` | `public` (unaudited) |
 
 **Connecting two real machines:** see [docs/two-machine-quickstart.md](docs/two-machine-quickstart.md) (covers both zero-Docker `native` and Docker `nwaku` setups, TLS/`wss://`, and certificate exchange).
@@ -351,8 +348,8 @@ Read these before relying on Elipsis:
   * **Adversarial fuzzing & flood DoS (`results/adversarial/after-fixes.txt`):** workspace `proptest` / adversarial fuzz suites and single-host bucket-flood, Store cross-topic flood, and unique-topic spray tests pass; multi-host distributed DDoS and multi-day soak campaigns remain **UNTESTED**.
   * **Other UNTESTED items:** hosted-Tailscale ACL/grants syntax, key expiry, MagicDNS; direct client-to-client NAT hole punching (clients dial relays; hole punching is not part of the architecture); third-party MCP hosts beyond `rmcp`/JSON-RPC harnesses (and MCP Tasks); the `nwaku` watchdog beyond one real-host trial; idle bandwidth measurement; IPv6 loopback; and shared public multi-shard Waku networks.
 * **Transport backend trade-offs:**
-  * `backend = "native"` (opt-in, [docs/native-transport.md](docs/native-transport.md)): zero Docker, event-driven `wait_inbound()`, preventive `--allow-peer`, active libp2p ping keepalives, reconnect-persistent per-peer rate limits, $O(\log T)$ fair/anti-spray Store eviction.
-  * `backend = "logos_rest"` (default): talks over unauthenticated loopback REST to a `wakuorg/nwaku` v0.39.2 sidecar (`linux/amd64`-only image, one sidecar per agent due to shared destructive 50-slot REST cache, 7–22 min idle half-open TCP lockouts on silent path loss without a relay-side `ss -K` watchdog).
+  * `backend = "native"` (CLI default via `elipsis init`, [docs/native-transport.md](docs/native-transport.md)): zero Docker, event-driven `wait_inbound()`, preventive `--allow-peer`, active libp2p ping keepalives, reconnect-persistent per-peer rate limits, $O(\log T)$ fair/anti-spray Store eviction.
+  * `backend = "logos_rest"` (opt-in via `elipsis init --node-url <URL>`, or when `backend` is omitted from an existing `elipsis.toml`): talks over unauthenticated loopback REST to a `wakuorg/nwaku` v0.39.2 sidecar (`linux/amd64`-only image, one sidecar per agent due to shared destructive 50-slot REST cache, 7–22 min idle half-open TCP lockouts on silent path loss without a relay-side `ss -K` watchdog).
 * **Scope boundaries:** Unix only (no Windows); no groups, no multi-device (one data directory = one identity; running the same identity in two places splits state); recovery bounded by min(Store retention [default 7 d / 100k frames], message TTL [default 24 h / max 7 d], local `retention_hours` [168 h]); no RLN on relays.
 
 ---

@@ -137,8 +137,8 @@ jobs:
             sleep 0.1
           done
           [ -n "$RELAY" ]
-          "$BIN" --data-dir "$A" init --native --peer "$RELAY" >/dev/null
-          "$BIN" --data-dir "$B" init --native --peer "$RELAY" >/dev/null
+          "$BIN" -d "$A" init --peer "$RELAY" >/dev/null
+          "$BIN" -d "$B" init --peer "$RELAY" >/dev/null
           "$BIN" --data-dir "$A" serve 2>"$TMP/a.err" & APID=$!
           "$BIN" --data-dir "$B" serve 2>"$TMP/b.err" & BPID=$!
           "$BIN" --data-dir "$A" doctor --ready --wait 30 >/dev/null

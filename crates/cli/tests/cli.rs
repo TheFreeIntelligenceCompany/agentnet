@@ -272,14 +272,17 @@ fn every_command_has_help_and_the_top_level_documents_exit_codes() {
         &["init"],
         &["serve"],
         &["stop"],
-        &["mcp"],
+        &["status"],
+        &["send"],
+        &["inbox"],
+        &["ack"],
+        &["outbox"],
         &["identity"],
         &["identity", "show"],
         &["identity", "export"],
         &["identity", "import"],
         &["identity", "rotate-kem"],
         &["identity", "revoke"],
-        &["identity", "show-revocation"],
         &["identity", "migrate"],
         &["contact"],
         &["contact", "add"],
@@ -287,31 +290,21 @@ fn every_command_has_help_and_the_top_level_documents_exit_codes() {
         &["contact", "trust"],
         &["contact", "revoke"],
         &["contact", "remove"],
-        &["quarantine"],
-        &["quarantine", "list"],
-        &["quarantine", "release"],
-        &["send"],
-        &["inbox"],
-        &["ack"],
-        &["status"],
-        &["outbox"],
+        &["mcp"],
         &["trigger"],
         &["trigger", "create"],
         &["trigger", "list"],
         &["trigger", "delete"],
         &["events"],
-        &["events", "tail"],
         &["discovery"],
         &["discovery", "advertise"],
         &["discovery", "withdraw"],
         &["discovery", "list"],
-        &["network"],
-        &["network", "status"],
         &["doctor"],
         &["relay"],
-        &["relay", "print-config"],
         &["relay", "serve"],
         &["relay", "keygen"],
+        &["relay", "print-config"],
     ];
     for c in cmds {
         let mut a: Vec<&str> = c.to_vec();
@@ -410,7 +403,19 @@ fn relay_print_config_has_the_verified_flags_and_marks_tailscale_untested() {
 #[test]
 fn doctor_reports_problems_with_actions_and_exit_code_7() {
     let t = tempfile::tempdir().unwrap();
-    let (a, _) = init(t.path(), "a");
+    // Explicitly initialize a logos_rest sidecar config pointing at a closed port
+    // so `doctor` exercises the unreachable sidecar node check.
+    let a = t.path().join("a");
+    ok(
+        &a,
+        &[
+            "init",
+            "--node-url",
+            "http://127.0.0.1:8645",
+            "--peer",
+            PEER,
+        ],
+    );
     let o = elipsis(&a, &["doctor"]);
     // no node and no daemon in this test
     assert_eq!(o.status.code(), Some(7), "{}", stdout(&o));
@@ -574,7 +579,7 @@ fn serve_runs_rejects_a_second_instance_and_stops_cleanly_on_sigterm() {
     assert!(stderr(&rot).contains("another Elipsis process"));
 
     // CLI talks to the daemon: the node is not running, so status is not ready
-    let st = json_ok(&a, &["network", "status"]);
+    let st = json_ok(&a, &["status"]);
     assert_eq!(st["network"]["mode"], "private");
     assert_eq!(st["network"]["ready"], false);
     assert_eq!(st["daemon"]["agent_id"], addr.as_str());
@@ -831,7 +836,7 @@ fn rotate_kem_with_revoke_previous_destroys_old_keys_and_publishes_a_new_subkey(
 fn identity_revoke_writes_a_key_revocation_and_blocks_further_changes() {
     let t = tempfile::tempdir().unwrap();
     let (a, addr) = init(t.path(), "a");
-    let o = elipsis(&a, &["identity", "show-revocation"]);
+    let o = elipsis(&a, &["identity", "show", "--revocation"]);
     assert_eq!(o.status.code(), Some(5), "not revoked yet: {}", stderr(&o));
     let bad = elipsis(&a, &["identity", "revoke", "--reason", ""]);
     assert!(!bad.status.success());
@@ -849,10 +854,10 @@ fn identity_revoke_writes_a_key_revocation_and_blocks_further_changes() {
     .unwrap();
     assert_eq!(rev.address.to_string(), addr);
     assert_eq!(rev.reason, "key stolen");
-    // show-revocation prints the same document; identity show reports it
-    let s = json_ok(&a, &["identity", "show-revocation"]);
+    // `identity show --revocation` prints the same document; bare `identity` reports it
+    let s = json_ok(&a, &["identity", "show", "--revocation"]);
     assert_eq!(s["revocation"].as_str().unwrap(), doc);
-    assert_eq!(json_ok(&a, &["identity", "show"])["revoked"], true);
+    assert_eq!(json_ok(&a, &["identity"])["revoked"], true);
     // irreversible and not repeatable; rotating is refused
     assert!(!elipsis(&a, &["identity", "revoke", "--reason", "again"])
         .status
@@ -1494,6 +1499,172 @@ async fn send_correlation_and_expect_mismatch_and_doctor_wait() {
             assert!(start.elapsed() < Duration::from_secs(10), "not delivered");
             std::thread::sleep(Duration::from_millis(50));
         }
+    })
+    .await
+    .unwrap();
+
+    da.shutdown().await;
+    db.shutdown().await;
+}
+
+#[tokio::test]
+async fn simplified_cli_aliases_wait_quarantine_identity_and_single_topic_discovery() {
+    let t = tempfile::tempdir().unwrap();
+    let (a, addr_a) = init(t.path(), "a");
+    let (b, addr_b) = init(t.path(), "b");
+    let (c, addr_c) = init(t.path(), "c");
+
+    // Enable single-topic discovery on A and auto-triggers on B.
+    let mut cfg_a = DaemonConfig::load(&a.join("elipsis.toml")).unwrap();
+    cfg_a.discovery.enabled = true;
+    cfg_a.discovery.topics = vec!["ops".into()];
+    // Also persist single-topic discovery in A's elipsis.toml so CLI's
+    // `resolve_discovery_topic` sees it when `--topic` is omitted.
+    let toml_a = std::fs::read_to_string(a.join("elipsis.toml"))
+        .unwrap()
+        .replace(
+            "[discovery]\nenabled = false\ntopics = []",
+            "[discovery]\nenabled = true\ntopics = [\"ops\"]",
+        );
+    std::fs::write(a.join("elipsis.toml"), toml_a).unwrap();
+
+    let mut cfg_b = DaemonConfig::load(&b.join("elipsis.toml")).unwrap();
+    cfg_b.policy.auto_trigger = true;
+    cfg_b.triggers.allowed_sessions = vec!["s1".into()];
+
+    let now_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as i64;
+    let clock = MockClock::new(now_ns);
+    let net = MockNetwork::with_clock(clock.clone());
+    let da =
+        Daemon::start_with_transport(&a, cfg_a, Arc::new(net.endpoint()), Arc::new(clock.clone()))
+            .await
+            .unwrap();
+    let db = Daemon::start_with_transport(&b, cfg_b, Arc::new(net.endpoint()), Arc::new(clock))
+        .await
+        .unwrap();
+
+    let (a2, b2, c2) = (a.clone(), b.clone(), c.clone());
+    let (addr_a2, addr_b2, addr_c2) = (addr_a.clone(), addr_b.clone(), addr_c.clone());
+    let dir = t.path().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        // 1. Bare `identity` equals `identity show`, and human output includes ready-to-copy `contact add`.
+        assert_eq!(json_ok(&a2, &["identity"])["agent_id"], addr_a2.as_str());
+        assert!(ok(&a2, &["identity"]).contains("elipsis contact add "));
+
+        // 2. Unified `status` (no args) returns network + daemon status.
+        let st = json_ok(&a2, &["status", "-v"]);
+        assert_eq!(st["network"]["ready"], true);
+
+        // 3. Exchange certs: A adds B as alias "bob", B does NOT add A yet (so A's first msg is quarantined).
+        let fa = write_file(&dir, "a.cert", &contact_record(&a2));
+        let fb = write_file(&dir, "b.cert", &contact_record(&b2));
+        let fc = write_file(&dir, "c.cert", &contact_record(&c2));
+        ok(
+            &a2,
+            &[
+                "contact",
+                "add",
+                &format!("@{}", fb.display()),
+                "--expect",
+                &addr_b2,
+                "--alias",
+                "bob",
+            ],
+        );
+
+        // 4. Unknown alias fails with exit 5.
+        let bad = elipsis(&a2, &["send", "nobody", "hi"]);
+        assert_eq!(bad.status.code(), Some(5), "{}", stderr(&bad));
+
+        // 5. Ambiguous alias fails closed with exit 4.
+        ok(
+            &a2,
+            &[
+                "contact",
+                "add",
+                &format!("@{}", fc.display()),
+                "--expect",
+                &addr_c2,
+                "--alias",
+                "bob",
+            ],
+        );
+        let ambig = elipsis(&a2, &["send", "bob", "hi"]);
+        assert_eq!(ambig.status.code(), Some(4), "{}", stderr(&ambig));
+        // Remove C by full address so "bob" is unique again.
+        ok(&a2, &["contact", "remove", &addr_c2]);
+
+        // 6. Send to alias `bob` while B hasn't added A -> lands in B's `inbox --quarantined`.
+        let qsent = json_ok(&a2, &["send", "bob", "quarantined hello"]);
+        let qmid = qsent["message_id"].as_str().unwrap().to_owned();
+        let start = std::time::Instant::now();
+        loop {
+            let q = json_ok(&b2, &["inbox", "--quarantined"]);
+            if q["records"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|m| m["message_id"] == qmid.as_str()))
+            {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "not quarantined");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        // B adds A as alias "alice", then releases via `inbox --release <ID>`.
+        ok(
+            &b2,
+            &[
+                "contact",
+                "add",
+                &format!("@{}", fa.display()),
+                "--expect",
+                &addr_a2,
+                "--alias",
+                "alice",
+            ],
+        );
+        let rel = json_ok(&b2, &["inbox", "--release", &qmid]);
+        assert_eq!(rel["released"], 1);
+        assert!(ok(&b2, &["inbox"]).contains("quarantined hello"));
+
+        // 7. `trigger create --sender alice` resolves alias!
+        let trig = json_ok(
+            &b2,
+            &[
+                "trigger",
+                "create",
+                "--target-session",
+                "s1",
+                "--sender",
+                "alice",
+            ],
+        );
+        assert_eq!(trig["sender"], addr_a2.as_str());
+
+        // 8. `send bob '...' --wait 10` resolves alias and waits for authenticated `delivered`.
+        let deliv = json_ok(&a2, &["send", "bob", "delivered via wait", "--wait", "10"]);
+        assert_eq!(deliv["state"], "delivered");
+
+        // 9. `contact trust bob untrusted` and `contact remove bob` work via alias.
+        let untrusted = json_ok(&a2, &["contact", "trust", "bob", "untrusted"]);
+        assert_eq!(untrusted["trust"], "untrusted");
+        let rm = json_ok(&a2, &["contact", "remove", "bob"]);
+        assert_eq!(rm["removed"], true);
+
+        // 10. Single-topic `discovery` omits `--topic` cleanly for advertise, list, withdraw.
+        let adv = json_ok(
+            &a2,
+            &["discovery", "advertise", "--capability", "ping:test"],
+        );
+        assert_eq!(adv["topic"], "ops");
+        let list = json_ok(&a2, &["discovery", "list"]);
+        assert!(list["agents"].is_array());
+        let wd = json_ok(&a2, &["discovery", "withdraw"]);
+        assert_eq!(wd["topic"], "ops");
+        assert_eq!(wd["withdrawn"], true);
     })
     .await
     .unwrap();

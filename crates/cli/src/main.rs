@@ -1,7 +1,7 @@
 //! The `elipsis` command line.
 //!
 //! Logs go to stderr (never stdout). Human output is the default; `--json`
-//! prints one machine-readable JSON document per command (`events tail` prints
+//! prints one machine-readable JSON document per command (`events` prints
 //! one JSON object per line).
 
 mod args;
@@ -18,7 +18,7 @@ use clap::Parser;
 use elipsis_core::api::*;
 use elipsis_daemon::datadir::read_secret_file;
 use elipsis_daemon::error::DaemonError;
-use elipsis_daemon::{offline, Daemon, EventStream, RemoteAgent};
+use elipsis_daemon::{offline, Daemon, DaemonConfig, EventStream, RemoteAgent};
 use serde::Serialize;
 use serde_json::json;
 
@@ -229,6 +229,74 @@ fn passphrase(file: Option<&Path>, confirm: bool) -> CliResult<String> {
     Ok(p)
 }
 
+/// Resolve a CLI contact argument that may be either an `an2...` address
+/// (returned as-is with no extra RPC) or a unique contact alias.
+async fn resolve_contact(r: &RemoteAgent, dir: &Path, input: &str) -> CliResult<String> {
+    if input.starts_with("an2") {
+        return Ok(input.to_owned());
+    }
+    let contacts = r.list_contacts().await?;
+    let matches: Vec<&ContactInfo> = contacts
+        .iter()
+        .filter(|c| c.alias.as_deref() == Some(input))
+        .collect();
+    match matches.as_slice() {
+        [only] => Ok(only.address.clone()),
+        [] => Err(CliError::new(
+            exit::NOT_FOUND,
+            "not_found",
+            format!(
+                "no contact with alias {input:?}; run `{}` or pass an `an2...` address",
+                render::cmd(dir, "contact list")
+            ),
+        )),
+        many => {
+            let addrs: Vec<&str> = many.iter().map(|c| c.address.as_str()).collect();
+            Err(CliError::new(
+                exit::INVALID,
+                "invalid_argument",
+                format!(
+                    "alias {input:?} matches {} contacts ({}); pass the full `an2...` address instead",
+                    many.len(),
+                    addrs.join(", ")
+                ),
+            ))
+        }
+    }
+}
+
+/// Resolve an optional `--topic` for `discovery`: when omitted and `elipsis.toml`
+/// configures exactly one topic under `[discovery].topics`, select it automatically.
+fn resolve_discovery_topic(dir: &Path, topic: Option<String>) -> CliResult<String> {
+    if let Some(t) = topic {
+        return Ok(t);
+    }
+    let cfg = DaemonConfig::load(&dir.join("elipsis.toml"))?;
+    if !cfg.discovery.enabled {
+        return Err(CliError::new(
+            exit::DENIED,
+            "policy_denied",
+            "discovery is disabled in elipsis.toml (set `[discovery] enabled = true` and `topics = [...]`)",
+        ));
+    }
+    match cfg.discovery.topics.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => Err(CliError::new(
+            exit::INVALID,
+            "invalid_argument",
+            "no discovery topics configured in elipsis.toml; pass --topic <TOPIC>",
+        )),
+        many => Err(CliError::new(
+            exit::INVALID,
+            "invalid_argument",
+            format!(
+                "multiple discovery topics configured ({}); specify --topic <TOPIC>",
+                many.join(", ")
+            ),
+        )),
+    }
+}
+
 async fn run(cli: Cli) -> CliResult<i32> {
     let dir = cli.data_dir.clone().unwrap_or_else(default_data_dir);
     let json = cli.json;
@@ -238,10 +306,10 @@ async fn run(cli: Cli) -> CliResult<i32> {
             node_url,
             peer,
             public_relay,
-            native,
         } => {
-            let rep =
-                offline::init_data_dir_with_backend(&dir, &node_url, &peer, public_relay, native)?;
+            let native = node_url.is_none();
+            let url = node_url.as_deref().unwrap_or("http://127.0.0.1:8645");
+            let rep = offline::init_data_dir_with_backend(&dir, url, &peer, public_relay, native)?;
             let out = json!({
                 "data_dir": dir,
                 "address": rep.identity.agent_id,
@@ -264,7 +332,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 if rep.peers_missing {
                     s.push_str(&format!(
                         "\nWARNING: no peers configured. Private mode needs at least one static peer:\n\
-                         1. Add `peers = [\"/ip4/<ip>/tcp/60000/p2p/<peerId>\"]` to {} (see `elipsis relay print-config`).\n\
+                         1. Add `peers = [\"/ip4/<ip>/tcp/60000/p2p/<peerId>\"]` to {} (start a relay with `elipsis relay serve`, or see `elipsis relay print-config`).\n\
                          2. Next: {}",
                         dir.join("elipsis.toml").display(),
                         render::cmd(&dir, "serve")
@@ -315,22 +383,46 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     .map_err(|e| CliError::other(e.to_string()))?;
             }
         }
-        Command::Identity { action } => match action {
-            IdentityCmd::Show { cert_only } => {
-                let i = offline::show_identity(&dir)?;
-                if cert_only {
-                    println!("{}", i.contact_record);
+        Command::Identity { action } => match action.unwrap_or(IdentityCmd::Show {
+            cert_only: false,
+            revocation: false,
+        }) {
+            IdentityCmd::Show {
+                cert_only,
+                revocation,
+            } => {
+                if revocation {
+                    match offline::show_revocation(&dir)? {
+                        Some(doc) => {
+                            let v = json!({"revocation": doc});
+                            emit(json, &v, |_| doc.clone());
+                        }
+                        None => {
+                            return Err(CliError::new(
+                                exit::NOT_FOUND,
+                                "not_found",
+                                "this identity has not been revoked",
+                            ))
+                        }
+                    }
                 } else {
-                    emit(json, &i, |i| {
-                        format!(
-                            "Address: {}\nInbox topic: {}\nCreated: {}\nEncryption subkey expires: {}\nPublic certificate:\n{}",
-                            i.agent_id,
-                            i.inbox_topic,
-                            render::time(i.created_at),
-                            i.kem_expires_at.map(render::time).unwrap_or_else(|| "never".into()),
-                            i.contact_record
-                        )
-                    });
+                    let i = offline::show_identity(&dir)?;
+                    if cert_only {
+                        println!("{}", i.contact_record);
+                    } else {
+                        emit(json, &i, |i| {
+                            format!(
+                                "Address: {}\nInbox topic: {}\nCreated: {}\nEncryption subkey expires: {}\nPublic certificate:\n{}\n\nShare with a peer:\n  elipsis contact add '{}' --expect {}",
+                                i.agent_id,
+                                i.inbox_topic,
+                                render::time(i.created_at),
+                                i.kem_expires_at.map(render::time).unwrap_or_else(|| "never".into()),
+                                i.contact_record,
+                                i.contact_record,
+                                i.agent_id,
+                            )
+                        });
+                    }
                 }
             }
             IdentityCmd::Export {
@@ -350,9 +442,10 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 node_url,
                 peer,
                 public_relay,
-                native,
                 no_replay_guard,
             } => {
+                let native = node_url.is_none();
+                let url = node_url.as_deref().unwrap_or("http://127.0.0.1:8645");
                 let pass = passphrase(passphrase_file.as_deref(), false)?;
                 let f = std::fs::File::open(&input)
                     .map_err(|e| CliError::other(format!("reading {}: {e}", input.display())))?;
@@ -361,13 +454,20 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     &dir,
                     &bytes,
                     &pass,
-                    &node_url,
+                    url,
                     &peer,
                     public_relay,
                     native,
                     !no_replay_guard,
                 )?;
-                let v = json!({"address": rep.identity.agent_id, "data_dir": dir, "peers_configured": !rep.peers_missing, "replay_guard": !no_replay_guard});
+                let v = json!({
+                    "address": rep.identity.agent_id,
+                    "data_dir": dir,
+                    "peers_configured": !rep.peers_missing,
+                    "backend": if native { "native" } else { "logos_rest" },
+                    "peer_id": rep.peer_id,
+                    "replay_guard": !no_replay_guard,
+                });
                 emit(json, &v, |_| {
                     let mut s = format!(
                         "Imported identity {} into {}",
@@ -478,19 +578,6 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     )
                 });
             }
-            IdentityCmd::ShowRevocation => match offline::show_revocation(&dir)? {
-                Some(doc) => {
-                    let v = json!({"revocation": doc});
-                    emit(json, &v, |_| doc.clone());
-                }
-                None => {
-                    return Err(CliError::new(
-                        exit::NOT_FOUND,
-                        "not_found",
-                        "this identity has not been revoked",
-                    ))
-                }
-            },
         },
         Command::Contact { action } => {
             let r = remote();
@@ -541,71 +628,45 @@ async fn run(cli: Cli) -> CliResult<i32> {
                         }
                     });
                 }
-                ContactCmd::Trust { address, level } => {
+                ContactCmd::Trust { contact, level } => {
+                    let address = resolve_contact(&r, &dir, &contact).await?;
                     let c = r.set_contact_trust(&address, level.into()).await?;
                     emit(json, &c, |c| render::contact_line_for(&dir, c));
                 }
-                ContactCmd::Remove { address } => {
+                ContactCmd::Remove { contact } => {
+                    let address = resolve_contact(&r, &dir, &contact).await?;
                     let removed = r.remove_contact(&address).await?;
-                    emit(json, &json!({"removed": removed}), |_| {
-                        if removed {
-                            format!("removed {address}")
-                        } else {
-                            format!("{address} was not a contact")
-                        }
-                    });
-                }
-            }
-        }
-        Command::Quarantine { action } => {
-            let r = remote();
-            match action {
-                QuarantineCmd::List { limit, cursor } => {
-                    let res = r
-                        .list_quarantined_page(PageRequest { cursor, limit })
-                        .await?;
-                    emit(json, &res, |r| {
-                        if r.records.is_empty() {
-                            return "quarantine is empty".to_owned();
-                        }
-                        let mut s = r
-                            .records
-                            .iter()
-                            .map(render::inbox_record)
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        if let (true, Some(c)) = (r.has_more, &r.next_cursor) {
-                            s.push_str(&format!("\nmore available: --cursor {c}"));
-                        }
-                        s
-                    });
-                }
-                QuarantineCmd::Release { message_id } => {
-                    let n = r.release_quarantined(&message_id).await?;
-                    emit(json, &json!({"released": n}), |_| {
-                        if n > 0 {
-                            format!("released {n} message(s) into the inbox")
-                        } else {
-                            "nothing released (is the sender a trusted contact?)".to_owned()
-                        }
-                    });
+                    emit(
+                        json,
+                        &json!({"removed": removed, "address": address}),
+                        |_| {
+                            if removed {
+                                format!("removed {address}")
+                            } else {
+                                format!("{address} was not a contact")
+                            }
+                        },
+                    );
                 }
             }
         }
         Command::Send {
             recipient,
             body,
+            wait,
             conversation,
             correlation,
             ttl,
             idempotency_key,
         } => {
+            let r = remote();
+            let recipient = resolve_contact(&r, &dir, &recipient).await?;
             let body = if body == "-" {
                 read_text_arg("-", "message body")?
             } else {
                 body
             };
-            let res = remote()
+            let res = r
                 .send_message(SendMessageRequest {
                     recipient,
                     body,
@@ -616,20 +677,64 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     ..Default::default()
                 })
                 .await?;
-            emit(json, &res, |r| {
-                format!(
-                    "{} message_id={} conversation={} expires={}{}",
-                    render::state(r.status),
-                    r.message_id,
-                    r.conversation_id,
-                    render::time(r.expires_at),
-                    if r.deduplicated {
-                        " (deduplicated)"
-                    } else {
-                        ""
+            if let Some(secs) = wait {
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+                loop {
+                    let st = r.get_message_status(res.message_id.clone()).await?;
+                    match st.state {
+                        DeliveryState::Delivered => {
+                            emit(json, &st, render::status);
+                            break;
+                        }
+                        DeliveryState::Failed | DeliveryState::Expired => {
+                            let detail = st
+                                .last_error
+                                .as_deref()
+                                .map(|e| format!(": {e}"))
+                                .unwrap_or_default();
+                            return Err(CliError::new(
+                                exit::UNAVAILABLE,
+                                "delivery_failed",
+                                format!(
+                                    "message {} {}{detail}",
+                                    st.message_id,
+                                    render::state(st.state)
+                                ),
+                            ));
+                        }
+                        DeliveryState::Queued | DeliveryState::Sent => {
+                            if tokio::time::Instant::now() >= deadline {
+                                return Err(CliError::new(
+                                    exit::UNAVAILABLE,
+                                    "timeout",
+                                    format!(
+                                        "message {} still {} after {secs}s (check later with `{}`)",
+                                        st.message_id,
+                                        render::state(st.state),
+                                        render::cmd(&dir, &format!("status {}", st.message_id))
+                                    ),
+                                ));
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        }
                     }
-                )
-            });
+                }
+            } else {
+                emit(json, &res, |r| {
+                    format!(
+                        "{} message_id={} conversation={} expires={}{}",
+                        render::state(r.status),
+                        r.message_id,
+                        r.conversation_id,
+                        render::time(r.expires_at),
+                        if r.deduplicated {
+                            " (deduplicated)"
+                        } else {
+                            ""
+                        }
+                    )
+                });
+            }
         }
         Command::Inbox {
             unread,
@@ -637,16 +742,51 @@ async fn run(cli: Cli) -> CliResult<i32> {
             cursor,
             conversation,
             include_quarantined,
+            quarantined,
+            release,
             message_id,
             sender,
         } => {
-            if let Some(message_id) = message_id {
-                let rec = remote()
+            let r = remote();
+            if let Some(release_id) = release {
+                let n = r.release_quarantined(&release_id).await?;
+                emit(json, &json!({"released": n}), |_| {
+                    if n > 0 {
+                        format!("released {n} message(s) into the inbox")
+                    } else {
+                        "nothing released (is the sender a trusted contact?)".to_owned()
+                    }
+                });
+            } else if quarantined {
+                let res = r
+                    .list_quarantined_page(PageRequest { cursor, limit })
+                    .await?;
+                emit(json, &res, |r| {
+                    if r.records.is_empty() {
+                        return "quarantine is empty".to_owned();
+                    }
+                    let mut s = r
+                        .records
+                        .iter()
+                        .map(render::inbox_record)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if let (true, Some(c)) = (r.has_more, &r.next_cursor) {
+                        s.push_str(&format!("\nmore available: --cursor {c}"));
+                    }
+                    s
+                });
+            } else if let Some(message_id) = message_id {
+                let sender = match sender {
+                    Some(s) => Some(resolve_contact(&r, &dir, &s).await?),
+                    None => None,
+                };
+                let rec = r
                     .get_message(GetMessageRequest { message_id, sender })
                     .await?;
                 emit(json, &rec, render::inbox_record);
             } else {
-                let res = remote()
+                let res = r
                     .read_inbox(ReadInboxRequest {
                         cursor,
                         limit,
@@ -688,9 +828,20 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 )
             });
         }
-        Command::Status { message_id } => {
-            let s = remote().get_message_status(message_id).await?;
-            emit(json, &s, render::status);
+        Command::Status {
+            message_id,
+            verbose,
+        } => {
+            let r = remote();
+            if let Some(message_id) = message_id {
+                let s = r.get_message_status(message_id).await?;
+                emit(json, &s, render::status);
+            } else {
+                let st = r.network_status(verbose).await?;
+                let daemon = r.daemon_status().await.ok();
+                let out = json!({"network": st, "daemon": daemon});
+                emit(json, &out, |_| render::network(&st, daemon.as_ref()));
+            }
         }
         Command::Outbox { cursor, limit } => {
             let p = remote().read_outbox(PageRequest { cursor, limit }).await?;
@@ -731,6 +882,10 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     expires_in,
                     since_cursor,
                 } => {
+                    let sender = match sender {
+                        Some(s) => Some(resolve_contact(&r, &dir, &s).await?),
+                        None => None,
+                    };
                     let t = r
                         .create_trigger(CreateTriggerRequest {
                             sender,
@@ -767,53 +922,51 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 }
             }
         }
-        Command::Events { action } => match action {
-            EventsCmd::Tail { since, ack, all } => {
-                let r = remote();
-                let start = if since.is_some() || all {
-                    since
-                } else {
-                    // Default: only new events. Find the current end of the log.
-                    let mut cur: Option<String> = None;
-                    loop {
-                        let page = r
-                            .read_events(PageRequest {
-                                cursor: cur.clone(),
-                                limit: Some(200),
-                            })
-                            .await?;
-                        if let Some(c) = page.next_cursor {
-                            cur = Some(c);
-                        }
-                        if !page.has_more {
-                            break;
-                        }
-                    }
-                    cur
-                };
-                let mut s = EventStream::connect(&dir, start).await?;
+        Command::Events { since, ack, all } => {
+            let r = remote();
+            let start = if since.is_some() || all {
+                since
+            } else {
+                // Default: only new events. Find the current end of the log.
+                let mut cur: Option<String> = None;
                 loop {
-                    tokio::select! {
-                        _ = tokio::signal::ctrl_c() => break,
-                        ev = s.next() => match ev? {
-                            Some(ev) => {
-                                if json {
-                                    print_json(&ev);
-                                } else {
-                                    println!("{}", render::event(&ev));
-                                }
-                                if ack {
-                                    s.ack(&ev.cursor).await?;
-                                }
-                            }
-                            None => {
-                                return Err(CliError::new(exit::UNAVAILABLE, "unavailable", "the daemon closed the event stream"));
-                            }
-                        },
+                    let page = r
+                        .read_events(PageRequest {
+                            cursor: cur.clone(),
+                            limit: Some(200),
+                        })
+                        .await?;
+                    if let Some(c) = page.next_cursor {
+                        cur = Some(c);
+                    }
+                    if !page.has_more {
+                        break;
                     }
                 }
+                cur
+            };
+            let mut s = EventStream::connect(&dir, start).await?;
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    ev = s.next() => match ev? {
+                        Some(ev) => {
+                            if json {
+                                print_json(&ev);
+                            } else {
+                                println!("{}", render::event(&ev));
+                            }
+                            if ack {
+                                s.ack(&ev.cursor).await?;
+                            }
+                        }
+                        None => {
+                            return Err(CliError::new(exit::UNAVAILABLE, "unavailable", "the daemon closed the event stream"));
+                        }
+                    },
+                }
             }
-        },
+        }
         Command::Discovery { action } => {
             let r = remote();
             match action {
@@ -823,6 +976,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     display_name,
                     ttl,
                 } => {
+                    let topic = resolve_discovery_topic(&dir, topic)?;
                     let capabilities = capability
                         .iter()
                         .map(|c| {
@@ -856,6 +1010,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     });
                 }
                 DiscoveryCmd::Withdraw { topic } => {
+                    let topic = resolve_discovery_topic(&dir, topic)?;
                     let w = r.withdraw_advert(topic).await?;
                     emit(json, &w, |w| {
                         if w.withdrawn {
@@ -871,6 +1026,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     limit,
                     cursor,
                 } => {
+                    let topic = resolve_discovery_topic(&dir, topic)?;
                     let page = r
                         .discover_agents(DiscoverRequest {
                             topic,
@@ -900,15 +1056,6 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 }
             }
         }
-        Command::Network { action } => match action {
-            NetworkCmd::Status { verbose } => {
-                let r = remote();
-                let st = r.network_status(verbose).await?;
-                let daemon = r.daemon_status().await.ok();
-                let out = json!({"network": st, "daemon": daemon});
-                emit(json, &out, |_| render::network(&st, daemon.as_ref()));
-            }
-        },
         Command::Doctor {
             ready,
             wait,
@@ -1030,7 +1177,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     return Err(CliError::new(
                         exit::INVALID,
                         "invalid_argument",
-                        "refusing to listen on a non-loopback address without --allow-peer <PEER_ID> (fail-closed default); pass --allow-peer for each authorized agent peer ID (printed by `elipsis init --native`), or pass --open to explicitly admit any peer matching cluster/shard",
+                        "refusing to listen on a non-loopback address without --allow-peer <PEER_ID> (fail-closed default); pass --allow-peer for each authorized agent peer ID (printed by `elipsis init`), or pass --open to explicitly admit any peer matching cluster/shard",
                     ));
                 }
                 let (_relay_lock, node_key_hex, store_db_path) = if memory_only {

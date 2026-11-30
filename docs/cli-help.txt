@@ -11,56 +11,54 @@ cryptographic review is required before production use involving sensitive
 information).
 
 A long-running daemon (`elipsis serve`) owns the identity, SQLite inbox/outbox
-and transport: either an embedded pure-Rust libp2p Waku v2 node (`init
---native`, zero Docker) or a separate Logos Delivery sidecar (`logos_rest`,
-default). Every other command talks to that daemon over its control socket,
-except commands that run standalone or operate directly on the data directory
-(`init`, `identity`, `doctor`, `mcp --embedded`, `relay serve`, `relay keygen`,
-`relay print-config`).
+and transport: by default an embedded pure-Rust libp2p Waku v2 node (`init`,
+zero Docker), or a separate Logos Delivery sidecar (`init --node-url <URL>`).
+Every other command talks to that daemon over its control socket, except
+commands that run standalone or operate directly on the data directory (`init`,
+`identity`, `doctor`, `mcp --embedded`, `relay serve`, `relay keygen`, `relay
+print-config`).
 
 Usage: elipsis [OPTIONS] <COMMAND>
 
 Commands:
-  init        Create a data directory with a new identity, a private-mode config
-              (or, with --public-relay, the audited public mode) and access
-              tokens
-  serve       Run the daemon in the foreground until Ctrl-C or SIGTERM
-  stop        Ask the running daemon for this data directory to shut down
-              cleanly
-  mcp         Serve MCP over stdio as a thin client of the running daemon
-  identity    Show, export, import, rotate, revoke and migrate the identity
-              (daemon must be stopped for all but `show` and `show-revocation`)
-  contact     Manage contacts (verified peer records)
-  quarantine  Inspect and release messages from unknown or untrusted senders
-  send        Send a message to a contact and print its `message_id` (track with
-              `elipsis status <ID>`)
-  inbox       Read received messages (cursor-paginated, oldest first)
-  ack         Mark a received message as processed locally (idempotent;
-              unrelated to the delivery receipt)
-  status      Show the delivery state of a sent message (queued, sent,
-              delivered, failed, expired)
-  outbox      List sent messages and their delivery state (cursor-paginated,
-              newest first)
-  trigger     Manage triggers: durable predicates that turn matching inbound
-              messages into events
-  events      Follow the host-integration event stream
-  discovery   Optional capability discovery: advertise this agent, withdraw,
-              list others
-  network     Network and queue status
-  doctor      Check permissions, config, encryption subkey, node reachability,
-              peer allowlist, isolation, backend/config drift, local inbox
-              database, relay Store sync and clock
-  relay       Run a standalone pure-Rust Waku v2 relay/Store server, generate
-              node keys, or print Docker nwaku configuration
-  help        Print this message or the help of the given subcommand(s)
+  init       Create a data directory with a new identity, private-mode config
+             (native zero-Docker by default), and access tokens
+  serve      Run the daemon in the foreground until Ctrl-C or SIGTERM
+  stop       Ask the running daemon for this data directory to shut down cleanly
+  status     Show daemon/network/queue status (no argument) or delivery state of
+             a sent message (`<MESSAGE_ID>`)
+  send       Send a message to a contact (by alias or `an2...` address) and
+             print its `message_id`
+  inbox      Read received messages, inspect quarantine (`--quarantined`), or
+             release a quarantined message (`--release`)
+  ack        Mark a received message as processed locally (idempotent; unrelated
+             to the delivery receipt)
+  outbox     List sent messages and their delivery state (cursor-paginated,
+             newest first)
+  identity   Show (default), export, import, rotate, or revoke the identity
+             (daemon must be stopped for all but `show`)
+  contact    Manage contacts (verified peer records)
+  mcp        Serve MCP over stdio as a thin client of the running daemon
+  trigger    Manage triggers: durable predicates that turn matching inbound
+             messages into events
+  events     Stream host-integration events (`message.received`,
+             `trigger.matched`) as they are persisted
+  discovery  Optional capability discovery: advertise this agent, withdraw, list
+             others
+  doctor     Check permissions, config, encryption subkey, node reachability,
+             peer allowlist, isolation, backend/config drift, local inbox
+             database, relay Store sync and clock
+  relay      Run a standalone pure-Rust Waku v2 relay/Store server, generate
+             node keys, or print Docker nwaku configuration
+  help       Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
 
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
 
   -h, --help
@@ -72,13 +70,21 @@ Options:
 QUICKSTART (ZERO DOCKER, NATIVE RUST WAKU V2):
   1. Relay:   elipsis relay serve --listen /ip4/127.0.0.1/tcp/60000
   --memory-only
-  2. Init:    elipsis --data-dir /tmp/a init --native --peer <RELAY_MULTIADDR>
-  3. Serve:   elipsis --data-dir /tmp/a serve &
-  4. Ready:   elipsis --data-dir /tmp/a doctor --ready --wait 30
-  5. Contact: elipsis --data-dir /tmp/a contact add @b.cert --expect <B_ADDR>
-  6. Message: elipsis --data-dir /tmp/a send <B_ADDR> 'hi' | inbox | status <ID>
-  Tip: pass `--json` on any command for machine output; `<cmd> --help` for
-  flags.
+  2. Init:    elipsis -d /tmp/a init --peer <RELAY_MULTIADDR>
+  3. Serve:   elipsis -d /tmp/a serve &
+  4. Ready:   elipsis -d /tmp/a doctor --ready --wait 30
+  5. Contact: elipsis -d /tmp/a contact add @b.cert --expect <B_ADDR> --alias
+  bob
+  6. Message: elipsis -d /tmp/a send bob 'hi' --wait 10 | inbox | status
+  Tip: pass `-j` / `--json` on any command for machine output; `<cmd> --help`
+  for flags.
+
+COMMAND GROUPS:
+  Setup & daemon:       init, serve, stop, doctor, status
+  Messaging:            send, inbox, ack, outbox
+  Identity & contacts:  identity, contact
+  Automation & MCP:     mcp, trigger, events, discovery
+  Relay:                relay
 
 EXIT CODES:
   0  success
@@ -97,44 +103,39 @@ command output (and, for `elipsis mcp`, MCP protocol frames).
 
 ===== elipsis init --help =====
 
-Create a data directory with a new identity, a private-mode config (or, with
---public-relay, the audited public mode) and access tokens.
+Create a data directory with a new identity, private-mode config (native
+zero-Docker by default), and access tokens.
 
-Refuses to touch an existing agent. Prints the address (`an2...`, the v6
-fingerprint of your OpenPGP key) and the public certificate to share with peers.
+Defaults to the embedded pure-Rust libp2p Waku v2 transport (`backend =
+"native"`, zero Docker, creates mode-0600 `node.key` and prints your libp2p peer
+ID). Pass `--node-url <URL>` to configure an external Logos Delivery (`nwaku`)
+sidecar instead. Refuses to touch an existing agent.
 
 Usage: elipsis init [OPTIONS]
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
-
-      --node-url <URL>
-          REST URL of your local Logos Delivery node (loopback or private
-          address; ignored with `--native`)
-          
-          [default: http://127.0.0.1:8645]
-
-      --json
-          Print machine-readable JSON instead of human text
 
       --peer <MULTIADDR>
           Static peer multiaddr ending in /p2p/<peerId> (repeatable). Required
           before `serve`
 
+  -j, --json
+          Print machine-readable JSON instead of human text
+
       --public-relay
-          Your own relay is reached over a public IP or a DNS name (e.g. a wss
+          Your own relay is reached over a public IP or DNS name (e.g. a wss
           edge): write `mode = "public"` with `i_understand_public = true` and
           `enforce_peer_allowlist = true` (the peer ids of --peer stay the
-          allowlist). Needs --peer. Without it a peer that private mode rejects
-          makes init fail
+          allowlist). Needs --peer
 
-      --native
-          Use the embedded pure-Rust libp2p Waku v2 transport (`backend =
-          "native"`, zero Docker; creates mode-0600 `node.key` and prints your
-          libp2p peer ID)
+      --node-url <URL>
+          Use an external Logos Delivery (`nwaku`) sidecar node at this
+          loopback/private REST URL (`backend = "logos_rest"`) instead of the
+          default embedded pure-Rust `native` transport
 
   -h, --help
           Print help (see a summary with '-h')
@@ -150,12 +151,12 @@ loopback HTTP MCP endpoint.
 Usage: elipsis serve [OPTIONS]
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
 
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
 
   -h, --help
@@ -168,127 +169,52 @@ Ask the running daemon for this data directory to shut down cleanly
 Usage: elipsis stop [OPTIONS]
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
-===== elipsis mcp --help =====
+===== elipsis status --help =====
 
-Serve MCP over stdio as a thin client of the running daemon.
+Show daemon/network/queue status (no argument) or delivery state of a sent
+message (`<MESSAGE_ID>`)
 
-Exposes 15 tools and `elipsis://inbox` resource subscriptions
-(`subscriptions/listen` / `resources/subscribe`). stdout carries only MCP
-protocol frames. If the daemon is not running the server still starts and every
-tool returns an `unavailable` error saying how to start it. For loopback
-Streamable HTTP MCP, enable `[mcp_http]` in `elipsis.toml`.
+Usage: elipsis status [OPTIONS] [MESSAGE_ID]
 
-Usage: elipsis mcp [OPTIONS]
-
-Options:
-      --data-dir <DIR>
-          Data directory (identity, config, database, socket, tokens)
-          
-          [env: ELIPSIS_HOME=]
-
-      --embedded
-          Run the daemon inside this process instead (holds the data-directory
-          lock: only one such process, and no `elipsis serve` at the same time)
-
-      --json
-          Print machine-readable JSON instead of human text
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-===== elipsis identity --help =====
-
-Show, export, import, rotate, revoke and migrate the identity (daemon must be
-stopped for all but `show` and `show-revocation`)
-
-Usage: elipsis identity [OPTIONS] <COMMAND>
-
-Commands:
-  show             Print the public identity (address, contact record). Never
-                   prints secrets
-  export           Write a passphrase-encrypted (age) export of the identity
-  import           Restore an exported identity into a data directory that has
-                   none
-  rotate-kem       Add a new encryption subkey (with an expiry); the address
-                   stays the same
-  revoke           Revoke this identity (the primary key): irreversible for this
-                   address
-  show-revocation  Print the revocation document (the revoked certificate) of a
-                   revoked identity
-  migrate          Migrate a data directory written by the retired HPKE +
-                   Ed25519 format (`an1`)
-  help             Print this message or the help of the given subcommand(s)
+Arguments:
+  [MESSAGE_ID]  Optional sent message id; omit to show daemon, peer, isolation
+                and queue status
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
-  -h, --help            Print help
-
-===== elipsis contact --help =====
-
-Manage contacts (verified peer records)
-
-Usage: elipsis contact [OPTIONS] <COMMAND>
-
-Commands:
-  add     Add a contact from its public OpenPGP certificate, or merge an update
-          into a known one
-  list    List contacts
-  trust   Change the trust decision of a contact
-  revoke  Import an identity revocation (a revoked certificate) obtained out of
-          band
-  remove  Delete a contact (already queued messages are still sent)
-  help    Print this message or the help of the given subcommand(s)
-
-Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
-                        tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
-  -h, --help            Print help
-
-===== elipsis quarantine --help =====
-
-Inspect and release messages from unknown or untrusted senders
-
-Usage: elipsis quarantine [OPTIONS] <COMMAND>
-
-Commands:
-  list     List quarantined messages (oldest first, one page at a time)
-  release  Move a quarantined message into the inbox (its sender must be trusted
-           by now)
-  help     Print this message or the help of the given subcommand(s)
-
-Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
-                        tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -v, --verbose         Include connected peer ids (only when no `<MESSAGE_ID>`
+                        is given)
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis send --help =====
 
-Send a message to a contact and print its `message_id` (track with `elipsis
-status <ID>`)
+Send a message to a contact (by alias or `an2...` address) and print its
+`message_id`
 
 Usage: elipsis send [OPTIONS] <RECIPIENT> <BODY>
 
 Arguments:
-  <RECIPIENT>  Recipient address (an2...). Must be a known contact (`elipsis
-               contact list`)
+  <RECIPIENT>  Recipient contact alias or `an2...` address (`elipsis contact
+               list`)
   <BODY>       Message body (UTF-8, up to 128 KiB; `-` reads it from stdin)
 
 Options:
-      --conversation <ID>      Conversation id (default: a fresh one)
-      --data-dir <DIR>         Data directory (identity, config, database,
+  -d, --data-dir <DIR>         Data directory (identity, config, database,
                                socket, tokens) [env: ELIPSIS_HOME=]
+      --wait [<SECONDS>]       Wait up to SECONDS (default 30) for the
+                               authenticated `delivered` receipt before
+                               returning
+      --conversation <ID>      Conversation id (default: a fresh one)
+  -j, --json                   Print machine-readable JSON instead of human text
       --correlation <ID>       Correlation id linking this message to a prior
                                message or request
-      --json                   Print machine-readable JSON instead of human text
       --ttl <SECONDS>          Time to live in seconds (default and maximum come
                                from elipsis.toml)
       --idempotency-key <KEY>  Repeating the same key returns the original
@@ -297,25 +223,31 @@ Options:
 
 ===== elipsis inbox --help =====
 
-Read received messages (cursor-paginated, oldest first)
+Read received messages, inspect quarantine (`--quarantined`), or release a
+quarantined message (`--release`)
 
 Usage: elipsis inbox [OPTIONS]
 
 Options:
-      --data-dir <DIR>       Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>       Data directory (identity, config, database, socket,
                              tokens) [env: ELIPSIS_HOME=]
       --unread               Only messages not yet acknowledged
-      --json                 Print machine-readable JSON instead of human text
+  -j, --json                 Print machine-readable JSON instead of human text
       --limit <N>            Maximum records (default 50, maximum 200)
       --cursor <CURSOR>      Continue after this cursor (`next_cursor` of the
                              previous page)
       --conversation <ID>    Only this conversation
-      --include-quarantined  Also show quarantined messages
+      --include-quarantined  Also include quarantined messages alongside regular
+                             inbox messages
+      --quarantined          List only quarantined messages (oldest first, one
+                             page at a time)
+      --release <ID>         Move a quarantined message into the inbox (its
+                             sender must be trusted by now)
       --message-id <ID>      Show only the message with this id (as given by a
                              `message.received` event; quarantined messages are
                              not found). Cannot be combined with paging filters
-      --sender <ADDRESS>     With --message-id: the sender address, to choose
-                             between senders that used the same id
+      --sender <CONTACT>     With --message-id: the sender alias or address, to
+                             disambiguate colliding ids
   -h, --help                 Print help
 
 ===== elipsis ack --help =====
@@ -329,25 +261,9 @@ Arguments:
   <MESSAGE_ID>  Message id
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
-  -h, --help            Print help
-
-===== elipsis status --help =====
-
-Show the delivery state of a sent message (queued, sent, delivered, failed,
-expired)
-
-Usage: elipsis status [OPTIONS] <MESSAGE_ID>
-
-Arguments:
-  <MESSAGE_ID>  Message id
-
-Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
-                        tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis outbox --help =====
@@ -359,11 +275,85 @@ Usage: elipsis outbox [OPTIONS]
 Options:
       --cursor <CURSOR>  Continue after this cursor (`next_cursor` of the
                          previous page)
-      --data-dir <DIR>   Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>   Data directory (identity, config, database, socket,
                          tokens) [env: ELIPSIS_HOME=]
-      --json             Print machine-readable JSON instead of human text
+  -j, --json             Print machine-readable JSON instead of human text
       --limit <N>        Maximum records (default 50, maximum 200)
   -h, --help             Print help
+
+===== elipsis identity --help =====
+
+Show (default), export, import, rotate, or revoke the identity (daemon must be
+stopped for all but `show`)
+
+Usage: elipsis identity [OPTIONS] [COMMAND]
+
+Commands:
+  show        Print the public identity (address, certificate, or
+              `--revocation`). Never prints secrets
+  export      Write a passphrase-encrypted (age) export of the identity
+  import      Restore an exported identity into a data directory that has none
+  rotate-kem  Add a new encryption subkey (with an expiry); the address stays
+              the same
+  revoke      Revoke this identity (the primary key): irreversible for this
+              address
+  help        Print this message or the help of the given subcommand(s)
+
+Options:
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: ELIPSIS_HOME=]
+  -j, --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help
+
+===== elipsis contact --help =====
+
+Manage contacts (verified peer records)
+
+Usage: elipsis contact [OPTIONS] <COMMAND>
+
+Commands:
+  add     Add a contact from its public OpenPGP certificate, or merge an update
+          into a known one
+  list    List contacts
+  trust   Change the trust decision of a contact (by alias or `an2...` address)
+  revoke  Import an identity revocation (a revoked certificate) obtained out of
+          band
+  remove  Delete a contact (by alias or `an2...` address; already queued
+          messages are still sent)
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: ELIPSIS_HOME=]
+  -j, --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help
+
+===== elipsis mcp --help =====
+
+Serve MCP over stdio as a thin client of the running daemon.
+
+Exposes 15 tools and `elipsis://inbox` resource subscriptions. stdout carries
+only MCP protocol frames. If the daemon is not running the server still starts
+and every tool returns an `unavailable` error saying how to start it. For
+loopback Streamable HTTP MCP, enable `[mcp_http]` in `elipsis.toml`.
+
+Usage: elipsis mcp [OPTIONS]
+
+Options:
+  -d, --data-dir <DIR>
+          Data directory (identity, config, database, socket, tokens)
+          
+          [env: ELIPSIS_HOME=]
+
+      --embedded
+          Run the daemon inside this process instead (holds the data-directory
+          lock: only one such process, and no `elipsis serve` at the same time)
+
+  -j, --json
+          Print machine-readable JSON instead of human text
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 ===== elipsis trigger --help =====
 
@@ -380,26 +370,41 @@ Commands:
   help    Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis events --help =====
 
-Follow the host-integration event stream
+Stream host-integration events (`message.received`, `trigger.matched`) as they
+are persisted.
 
-Usage: elipsis events [OPTIONS] <COMMAND>
+Events carry references, never message text. Delivery is at-least-once:
+de-duplicate on `event_id`. Press Ctrl-C to stop.
 
-Commands:
-  tail  Stream events (message.received, trigger.matched) as they are persisted
-  help  Print this message or the help of the given subcommand(s)
+Usage: elipsis events [OPTIONS]
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
-                        tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
-  -h, --help            Print help
+  -d, --data-dir <DIR>
+          Data directory (identity, config, database, socket, tokens)
+          
+          [env: ELIPSIS_HOME=]
+
+      --since <CURSOR>
+          Replay events after this cursor first
+
+      --all
+          Replay every retained event first
+
+  -j, --json
+          Print machine-readable JSON instead of human text
+
+      --ack
+          Acknowledge each event after printing it
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 ===== elipsis discovery --help =====
 
@@ -422,33 +427,16 @@ Commands:
   help       Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
 
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
 
   -h, --help
           Print help (see a summary with '-h')
-
-===== elipsis network --help =====
-
-Network and queue status
-
-Usage: elipsis network [OPTIONS] <COMMAND>
-
-Commands:
-  status  Mode, connected peers, isolation state, queue health and
-          daemon/webhook counters
-  help    Print this message or the help of the given subcommand(s)
-
-Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
-                        tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
-  -h, --help            Print help
 
 ===== elipsis doctor --help =====
 
@@ -456,17 +444,13 @@ Check permissions, config, encryption subkey, node reachability, peer allowlist,
 isolation, backend/config drift, local inbox database, relay Store sync and
 clock.
 
-Prints an actionable line per check; exits 7 if any check fails. Also reports
-the replay guard (after a store rollback, an unknown store history or an
-identity import) and whether the identity is revoked.
-
-Exit 0 means no check failed; warnings and skipped checks can still mean
-messaging is unavailable. For readiness (supervisors, scripts) use `--ready`.
+Prints an actionable line per check; exits 7 if any check fails. For readiness
+(supervisors, scripts) use `--ready`.
 
 Usage: elipsis doctor [OPTIONS]
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
@@ -478,7 +462,7 @@ Options:
           identity is revoked, or a required check was skipped. Output is
           unchanged
 
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
 
       --wait <SECONDS>
@@ -488,9 +472,7 @@ Options:
       --accept-rollback
           Accept a detected store rollback / unknown history / import so the
           next start does not hold older messages, and release the held ones.
-          Requires the daemon to be stopped. Messages that were received and
-          acknowledged before the rollback cannot be recovered, and frames
-          replayed from before the rollback are accepted again within their TTL
+          Requires the daemon to be stopped
 
   -h, --help
           Print help (see a summary with '-h')
@@ -503,32 +485,35 @@ print Docker nwaku configuration
 Usage: elipsis relay [OPTIONS] <COMMAND>
 
 Commands:
-  print-config  Print the verified private flag set and docker-compose snippets
-                for a relay/store node and a client node
   serve         Run a standalone pure-Rust Waku v2 Relay + Store v3 server in
                 the foreground (zero Docker)
   keygen        Generate a fresh 32-byte secp256k1 node key and print its
                 deterministic libp2p peer ID
+  print-config  Print the verified private flag set and docker-compose snippets
+                for a Docker `nwaku` relay/store node and client node
   help          Print this message or the help of the given subcommand(s)
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis identity show --help =====
 
-Print the public identity (address, contact record). Never prints secrets
+Print the public identity (address, certificate, or `--revocation`). Never
+prints secrets
 
 Usage: elipsis identity show [OPTIONS]
 
 Options:
       --cert-only       Print only the raw public OpenPGP certificate (useful
                         for redirecting to a .cert file)
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
+      --revocation      Print the revocation document (revoked certificate) of a
+                        revoked identity
   -h, --help            Print help
 
 ===== elipsis identity export --help =====
@@ -538,11 +523,11 @@ Write a passphrase-encrypted (age) export of the identity
 Usage: elipsis identity export [OPTIONS] --out <FILE>
 
 Options:
-      --data-dir <DIR>          Data directory (identity, config, database,
+  -d, --data-dir <DIR>          Data directory (identity, config, database,
                                 socket, tokens) [env: ELIPSIS_HOME=]
       --out <FILE>              Output file (created with mode 0600; never
                                 overwritten)
-      --json                    Print machine-readable JSON instead of human
+  -j, --json                    Print machine-readable JSON instead of human
                                 text
       --passphrase-file <FILE>  Read the passphrase from this file (mode 0600)
                                 instead of prompting
@@ -555,60 +540,39 @@ Restore an exported identity into a data directory that has none
 Usage: elipsis identity import [OPTIONS] --in <FILE>
 
 Options:
-      --data-dir <DIR>          Data directory (identity, config, database,
+  -d, --data-dir <DIR>          Data directory (identity, config, database,
                                 socket, tokens) [env: ELIPSIS_HOME=]
       --in <FILE>               Export file written by `identity export`
-      --json                    Print machine-readable JSON instead of human
+  -j, --json                    Print machine-readable JSON instead of human
                                 text
       --passphrase-file <FILE>  Read the passphrase from this file (mode 0600)
                                 instead of prompting
-      --node-url <URL>          REST URL of your local Logos Delivery node for
-                                the new config [default: http://127.0.0.1:8645]
       --peer <MULTIADDR>        Static peer multiaddr for the new config
                                 (repeatable)
       --public-relay            Your own relay is reached over a public IP or
                                 DNS name (writes audited public mode)
-      --native                  Use the embedded pure-Rust libp2p Waku v2
-                                transport (`backend = "native"`, no Docker
-                                sidecar)
+      --node-url <URL>          Use an external Logos Delivery (`nwaku`) sidecar
+                                node at this REST URL (`backend = "logos_rest"`)
+                                instead of the default embedded pure-Rust
+                                `native` transport
       --no-replay-guard         Do NOT start the new store in replay-guard mode.
-                                A new data directory has no dedupe history, so
-                                by default messages created before the first
-                                start are held (not delivered) until max_ttl +
-                                clock_skew has passed or `doctor
-                                --accept-rollback` is run. With this flag,
-                                frames captured before the import can be
-                                accepted again within their TTL. To keep the
-                                history, copy elipsis.db and elipsis.generation
-                                (daemon stopped) instead
+                                To keep dedupe history, copy elipsis.db and
+                                elipsis.generation (daemon stopped) instead
   -h, --help                    Print help
 
 ===== elipsis identity rotate-kem --help =====
 
 Add a new encryption subkey (with an expiry); the address stays the same.
 
-The previous subkey is retired (a standard subkey revocation, "key retired") and
-keeps decrypting until the retention window ends. At the next `elipsis serve`
-the new public certificate is sent to every Trusted contact as a
-`contact.update` (they merge it) and their pending messages to you are re-sealed
-to the new subkey. With --revoke-previous every earlier subkey is revoked as
-compromised and its secret key destroyed at once: messages already sealed to it
-are lost unless re-sealed by their senders. There is no forward secrecy against
-a later compromise of a subkey you still hold.
-
-Revoked subkeys are kept in the certificate (with their revocation) until they
-expire, so the certificate grows; the cap is 8192 bytes, about 21 revoking
-rotations per subkey validity period (default 365 days). A rotation that would
-exceed it is refused and changes nothing: wait for old subkeys to expire, rotate
-without --revoke-previous less often, or create a new identity.
---revoke-previous also destroys the secrets of earlier retained (merely retired)
-subkeys. A certificate above about 5 KiB can no longer be advertised
-(discovery).
+The previous subkey is retired and keeps decrypting until the retention window
+ends. With --revoke-previous every earlier subkey is revoked as compromised and
+its secret key destroyed immediately. There is no forward secrecy against a
+later compromise of a subkey you still hold.
 
 Usage: elipsis identity rotate-kem [OPTIONS]
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
@@ -616,7 +580,7 @@ Options:
       --expires-in-days <DAYS>
           Lifetime of the new encryption subkey in days (default 365)
 
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
 
       --keep-hours <HOURS>
@@ -634,18 +598,15 @@ Options:
 
 Revoke this identity (the primary key): irreversible for this address.
 
-Creates a standard OpenPGP key revocation, writes it next to the identity (as
-the revoked public certificate) and marks the local identity revoked: the daemon
-then sends nothing except the revocation notice, which it delivers to every
-Trusted contact at the next start. Reaches only contacts that are reachable
-within the TTL/retry limits or that receive the document out of band (`identity
-show-revocation`). There is no global revocation list; a thief of the primary
-secret key can also issue a revocation (denial of service only).
+Creates a standard OpenPGP key revocation, writes it next to the identity and
+marks the local identity revoked: the daemon then sends nothing except this
+notice to Trusted contacts. Print it out of band with `identity show
+--revocation`.
 
 Usage: elipsis identity revoke [OPTIONS] --reason <TEXT>
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
@@ -653,55 +614,23 @@ Options:
       --reason <TEXT>
           Why (1-256 bytes, no control characters); shown to contacts
 
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
 
   -h, --help
           Print help (see a summary with '-h')
 
-===== elipsis identity show-revocation --help =====
-
-Print the revocation document (the revoked certificate) of a revoked identity
-
-Usage: elipsis identity show-revocation [OPTIONS]
-
-Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
-                        tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
-  -h, --help            Print help
-
 ===== elipsis identity migrate --help =====
 
-Migrate a data directory written by the retired HPKE + Ed25519 format (`an1`).
-
-Explicit and never automatic (`serve` refuses an old data directory and names
-this command). Generates a fresh OpenPGP identity (the old key is not reused; an
-`an1` address cannot become an `an2` address), moves the old identity file aside
-as `identity.json.legacy-v1`, keeps the inbox history and the dedupe state,
-lists every pending old-format outbound message and marks it failed (re-send it
-after adding the recipient's new certificate), and keeps old contacts as
-unverified legacy entries (not contacts: `an1` addresses are refused as
-recipients) until each contact's NEW certificate is added; nothing links it to
-the legacy entry, so verify the new address out of band and add it with `contact
-add --expect <new address>` (without --expect it is added untrusted). The
-retired identity file keeps the OLD SECRET KEYS on disk; the command prints its
-path and a warning, delete it once you no longer need it. Prints the new
-address. Requires the daemon to be stopped.
+Migrate a data directory written by the retired HPKE + Ed25519 format (`an1`)
 
 Usage: elipsis identity migrate [OPTIONS]
 
 Options:
-      --data-dir <DIR>
-          Data directory (identity, config, database, socket, tokens)
-          
-          [env: ELIPSIS_HOME=]
-
-      --json
-          Print machine-readable JSON instead of human text
-
-  -h, --help
-          Print help (see a summary with '-h')
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: ELIPSIS_HOME=]
+  -j, --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help
 
 ===== elipsis contact add --help =====
 
@@ -709,14 +638,8 @@ Add a contact from its public OpenPGP certificate, or merge an update into a
 known one.
 
 First contact pins the certificate's fingerprint: pass --expect with the address
-obtained out of band (a peer exports its certificate with `identity show
---cert-only` and its address with `identity show --json`). Without --expect the
-contact is added as untrusted (a warning says how to verify and raise trust) and
---trust trusted is refused. An update for a known address is merged into the
-stored certificate (new subkeys, expiry, revocations); it never replaces it.
-Adding a known untrusted contact again with a matching --expect raises it to
-trusted (the output says so); a blocked contact is never raised and without
---expect trust never changes.
+obtained out of band. Without --expect the contact is added as untrusted and
+--trust trusted is refused.
 
 Usage: elipsis contact add [OPTIONS] <RECORD>
 
@@ -726,7 +649,7 @@ Arguments:
           file, or `-` for stdin
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
@@ -736,9 +659,10 @@ Options:
           of band)
 
       --alias <ALIAS>
-          Local nickname
+          Local nickname (can be used instead of the full address in `send`,
+          `contact`, and `trigger`)
 
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
 
       --trust <TRUST>
@@ -756,97 +680,57 @@ List contacts
 Usage: elipsis contact list [OPTIONS]
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis contact trust --help =====
 
-Change the trust decision of a contact
+Change the trust decision of a contact (by alias or `an2...` address)
 
-Usage: elipsis contact trust [OPTIONS] <ADDRESS> <LEVEL>
+Usage: elipsis contact trust [OPTIONS] <CONTACT> <LEVEL>
 
 Arguments:
-  <ADDRESS>  Contact address
+  <CONTACT>  Contact alias or `an2...` address
   <LEVEL>    New trust level [possible values: trusted, untrusted, blocked]
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis contact remove --help =====
 
-Delete a contact (already queued messages are still sent)
+Delete a contact (by alias or `an2...` address; already queued messages are
+still sent)
 
-Usage: elipsis contact remove [OPTIONS] <ADDRESS>
+Usage: elipsis contact remove [OPTIONS] <CONTACT>
 
 Arguments:
-  <ADDRESS>  Contact address
+  <CONTACT>  Contact alias or `an2...` address
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis contact revoke --help =====
 
-Import an identity revocation (a revoked certificate) obtained out of band.
-
-The contact (if any) becomes blocked, sends to it are refused, pending messages
-to it fail, and it cannot be re-trusted or re-added.
+Import an identity revocation (a revoked certificate) obtained out of band
 
 Usage: elipsis contact revoke [OPTIONS] <DOCUMENT>
 
 Arguments:
-  <DOCUMENT>
-          The revocation document, `@FILE` to read it from a file, or `-` for
-          stdin
+  <DOCUMENT>  The revocation document, `@FILE` to read it from a file, or `-`
+              for stdin
 
 Options:
-      --data-dir <DIR>
-          Data directory (identity, config, database, socket, tokens)
-          
-          [env: ELIPSIS_HOME=]
-
-      --json
-          Print machine-readable JSON instead of human text
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-===== elipsis quarantine list --help =====
-
-List quarantined messages (oldest first, one page at a time)
-
-Usage: elipsis quarantine list [OPTIONS]
-
-Options:
-      --data-dir <DIR>   Data directory (identity, config, database, socket,
-                         tokens) [env: ELIPSIS_HOME=]
-      --limit <N>        Maximum records (default 50, maximum 200; a page is
-                         also capped at 8 MiB)
-      --cursor <CURSOR>  Continue after this cursor (`next_cursor` of the
-                         previous page)
-      --json             Print machine-readable JSON instead of human text
-  -h, --help             Print help
-
-===== elipsis quarantine release --help =====
-
-Move a quarantined message into the inbox (its sender must be trusted by now)
-
-Usage: elipsis quarantine release [OPTIONS] <MESSAGE_ID>
-
-Arguments:
-  <MESSAGE_ID>  Message id
-
-Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis trigger create --help =====
@@ -856,15 +740,16 @@ Create a trigger (needs policy.auto_trigger = true and an allowlisted session)
 Usage: elipsis trigger create [OPTIONS] --target-session <SESSION>
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens) [env:
           ELIPSIS_HOME=]
       --target-session <SESSION>
           Opaque host session reference; must be in triggers.allowed_sessions
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
-      --sender <ADDRESS>
-          Match only this authenticated sender (must be a trusted contact)
+      --sender <CONTACT>
+          Match only this authenticated sender alias or `an2...` address (must
+          be a trusted contact)
       --type <TYPE>
           Match only this message type (message, task.request, task.result)
       --conversation <ID>
@@ -889,9 +774,9 @@ Usage: elipsis trigger list [OPTIONS]
 
 Options:
       --all             Include consumed, expired and deleted triggers
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis trigger delete --help =====
@@ -904,35 +789,35 @@ Arguments:
   <TRIGGER_ID>  Trigger id
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis discovery advertise --help =====
 
 Publish (or replace) this agent's signed capability advertisement on a topic.
 
-The advertisement is PLAINTEXT and PUBLIC within the relay (address,
-capabilities, display name, contact record, timing). It is re-published by the
-daemon until it expires or is withdrawn.
+The advertisement is PLAINTEXT and PUBLIC within the relay. If only one topic is
+configured in `discovery.topics`, `--topic` may be omitted.
 
-Usage: elipsis discovery advertise [OPTIONS] --topic <TOPIC> --capability <NAME[:DESCRIPTION]>
+Usage: elipsis discovery advertise [OPTIONS] --capability <NAME[:DESCRIPTION]>
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
 
       --topic <TOPIC>
-          Discovery topic name (must be listed in discovery.topics)
+          Discovery topic name (optional when exactly one topic is configured in
+          `discovery.topics`)
 
       --capability <NAME[:DESCRIPTION]>
           A capability as NAME or NAME:DESCRIPTION (repeatable; name is a-z 0-9
           . _ -)
 
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
 
       --display-name <NAME>
@@ -948,13 +833,14 @@ Options:
 
 Stop advertising on a topic (idempotent)
 
-Usage: elipsis discovery withdraw [OPTIONS] --topic <TOPIC>
+Usage: elipsis discovery withdraw [OPTIONS]
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --topic <TOPIC>   Discovery topic name
-      --json            Print machine-readable JSON instead of human text
+      --topic <TOPIC>   Discovery topic name (optional when exactly one topic is
+                        configured in `discovery.topics`)
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
 ===== elipsis discovery list --help =====
@@ -963,21 +849,22 @@ List advertisements received on a topic (untrusted claims; adds no contact).
 
 Use --json to get each candidate's contact_record for `contact add --expect`.
 
-Usage: elipsis discovery list [OPTIONS] --topic <TOPIC>
+Usage: elipsis discovery list [OPTIONS]
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
 
       --topic <TOPIC>
-          Discovery topic name
+          Discovery topic name (optional when exactly one topic is configured in
+          `discovery.topics`)
 
       --capability <NAME>
           Only agents advertising a capability with exactly this name
 
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
 
       --limit <N>
@@ -985,80 +872,6 @@ Options:
 
       --cursor <CURSOR>
           Continue after this cursor
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-===== elipsis events tail --help =====
-
-Stream events (message.received, trigger.matched) as they are persisted.
-
-Events carry references, never message text. Delivery is at-least-once:
-de-duplicate on event_id. Press Ctrl-C to stop.
-
-Usage: elipsis events tail [OPTIONS]
-
-Options:
-      --data-dir <DIR>
-          Data directory (identity, config, database, socket, tokens)
-          
-          [env: ELIPSIS_HOME=]
-
-      --since <CURSOR>
-          Replay events after this cursor first
-
-      --all
-          Replay every retained event first
-
-      --json
-          Print machine-readable JSON instead of human text
-
-      --ack
-          Acknowledge each event after printing it
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-===== elipsis network status --help =====
-
-Mode, connected peers, isolation state, queue health and daemon/webhook counters
-
-Usage: elipsis network status [OPTIONS]
-
-Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
-                        tokens) [env: ELIPSIS_HOME=]
-      --verbose         Include peer ids
-      --json            Print machine-readable JSON instead of human text
-  -h, --help            Print help
-
-===== elipsis relay print-config --help =====
-
-Print the verified private flag set and docker-compose snippets for a
-relay/store node and a client node.
-
-Also prints the Tailscale variant, clearly marked UNTESTED.
-
-Usage: elipsis relay print-config [OPTIONS]
-
-Options:
-      --data-dir <DIR>
-          Data directory (identity, config, database, socket, tokens)
-          
-          [env: ELIPSIS_HOME=]
-
-      --ip <IP>
-          The relay node's IP address (its --nat=extip and the address in the
-          clients' static peer)
-
-      --json
-          Print machine-readable JSON instead of human text
-
-      --peer-id <PEER_ID>
-          The relay node's libp2p peer id (printed by its log and GET /info)
-
-      --client-ip <IP>
-          The client node's own IP address (its --nat=extip)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -1076,7 +889,7 @@ is passed. Stop with Ctrl-C or SIGTERM.
 Usage: elipsis relay serve [OPTIONS]
 
 Options:
-      --data-dir <DIR>
+  -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
           [env: ELIPSIS_HOME=]
@@ -1086,7 +899,7 @@ Options:
           `/tcp/0` for an ephemeral port or append `/ws` behind a TLS proxy
           (rejects `/wss`)
 
-      --json
+  -j, --json
           Print machine-readable JSON instead of human text
 
       --relay-dir <DIR>
@@ -1137,7 +950,38 @@ peer ID
 Usage: elipsis relay keygen [OPTIONS]
 
 Options:
-      --data-dir <DIR>  Data directory (identity, config, database, socket,
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
-      --json            Print machine-readable JSON instead of human text
+  -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
+
+===== elipsis relay print-config --help =====
+
+Print the verified private flag set and docker-compose snippets for a Docker
+`nwaku` relay/store node and client node.
+
+Also prints the Tailscale variant, clearly marked UNTESTED.
+
+Usage: elipsis relay print-config [OPTIONS]
+
+Options:
+  -d, --data-dir <DIR>
+          Data directory (identity, config, database, socket, tokens)
+          
+          [env: ELIPSIS_HOME=]
+
+      --ip <IP>
+          The relay node's IP address (its --nat=extip and the address in the
+          clients' static peer)
+
+  -j, --json
+          Print machine-readable JSON instead of human text
+
+      --peer-id <PEER_ID>
+          The relay node's libp2p peer id (printed by its log and GET /info)
+
+      --client-ip <IP>
+          The client node's own IP address (its --nat=extip)
+
+  -h, --help
+          Print help (see a summary with '-h')

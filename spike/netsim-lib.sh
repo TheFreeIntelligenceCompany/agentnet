@@ -78,7 +78,7 @@ new_agent() {
   anj "$n" identity show | jq -r .inbox_topic > "$WORK/$n.topic"
   log "agent $n: $(addr_of "$n") node=$url inbox_topic=$(cat "$WORK/$n.topic")"
 }
-net_ready() { anj "$1" network status 2>/dev/null | jq -e '.network.ready==true' >/dev/null; }
+net_ready() { anj "$1" status 2>/dev/null | jq -e '.network.ready==true' >/dev/null; }
 start_daemon() { # NAME [nowait]; sets STARTUP_MS
   local n=$1 t0; t0=$(now_ms)
   RUST_LOG=info "$BIN" --data-dir "$WORK/$n" serve >/dev/null 2>>"$WORK/$n.stderr" &

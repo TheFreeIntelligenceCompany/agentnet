@@ -55,7 +55,7 @@ counted a stale flow). Per-check results:
 | 1.handshakes | PASS | non-zero latest handshake on all three (`evidence/wg-show-initial.txt`) |
 | 1.nodes_connected | PASS | A's and B's node each list only R, as `/ip4/10.66.0.1/tcp/60000`; R lists A and B at their overlay addresses 10.66.0.2 / .3 |
 | 1.firewall | PASS | rules in `evidence/firewall-r-initial.txt` |
-| 2.serve, 2.contacts, 2.netstatus | PASS | `doctor` exit 0; `network status`: private, ready, one peer = R |
+| 2.serve, 2.contacts, 2.netstatus | PASS | `doctor` exit 0; `status`: private, ready, one peer = R |
 | 2.cli_send, 2.inbox_auth, 2.reply | PASS | first A->B message delivered with receipt after 562 / 546 ms; sender authenticated at B; B->A reply delivered |
 | 2.mcp | PASS | MCP `send_message`, negotiated 2026-07-28; B notified after 153 / 38 ms; A status `delivered` at +391 / +297 ms |
 | 2.bench (20 each way, 400 ms pacing) | PASS | A->B 20/20, p50/p95/p99 = 391/518/608 and 375/487/500 ms; B->A 20/20, 406/533/615 and 401/509/524 ms; 0 duplicate rows, 0 duplicate events |
@@ -201,7 +201,7 @@ the full exchange).
    Clients: `--staticnode=/ip4/<relay 100.x>/tcp/60000/p2p/<id>` and `elipsis init --node-url http://127.0.0.1:8645 --peer /ip4/<relay 100.x>/tcp/60000/p2p/<id>`
    (private mode accepts 100.64.0.0/10).
 4. What a real run must show (none shown here): `nc -vz <relay 100.x> 60000` fails from an untagged tailnet node and from the public internet,
-   succeeds from a tagged client; `elipsis doctor` all `[ok]`; `network status --verbose` lists exactly the relay; an exchange between two
+   succeeds from a tagged client; `elipsis doctor` all `[ok]`; `status --verbose` lists exactly the relay; an exchange between two
    clients on different hosts reaches `delivered`; `tcpdump -i <physical iface>` on a client shows only WireGuard/DERP/STUN traffic and
    coordination-server HTTPS, nothing to 1.1.1.1 or other peers; the unguarded-overlay-prefix finding above does not apply the same way
    (Tailscale installs its own routes and firewall marks) but should be checked; DERP-relayed versus direct path should be recorded

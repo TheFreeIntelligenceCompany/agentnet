@@ -153,11 +153,7 @@ fn spawn_relay(bin: &Path) -> (ChildGuard, String, f64) {
 }
 
 fn init_agent(bin: &Path, dir: &Path, relay_maddr: &str, poll_ms: u64) -> (String, String) {
-    let out = run_cli(
-        bin,
-        dir,
-        &["--json", "init", "--native", "--peer", relay_maddr],
-    );
+    let out = run_cli(bin, dir, &["--json", "init", "--peer", relay_maddr]);
     let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
     let addr = v["address"].as_str().unwrap().to_owned();
     let cert = v["contact_record"].as_str().unwrap().to_owned();
