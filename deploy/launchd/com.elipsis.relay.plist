@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  macOS launchd plist for a standalone Elipsis pure-Rust Waku v2 Relay + Store v3 server.
+
+  Before loading:
+    1. Adjust the elipsis binary path if installed via Homebrew on Apple Silicon
+       (/opt/homebrew/bin/elipsis instead of /usr/local/bin/elipsis).
+    2. Create the relay directory (mode 0700) and log directory.
+    3. If listening on a non-loopback address, replace /ip4/127.0.0.1/tcp/60000
+       and add allow-peer entries (fail-closed; never enable open mode on an
+       internet-exposed host without firewall/TLS edge controls). See docs/releasing.md.
+    4. Validate with: plutil -lint com.elipsis.relay.plist
+    5. Load (LaunchAgent):
+         cp deploy/launchd/com.elipsis.relay.plist ~/Library/LaunchAgents/
+         launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.elipsis.relay.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.elipsis.relay</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/elipsis</string>
+    <string>relay</string>
+    <string>serve</string>
+    <string>--relay-dir</string>
+    <string>/usr/local/var/elipsis-relay</string>
+    <string>--listen</string>
+    <string>/ip4/127.0.0.1/tcp/60000</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>RUST_LOG</key>
+    <string>info</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>Umask</key>
+  <integer>63</integer>
+
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+
+  <key>HardResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+
+  <key>StandardOutPath</key>
+  <string>/usr/local/var/log/elipsis-relay.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/usr/local/var/log/elipsis-relay.err.log</string>
+</dict>
+</plist>

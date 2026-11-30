@@ -1,0 +1,61 @@
+# Hardened systemd unit for a standalone Elipsis pure-Rust Waku v2 Relay + Store v3 server.
+#
+# Install:
+#   sudo useradd --system --home-dir /var/lib/elipsis-relay --shell /usr/sbin/nologin elipsis
+#   sudo install -d -o elipsis -g elipsis -m 0700 /var/lib/elipsis-relay
+#   sudo install -m 0644 deploy/systemd/elipsis-relay.service /etc/systemd/system/elipsis-relay.service
+#   # Edit --listen and replace REPLACE_WITH_AGENT_PEER_ID with your agent peer ID(s):
+#   sudo systemctl edit --full elipsis-relay.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now elipsis-relay.service
+#
+# WARNING:
+#   Non-loopback listeners fail closed unless `--allow-peer` (recommended) or `--open` is passed.
+#   NEVER pass `--open` on an internet-exposed host without external firewall or TLS edge controls.
+
+[Unit]
+Description=Elipsis Pure-Rust Waku v2 Relay and Store v3 Server
+Documentation=https://github.com/TheFreeIntelligenceCompany/elipsis
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=elipsis
+Group=elipsis
+StateDirectory=elipsis-relay
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/elipsis-relay
+Environment=RUST_LOG=info
+
+# Replace REPLACE_WITH_AGENT_PEER_ID with your agent's libp2p peer ID (repeat --allow-peer per agent).
+# Bind --listen to a private/WireGuard/Tailscale IP when possible.
+ExecStart=/usr/local/bin/elipsis relay serve \
+  --relay-dir /var/lib/elipsis-relay \
+  --listen /ip4/0.0.0.0/tcp/60000 \
+  --allow-peer REPLACE_WITH_AGENT_PEER_ID
+
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30
+LimitNOFILE=65536
+UMask=0077
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ReadWritePaths=/var/lib/elipsis-relay
+
+[Install]
+WantedBy=multi-user.target
