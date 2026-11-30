@@ -436,7 +436,7 @@ try:
 
     tools_a = mcp_a.request("tools/list", {})["tools"]
     tools_b = mcp_b.request("tools/list", {})["tools"]
-    assert len(tools_a) == 15 and len(tools_b) == 15
+    assert len(tools_a) == 21 and len(tools_b) == 21
     resources_a = [r["uri"] for r in mcp_a.request("resources/list", {})["resources"]]
     templates_a = [
         t["uriTemplate"]

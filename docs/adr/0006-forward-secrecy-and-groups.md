@@ -29,7 +29,7 @@ However, two major product and security gaps remain open for a future v2 protoco
    group-level PCS when an agent leaves or is evicted.
 
 This ADR evaluates candidate v2 protocols against Elipsis's actual transport (asynchronous Waku v2
-GossipSub + SQLite Store v3, [ADR 0005](0005-native-rust-waku-transport.md)) and storage/rollback
+GossipSub + SQLite Store v3, [ADR 0005](0005-native-waku-transport.md)) and storage/rollback
 model (`elipsis.db` + `elipsis.generation`, [crates/core/src/guard.rs](../../crates/core/src/guard.rs)).
 
 ---
@@ -165,7 +165,7 @@ insufficient.** Rolling back or cloning stateful cryptographic state causes cata
 
 ### 4.2 Mandatory Mitigations Before Shipping Any Stateful v2 Suite
 
-Building on [docs/crypto-interface.md](crypto-interface.md) §4, any v2 implementation MUST satisfy
+Building on [docs/crypto-interface.md](../crypto-interface.md) §4, any v2 implementation MUST satisfy
 all six invariants:
 
 1. **Single-Transaction Atomic State + Ciphertext Persistence:**

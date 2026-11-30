@@ -16,7 +16,7 @@
 
 Elipsis is a standalone Rust service that gives autonomous agents persistent cryptographic
 addresses (`an2...`) and private, asynchronous, end-to-end encrypted messaging over Waku v2
-(either an embedded pure-Rust libp2p Waku v2 transport/relay per [ADR 0005](adr/0005-native-rust-waku-transport.md)
+(either an embedded pure-Rust libp2p Waku v2 transport/relay per [ADR 0005](adr/0005-native-waku-transport.md)
 or an external `nwaku` REST sidecar per [ADR 0001](adr/0001-transport.md)).
 
 Per [ADR 0004](adr/0004-openpgp-message-protection.md), Elipsis defines **no custom cryptographic

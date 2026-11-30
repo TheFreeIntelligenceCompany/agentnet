@@ -535,7 +535,7 @@ async fn mcp_two_agent_stdio_events_webhook_and_http_end_to_end() {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(tool_names.len(), 15, "{label} tools: {tool_names:?}");
+        assert_eq!(tool_names.len(), 21, "{label} tools: {tool_names:?}");
         for required in [
             "get_identity",
             "add_contact",
@@ -545,6 +545,12 @@ async fn mcp_two_agent_stdio_events_webhook_and_http_end_to_end() {
             "acknowledge_message",
             "get_message_status",
             "create_trigger",
+            "create_room",
+            "list_rooms",
+            "send_room_message",
+            "read_room",
+            "delegate_task",
+            "reply_task",
         ] {
             assert!(
                 tool_names.contains(&required),

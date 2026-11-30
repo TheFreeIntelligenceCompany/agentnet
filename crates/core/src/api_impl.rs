@@ -1379,7 +1379,11 @@ impl AgentApi for Node {
                             let label = st.map_or("completed", TaskStatus::as_str).to_owned();
                             (label, Some(rid), Some(text), Some(rat))
                         }
-                        None => ("pending".to_owned(), None, None, None),
+                        None => match state_from_db(&state) {
+                            DeliveryState::Failed => ("failed".to_owned(), None, None, None),
+                            DeliveryState::Expired => ("expired".to_owned(), None, None, None),
+                            _ => ("pending".to_owned(), None, None, None),
+                        },
                     };
                     tasks.push(TaskSummary {
                         direction: Direction::Outbound,

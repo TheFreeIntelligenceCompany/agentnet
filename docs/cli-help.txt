@@ -38,6 +38,10 @@ Commands:
   identity   Show (default), export, import, rotate, or revoke the identity
              (daemon must be stopped for all but `show`)
   contact    Manage contacts (verified peer records)
+  room       Manage pairwise-encrypted rooms (O(N) fan-out over individual
+             OpenPGP messages)
+  task       Delegate tasks (`task.request`), reply with results
+             (`task.result`), and list correlated tasks
   mcp        Serve MCP over stdio as a thin client of the running daemon
   trigger    Manage triggers: durable predicates that turn matching inbound
              messages into events
@@ -81,7 +85,7 @@ QUICKSTART (ZERO DOCKER, NATIVE RUST WAKU V2):
 
 COMMAND GROUPS:
   Setup & daemon:       init, serve, stop, doctor, status
-  Messaging:            send, inbox, ack, outbox
+  Messaging:            send, inbox, ack, outbox, room, task
   Identity & contacts:  identity, contact
   Automation & MCP:     mcp, trigger, events, discovery
   Relay:                relay
@@ -281,6 +285,52 @@ Options:
       --limit <N>        Maximum records (default 50, maximum 200)
   -h, --help             Print help
 
+===== elipsis room --help =====
+
+Manage pairwise-encrypted rooms (O(N) fan-out over individual OpenPGP messages)
+
+Usage: elipsis room [OPTIONS] <COMMAND>
+
+Commands:
+  create         Create a local pairwise-encrypted room
+  list           List local rooms
+  add-member     Add one or more contacts (by alias or `an2...` address) to a
+                 room
+  remove-member  Remove one or more contacts (by alias or `an2...` address) from
+                 a room
+  send           Send a pairwise-encrypted message to every trusted member of a
+                 room
+  read           Read the unified chronological timeline for a room
+                 (`conversation_id = room:<room_id>`)
+  help           Print this message or the help of the given subcommand(s)
+
+Options:
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: ELIPSIS_HOME=]
+  -j, --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help
+
+===== elipsis task --help =====
+
+Delegate tasks (`task.request`), reply with results (`task.result`), and list
+correlated tasks
+
+Usage: elipsis task [OPTIONS] <COMMAND>
+
+Commands:
+  send   Delegate a task (`task.request`) to a contact (by alias or `an2...`
+         address)
+  reply  Reply to an inbound `task.request` with a correlated `task.result`
+  list   List correlated inbound and outbound tasks (`task.request` /
+         `task.result`)
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: ELIPSIS_HOME=]
+  -j, --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help
+
 ===== elipsis identity --help =====
 
 Show (default), export, import, rotate, or revoke the identity (daemon must be
@@ -289,7 +339,7 @@ stopped for all but `show`)
 Usage: elipsis identity [OPTIONS] [COMMAND]
 
 Commands:
-  show        Print the public identity (address, certificate, or
+  show        Print the public identity (address, certificate, `--invite`, or
               `--revocation`). Never prints secrets
   export      Write a passphrase-encrypted (age) export of the identity
   import      Restore an exported identity into a data directory that has none
@@ -312,8 +362,9 @@ Manage contacts (verified peer records)
 Usage: elipsis contact [OPTIONS] <COMMAND>
 
 Commands:
-  add     Add a contact from its public OpenPGP certificate, or merge an update
-          into a known one
+  add     Add a contact from its public OpenPGP certificate or
+          `elipsis://contact/...` invite URI, or merge an update into a known
+          one
   list    List contacts
   trust   Change the trust decision of a contact (by alias or `an2...` address)
   revoke  Import an identity revocation (a revoked certificate) obtained out of
@@ -332,7 +383,7 @@ Options:
 
 Serve MCP over stdio as a thin client of the running daemon.
 
-Exposes 15 tools and `elipsis://inbox` resource subscriptions. stdout carries
+Exposes 21 tools and `elipsis://inbox` resource subscriptions. stdout carries
 only MCP protocol frames. If the daemon is not running the server still starts
 and every tool returns an `unavailable` error saying how to start it. For
 loopback Streamable HTTP MCP, enable `[mcp_http]` in `elipsis.toml`.
@@ -499,10 +550,171 @@ Options:
   -j, --json            Print machine-readable JSON instead of human text
   -h, --help            Print help
 
+===== elipsis room create --help =====
+
+Create a local pairwise-encrypted room
+
+Usage: elipsis room create [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  Display name for the room (1-64 characters)
+
+Options:
+  -d, --data-dir <DIR>    Data directory (identity, config, database, socket,
+                          tokens) [env: ELIPSIS_HOME=]
+      --id <ROOM_ID>      Optional explicit room_id slug
+                          (`[a-z0-9][a-z0-9_-]{0,63}`; default: generated
+                          UUIDv4)
+  -j, --json              Print machine-readable JSON instead of human text
+      --member <CONTACT>  Remote member contact alias or `an2...` address
+                          (repeatable)
+  -h, --help              Print help
+
+===== elipsis room list --help =====
+
+List local rooms
+
+Usage: elipsis room list [OPTIONS]
+
+Options:
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: ELIPSIS_HOME=]
+  -j, --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help
+
+===== elipsis room add-member --help =====
+
+Add one or more contacts (by alias or `an2...` address) to a room
+
+Usage: elipsis room add-member [OPTIONS] <ROOM_ID> <CONTACT>...
+
+Arguments:
+  <ROOM_ID>     Room identifier
+  <CONTACT>...  Contact alias(es) or `an2...` address(es) to add
+
+Options:
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: ELIPSIS_HOME=]
+  -j, --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help
+
+===== elipsis room remove-member --help =====
+
+Remove one or more contacts (by alias or `an2...` address) from a room
+
+Usage: elipsis room remove-member [OPTIONS] <ROOM_ID> <CONTACT>...
+
+Arguments:
+  <ROOM_ID>     Room identifier
+  <CONTACT>...  Contact alias(es) or `an2...` address(es) to remove
+
+Options:
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: ELIPSIS_HOME=]
+  -j, --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help
+
+===== elipsis room send --help =====
+
+Send a pairwise-encrypted message to every trusted member of a room
+
+Usage: elipsis room send [OPTIONS] <ROOM_ID> <BODY>
+
+Arguments:
+  <ROOM_ID>  Room identifier
+  <BODY>     Message body (UTF-8; `-` reads from stdin)
+
+Options:
+  -d, --data-dir <DIR>    Data directory (identity, config, database, socket,
+                          tokens) [env: ELIPSIS_HOME=]
+      --wait [<SECONDS>]  Wait up to SECONDS (default 30) for ALL member
+                          receipts to reach `delivered`
+  -j, --json              Print machine-readable JSON instead of human text
+      --ttl <SECONDS>     Time to live in seconds
+  -h, --help              Print help
+
+===== elipsis room read --help =====
+
+Read the unified chronological timeline for a room (`conversation_id =
+room:<room_id>`)
+
+Usage: elipsis room read [OPTIONS] <ROOM_ID>
+
+Arguments:
+  <ROOM_ID>  Room identifier
+
+Options:
+      --cursor <CURSOR>  Continue after this cursor (`next_cursor` of the
+                         previous page)
+  -d, --data-dir <DIR>   Data directory (identity, config, database, socket,
+                         tokens) [env: ELIPSIS_HOME=]
+  -j, --json             Print machine-readable JSON instead of human text
+      --limit <N>        Maximum entries (default 50, maximum 200)
+  -h, --help             Print help
+
+===== elipsis task send --help =====
+
+Delegate a task (`task.request`) to a contact (by alias or `an2...` address)
+
+Usage: elipsis task send [OPTIONS] <RECIPIENT> <BODY>
+
+Arguments:
+  <RECIPIENT>  Recipient contact alias or `an2...` address
+  <BODY>       Task payload body (UTF-8, untrusted data; `-` reads from stdin)
+
+Options:
+  -d, --data-dir <DIR>
+          Data directory (identity, config, database, socket, tokens) [env:
+          ELIPSIS_HOME=]
+      --wait-result [<SECONDS>]
+          Wait up to SECONDS (default 30) for a correlated `task.result` reply
+          from the recipient
+      --conversation <ID>
+          Optional conversation id
+  -j, --json
+          Print machine-readable JSON instead of human text
+      --ttl <SECONDS>
+          Time to live in seconds
+      --idempotency-key <KEY>
+          Optional idempotency key
+  -h, --help
+          Print help
+
+===== elipsis task reply --help =====
+
+Reply to an inbound `task.request` with a correlated `task.result`
+
+Usage: elipsis task reply [OPTIONS] <REQUEST_MESSAGE_ID> <BODY>
+
+Arguments:
+  <REQUEST_MESSAGE_ID>  `message_id` of the received `task.request` in the inbox
+  <BODY>                Result body text (UTF-8; `-` reads from stdin)
+
+Options:
+  -d, --data-dir <DIR>   Data directory (identity, config, database, socket,
+                         tokens) [env: ELIPSIS_HOME=]
+      --status <STATUS>  Task outcome status (`ok` or `error`, default `ok`)
+                         [default: ok] [possible values: ok, error]
+  -j, --json             Print machine-readable JSON instead of human text
+      --ttl <SECONDS>    Time to live in seconds
+  -h, --help             Print help
+
+===== elipsis task list --help =====
+
+List correlated inbound and outbound tasks (`task.request` / `task.result`)
+
+Usage: elipsis task list [OPTIONS]
+
+Options:
+  -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
+                        tokens) [env: ELIPSIS_HOME=]
+  -j, --json            Print machine-readable JSON instead of human text
+  -h, --help            Print help
+
 ===== elipsis identity show --help =====
 
-Print the public identity (address, certificate, or `--revocation`). Never
-prints secrets
+Print the public identity (address, certificate, `--invite`, or `--revocation`).
+Never prints secrets
 
 Usage: elipsis identity show [OPTIONS]
 
@@ -511,6 +723,8 @@ Options:
                         for redirecting to a .cert file)
   -d, --data-dir <DIR>  Data directory (identity, config, database, socket,
                         tokens) [env: ELIPSIS_HOME=]
+      --invite          Print the shareable `elipsis://contact/...` invite URI
+                        and short human verification code
   -j, --json            Print machine-readable JSON instead of human text
       --revocation      Print the revocation document (revoked certificate) of a
                         revoked identity
@@ -634,19 +848,20 @@ Options:
 
 ===== elipsis contact add --help =====
 
-Add a contact from its public OpenPGP certificate, or merge an update into a
-known one.
+Add a contact from its public OpenPGP certificate or `elipsis://contact/...`
+invite URI, or merge an update into a known one.
 
 First contact pins the certificate's fingerprint: pass --expect with the address
-obtained out of band. Without --expect the contact is added as untrusted and
---trust trusted is refused.
+or --verify-code with the 12-character verification code obtained out of band.
+Without --expect or --verify-code the contact is added as untrusted and --trust
+trusted is refused.
 
 Usage: elipsis contact add [OPTIONS] <RECORD>
 
 Arguments:
   <RECORD>
-          The certificate (base64url or ASCII armor), `@FILE` to read it from a
-          file, or `-` for stdin
+          The certificate (base64url or ASCII armor), `elipsis://contact/...`
+          invite URI, `@FILE` to read from a file, or `-` for stdin
 
 Options:
   -d, --data-dir <DIR>
@@ -658,15 +873,20 @@ Options:
           Require the certificate to be for exactly this address (obtained out
           of band)
 
-      --alias <ALIAS>
-          Local nickname (can be used instead of the full address in `send`,
-          `contact`, and `trigger`)
-
   -j, --json
           Print machine-readable JSON instead of human text
 
+      --verify-code <CODE>
+          Require the certificate's address to match this 12-char verification
+          code (e.g. XXXX-XXXX-XXXX) obtained out of band
+
+      --alias <ALIAS>
+          Local nickname (can be used instead of the full address in `send`,
+          `contact`, `room`, `task`, and `trigger`)
+
       --trust <TRUST>
-          Trust decision (default: trusted with --expect, untrusted without it)
+          Trust decision (default: trusted with --expect or --verify-code,
+          untrusted without either)
           
           [possible values: trusted, untrusted, blocked]
 
@@ -938,6 +1158,15 @@ Options:
           Maximum stored frames (default 100000)
           
           [default: 100000]
+
+      --metrics-listen <HOST:PORT>
+          Optional HTTP `/healthz` + Prometheus `/metrics` bind address (e.g.
+          `127.0.0.1:9100` or `127.0.0.1:0`; off by default; non-loopback
+          refused unless `--metrics-allow-non-loopback` is set)
+
+      --metrics-allow-non-loopback
+          Explicitly allow `--metrics-listen` to bind a non-loopback address
+          (metrics/health endpoints have no authentication)
 
   -h, --help
           Print help (see a summary with '-h')
