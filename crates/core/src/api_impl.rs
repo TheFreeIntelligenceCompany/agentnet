@@ -1,21 +1,35 @@
 //! `impl AgentApi for Node` and the inherent administration methods.
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use rusqlite::{params, OptionalExtension, Row};
 use tokio::sync::broadcast;
 
 use crate::api::{
+    encode_task_result_body, is_valid_room_id, parse_task_result_body, room_conversation_id,
     AcknowledgeResponse, AddContactRequest, AdvertInfo, AdvertiseRequest, AgentApi, ApiError,
-    ApiResult, ChangeHint, ContactInfo, ConversationEntry, ConversationPage, CreateTriggerRequest,
-    DeleteTriggerResponse, Direction, DiscoverPage, DiscoverRequest, ErrorCode, EventPage,
+    ApiResult, ChangeHint, ContactInfo, ConversationEntry, ConversationPage, CreateRoomRequest,
+    CreateTriggerRequest, DelegateTaskRequest, DelegateTaskResponse, DeleteTriggerResponse,
+    DeliveryState, Direction, DiscoverPage, DiscoverRequest, ErrorCode, EventPage,
     GetMessageRequest, IdentityInfo, InboxRecord, MessageStatus, NetworkStatus, OutboxPage,
-    OutboxRecord, PageRequest, QueueHealth, ReadInboxRequest, ReadInboxResponse, ReplayGuardInfo,
-    SendMessageRequest, SendMessageResponse, TriggerInfo, Trust, WithdrawInfo,
-    MAX_QUARANTINE_PAGE_BYTES,
+    OutboxRecord, PageRequest, QueueHealth, ReadInboxRequest, ReadInboxResponse, ReadRoomRequest,
+    ReplayGuardInfo, ReplyTaskRequest, RoomInfo, RoomMemberSend, RoomSendResponse,
+    SendMessageRequest, SendMessageResponse, SendRoomMessageRequest, TaskStatus, TaskSummary,
+    TriggerInfo, Trust, UpdateRoomMembersRequest, WithdrawInfo, MAX_QUARANTINE_PAGE_BYTES,
+    MAX_ROOM_MEMBERS, MAX_ROOM_NAME_LEN, MESSAGE_TYPE_ROOM_MESSAGE,
+};
+use crate::crypto::envelope::{
+    new_message_id, MESSAGE_TYPE_TASK_REQUEST, MESSAGE_TYPE_TASK_RESULT,
 };
 use crate::crypto::{Address, Envelope, VerifiedContact};
 use crate::cursor::{decode_conv, decode_seq, encode_conv, encode_seq, CursorKind};
+use crate::error::SealError;
+use crate::invite::{
+    encode_invite_uri, is_invite_uri, parse_and_verify_invite_uri, verification_code,
+};
 use crate::node::{state_from_db, trust_from_db, trust_to_db, Node};
+use crate::send::OutboxInsert;
 use crate::store::{kv_get, StoreError};
 use crate::triggers::clamp_limit;
 
@@ -71,13 +85,18 @@ fn count(c: &rusqlite::Connection, sql: &str, p: impl rusqlite::Params) -> Resul
 impl Node {
     /// Public identity information (same as `get_identity`).
     pub fn identity_info(&self) -> IdentityInfo {
+        let contact_record = self.identity.contact_record().to_document();
+        let invite_uri = encode_invite_uri(&self.own_str, &contact_record);
+        let verification_code = verification_code(&self.own_str);
         IdentityInfo {
             agent_id: self.own_str.clone(),
-            contact_record: self.identity.contact_record().to_document(),
+            contact_record,
             inbox_topic: self.topic.to_string(),
             created_at: self.identity.created_at(),
             kem_expires_at: self.identity.kem_expires_at(),
             revoked: self.local_revocation.is_some(),
+            invite_uri,
+            verification_code,
         }
     }
 
@@ -496,8 +515,15 @@ impl AgentApi for Node {
     /// never changes.
     async fn add_contact(&self, req: AddContactRequest) -> ApiResult<ContactInfo> {
         let now = self.now();
-        let vc = VerifiedContact::parse_and_verify(&req.contact_record, now)
-            .map_err(|e| ApiError::invalid(format!("invalid contact certificate: {e}")))?;
+        let trimmed = req.contact_record.trim();
+        let vc = if is_invite_uri(trimmed) {
+            parse_and_verify_invite_uri(trimmed, now)
+                .map_err(|e| ApiError::invalid(e.to_string()))?
+                .1
+        } else {
+            VerifiedContact::parse_and_verify(&req.contact_record, now)
+                .map_err(|e| ApiError::invalid(format!("invalid contact certificate: {e}")))?
+        };
         if let Some(exp) = &req.expected_address {
             if *exp != vc.address.to_string() {
                 return Err(ApiError::invalid(format!(
@@ -640,10 +666,12 @@ impl AgentApi for Node {
                 }
             }
             if old.is_none() && !verified && trust == Trust::Untrusted {
+                let code = verification_code(&addr.to_string());
                 info.warning = Some(format!(
                     "added as untrusted: the certificate was not bound to an address verified out of band. \
-                     Verify that {addr} is the address you were given over a separate channel, then raise the trust \
-                     level (`elipsis contact trust {addr} trusted`) or add the certificate again with `--expect {addr}` / expected_address"
+                     Verify that {addr} (verification code {code}) matches what you received over a separate channel, \
+                     then raise the trust level (`elipsis contact trust {addr} trusted`) or add the certificate again \
+                     with `--expect {addr}` / `--verify-code {code}` / expected_address"
                 ));
             }
             Ok(AddTx::Ok {
@@ -910,7 +938,575 @@ impl AgentApi for Node {
         self.discover_impl(req)
     }
 
+    async fn create_room(&self, req: CreateRoomRequest) -> ApiResult<RoomInfo> {
+        validate_room_name(&req.name)?;
+        let room_id = match req.room_id {
+            Some(id) => {
+                if !is_valid_room_id(&id) {
+                    return Err(ApiError::invalid(
+                        "room_id must match [a-z0-9][a-z0-9_-]{0,63}",
+                    ));
+                }
+                id
+            }
+            None => new_message_id()
+                .map_err(|_| ApiError::internal("random number generator failed"))?,
+        };
+        let members = self.validate_room_members(&req.members)?;
+        let now = self.now();
+        self.store
+            .tx(|tx| {
+                let exists: bool = tx
+                    .query_row("SELECT 1 FROM rooms WHERE room_id = ?1", [&room_id], |_| {
+                        Ok(())
+                    })
+                    .optional()?
+                    .is_some();
+                if exists {
+                    return Err(ApiError::new(
+                        ErrorCode::Conflict,
+                        format!("room {room_id:?} already exists"),
+                    )
+                    .into());
+                }
+                tx.execute(
+                    "INSERT INTO rooms (room_id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![room_id, req.name, now, now],
+                )?;
+                for m in &members {
+                    tx.execute(
+                        "INSERT INTO room_members (room_id, agent_id, added_at) VALUES (?1, ?2, ?3)",
+                        params![room_id, m, now],
+                    )?;
+                }
+                Ok(RoomInfo {
+                    room_id: room_id.clone(),
+                    name: req.name.clone(),
+                    created_at: now,
+                    members: members.into_iter().collect(),
+                })
+            })
+            .map_err(|e| e.to_api())
+    }
+
+    async fn list_rooms(&self) -> ApiResult<Vec<RoomInfo>> {
+        self.store
+            .read(|c| {
+                let mut st = c.prepare(
+                    "SELECT room_id, name, created_at FROM rooms ORDER BY created_at, room_id",
+                )?;
+                let rooms: Vec<(String, String, i64)> = st
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                    .collect::<Result<_, _>>()?;
+                let mut out = Vec::with_capacity(rooms.len());
+                for (room_id, name, created_at) in rooms {
+                    let members = load_room_members(c, &room_id)?;
+                    out.push(RoomInfo {
+                        room_id,
+                        name,
+                        created_at,
+                        members,
+                    });
+                }
+                Ok(out)
+            })
+            .map_err(|e| e.to_api())
+    }
+
+    async fn update_room_members(&self, req: UpdateRoomMembersRequest) -> ApiResult<RoomInfo> {
+        if !is_valid_room_id(&req.room_id) {
+            return Err(ApiError::invalid(
+                "room_id must match [a-z0-9][a-z0-9_-]{0,63}",
+            ));
+        }
+        let to_add = self.validate_room_members(&req.add)?;
+        let mut to_remove = BTreeSet::new();
+        for m in &req.remove {
+            let addr: Address = m
+                .parse()
+                .map_err(|_| ApiError::invalid(format!("invalid member address: {m}")))?;
+            to_remove.insert(addr.to_string());
+        }
+        let now = self.now();
+        self.store
+            .tx(|tx| {
+                let row: Option<(String, i64)> = tx
+                    .query_row(
+                        "SELECT name, created_at FROM rooms WHERE room_id = ?1",
+                        [&req.room_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((name, created_at)) = row else {
+                    return Err(ApiError::not_found(format!("no such room: {}", req.room_id)).into());
+                };
+                for m in &to_remove {
+                    tx.execute(
+                        "DELETE FROM room_members WHERE room_id = ?1 AND agent_id = ?2",
+                        params![req.room_id, m],
+                    )?;
+                }
+                for m in &to_add {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO room_members (room_id, agent_id, added_at) VALUES (?1, ?2, ?3)",
+                        params![req.room_id, m, now],
+                    )?;
+                }
+                let members = load_room_members(tx, &req.room_id)?;
+                if members.len() > MAX_ROOM_MEMBERS {
+                    return Err(ApiError::invalid(format!(
+                        "room cannot exceed {MAX_ROOM_MEMBERS} members"
+                    ))
+                    .into());
+                }
+                tx.execute(
+                    "UPDATE rooms SET updated_at = ?2 WHERE room_id = ?1",
+                    params![req.room_id, now],
+                )?;
+                Ok(RoomInfo {
+                    room_id: req.room_id.clone(),
+                    name,
+                    created_at,
+                    members,
+                })
+            })
+            .map_err(|e| e.to_api())
+    }
+
+    async fn send_room_message(&self, req: SendRoomMessageRequest) -> ApiResult<RoomSendResponse> {
+        if self.local_revocation.is_some() {
+            return Err(ApiError::policy(
+                "this identity has been revoked; it can only deliver its revocation notice",
+            ));
+        }
+        if !is_valid_room_id(&req.room_id) {
+            return Err(ApiError::invalid(
+                "room_id must match [a-z0-9][a-z0-9_-]{0,63}",
+            ));
+        }
+        let d = &self.config.delivery;
+        if req.body.len() > d.max_body_bytes {
+            return Err(ApiError::new(
+                ErrorCode::TooLarge,
+                format!(
+                    "body is {} bytes; the maximum is {}",
+                    req.body.len(),
+                    d.max_body_bytes
+                ),
+            ));
+        }
+        let ttl_s = match req.ttl_seconds {
+            Some(0) => return Err(ApiError::invalid("ttl_seconds must be greater than zero")),
+            Some(t) => t.min(d.max_ttl_s),
+            None => d.default_ttl_s,
+        };
+        let ttl_ms = i64::try_from(ttl_s.saturating_mul(1000)).unwrap_or(i64::MAX);
+        let conv_id = room_conversation_id(&req.room_id);
+        let now = self.now();
+
+        let resp = self
+            .store
+            .tx(|tx| {
+                let exists: bool = tx
+                    .query_row(
+                        "SELECT 1 FROM rooms WHERE room_id = ?1",
+                        [&req.room_id],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                if !exists {
+                    return Err(
+                        ApiError::not_found(format!("no such room: {}", req.room_id)).into(),
+                    );
+                }
+                let members = load_room_members(tx, &req.room_id)?;
+                if members.is_empty() {
+                    return Err(ApiError::invalid(
+                        "room has no members; add at least one trusted contact first",
+                    )
+                    .into());
+                }
+                let pending: i64 = tx.query_row(
+                    "SELECT COUNT(*) FROM outbox WHERE is_ack = 0 AND hidden = 0 AND state IN ('queued','sent')",
+                    [],
+                    |r| r.get(0),
+                )?;
+                let pending_u64 = u64::try_from(pending).unwrap_or(u64::MAX);
+                if pending_u64.saturating_add(members.len() as u64) > d.max_outbox_pending {
+                    return Err(ApiError::unavailable(
+                        "outbox does not have room for all room fan-out messages; try again later",
+                    )
+                    .into());
+                }
+
+                // Validate EVERY member is a live, Trusted contact before queueing anything.
+                let mut contacts = Vec::with_capacity(members.len());
+                for m in &members {
+                    let addr: Address = m
+                        .parse()
+                        .map_err(|_| StoreError::Corrupt("stored room member address"))?;
+                    let row = self.load_contact(tx, &addr)?.ok_or_else(|| {
+                        ApiError::policy(format!(
+                            "room member {m} is not a known contact; add and trust them first"
+                        ))
+                    })?;
+                    if row.revoked {
+                        return Err(ApiError::policy(format!(
+                            "room member {m} has a revoked identity; remove them from the room"
+                        ))
+                        .into());
+                    }
+                    if row.trust != Trust::Trusted {
+                        return Err(ApiError::policy(format!(
+                            "room member {m} is {} (not trusted); all room members must be trusted contacts",
+                            trust_to_db(row.trust)
+                        ))
+                        .into());
+                    }
+                    if row.contact.is_kem_expired(now) {
+                        return Err(ApiError::invalid(format!(
+                            "room member {m} has no usable encryption subkey; import a fresh certificate"
+                        ))
+                        .into());
+                    }
+                    contacts.push(row);
+                }
+
+                // Seal and enqueue one pairwise OpenPGP message per member.
+                let mut deliveries = Vec::with_capacity(contacts.len());
+                for row in &contacts {
+                    let mut env = Envelope::new(
+                        self.own,
+                        row.contact.address,
+                        MESSAGE_TYPE_ROOM_MESSAGE,
+                        req.body.clone(),
+                        now,
+                        ttl_ms,
+                    )
+                    .map_err(|_| ApiError::internal("random number generator failed"))?;
+                    env.conversation_id = Some(conv_id.clone());
+                    env.validate()
+                        .map_err(|f| ApiError::invalid(format!("invalid field: {f}")))?;
+                    let frame = self
+                        .protection
+                        .seal(&self.identity, &row.contact, &env, now, self.max_frame_len)
+                        .map_err(|e| match e {
+                            SealError::TooLarge {
+                                max_body_len_hint, ..
+                            } => ApiError::new(
+                                ErrorCode::TooLarge,
+                                format!(
+                                    "message does not fit in one frame; at most about {max_body_len_hint} bytes of body fit"
+                                ),
+                            ),
+                            SealError::RecipientKemExpired => ApiError::invalid(
+                                "a room member has no usable encryption subkey; import a fresh certificate",
+                            ),
+                            SealError::RecipientRevoked => ApiError::policy(
+                                "a room member's certificate has a revoked primary key",
+                            ),
+                            SealError::RecipientExpired => ApiError::invalid(
+                                "a room member's certificate has expired; import a fresh certificate",
+                            ),
+                            SealError::InvalidField(f) => {
+                                ApiError::invalid(format!("invalid field: {f}"))
+                            }
+                            _ => ApiError::internal("could not seal room message"),
+                        })?;
+                    self.insert_outbox_row(
+                        tx,
+                        &OutboxInsert {
+                            env: &env,
+                            topic: &row.contact.inbox_topic().to_string(),
+                            frame: &frame,
+                            is_ack: false,
+                            hidden: false,
+                            idempotency_key: None,
+                            delay_ms: 0,
+                            kem_until: row.contact.kem_expires_at,
+                        },
+                        now,
+                    )?;
+                    deliveries.push(RoomMemberSend {
+                        recipient: row.contact.address.to_string(),
+                        message_id: env.message_id,
+                        status: DeliveryState::Queued,
+                        expires_at: env.expires_at,
+                    });
+                }
+
+                Ok(RoomSendResponse {
+                    room_id: req.room_id.clone(),
+                    conversation_id: conv_id.clone(),
+                    deliveries,
+                })
+            })
+            .map_err(|e| e.to_api())?;
+
+        self.metrics
+            .add("outbox.queued", resp.deliveries.len() as u64);
+        self.hint(ChangeHint::Outbox);
+        self.hint(ChangeHint::Conversation {
+            conversation_id: resp.conversation_id.clone(),
+        });
+        self.send_nudge.notify_one();
+        Ok(resp)
+    }
+
+    async fn read_room(&self, req: ReadRoomRequest) -> ApiResult<ConversationPage> {
+        if !is_valid_room_id(&req.room_id) {
+            return Err(ApiError::invalid(
+                "room_id must match [a-z0-9][a-z0-9_-]{0,63}",
+            ));
+        }
+        self.read_conversation(
+            room_conversation_id(&req.room_id),
+            PageRequest {
+                cursor: req.cursor,
+                limit: req.limit,
+            },
+        )
+        .await
+    }
+
+    async fn delegate_task(&self, req: DelegateTaskRequest) -> ApiResult<DelegateTaskResponse> {
+        let existing_corr = if let Some(k) = &req.idempotency_key {
+            self.store
+                .read(|c| {
+                    Ok(c.query_row(
+                        "SELECT correlation_id FROM outbox WHERE idempotency_key = ?1",
+                        [k],
+                        |r| r.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten())
+                })
+                .map_err(|e| e.to_api())?
+        } else {
+            None
+        };
+        let correlation_id = match existing_corr {
+            Some(c) => c,
+            None => new_message_id()
+                .map_err(|_| ApiError::internal("random number generator failed"))?,
+        };
+        let resp = self.send_message_impl(SendMessageRequest {
+            recipient: req.recipient,
+            body: req.body,
+            message_type: Some(MESSAGE_TYPE_TASK_REQUEST.to_owned()),
+            conversation_id: req.conversation_id,
+            correlation_id: Some(correlation_id.clone()),
+            ttl_seconds: req.ttl_seconds,
+            idempotency_key: req.idempotency_key,
+        })?;
+        Ok(DelegateTaskResponse {
+            message_id: resp.message_id,
+            correlation_id,
+            conversation_id: resp.conversation_id,
+            state: resp.status,
+            expires_at: resp.expires_at,
+            deduplicated: resp.deduplicated,
+        })
+    }
+
+    async fn reply_task(&self, req: ReplyTaskRequest) -> ApiResult<SendMessageResponse> {
+        let orig = self
+            .get_message(GetMessageRequest {
+                message_id: req.request_message_id,
+                sender: None,
+            })
+            .await?;
+        if orig.message_type != MESSAGE_TYPE_TASK_REQUEST {
+            return Err(ApiError::invalid(format!(
+                "message {} has type {:?}, expected {:?}",
+                orig.message_id, orig.message_type, MESSAGE_TYPE_TASK_REQUEST
+            )));
+        }
+        let status = req.status.unwrap_or(TaskStatus::Ok);
+        let encoded_body = encode_task_result_body(status, &req.body);
+        let correlation_id = orig.correlation_id.unwrap_or(orig.message_id);
+        self.send_message_impl(SendMessageRequest {
+            recipient: orig.sender,
+            body: encoded_body,
+            message_type: Some(MESSAGE_TYPE_TASK_RESULT.to_owned()),
+            conversation_id: orig.conversation_id,
+            correlation_id: Some(correlation_id),
+            ttl_seconds: req.ttl_seconds,
+            idempotency_key: None,
+        })
+    }
+
+    async fn list_tasks(&self) -> ApiResult<Vec<TaskSummary>> {
+        self.store
+            .read(|c| {
+                let mut tasks = Vec::new();
+                // Outbound task requests paired with inbound task.result from the same peer.
+                let mut out_st = c.prepare(
+                    "SELECT message_id, recipient, conversation_id, correlation_id, body, created_at, state
+                     FROM outbox
+                     WHERE type = ?1 AND is_ack = 0 AND hidden = 0
+                     ORDER BY seq DESC LIMIT 200",
+                )?;
+                let out_rows = out_st
+                    .query_map([MESSAGE_TYPE_TASK_REQUEST], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, i64>(5)?,
+                            r.get::<_, String>(6)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (msg_id, rcpt, conv_id, corr_opt, body, created_at, state) in out_rows {
+                    let corr = corr_opt.unwrap_or_else(|| msg_id.clone());
+                    let res: Option<(String, String, i64)> = c
+                        .query_row(
+                            "SELECT message_id, body, received_at FROM inbox
+                             WHERE type = ?1 AND quarantined = 0 AND sender = ?2
+                               AND (correlation_id = ?3 OR correlation_id = ?4)
+                             ORDER BY seq DESC LIMIT 1",
+                            params![MESSAGE_TYPE_TASK_RESULT, rcpt, corr, msg_id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?;
+                    let (task_status, result_message_id, result_body, result_at) = match res {
+                        Some((rid, rbody, rat)) => {
+                            let (st, text) = parse_task_result_body(&rbody);
+                            let label = st.map_or("completed", TaskStatus::as_str).to_owned();
+                            (label, Some(rid), Some(text), Some(rat))
+                        }
+                        None => ("pending".to_owned(), None, None, None),
+                    };
+                    tasks.push(TaskSummary {
+                        direction: Direction::Outbound,
+                        request_message_id: msg_id,
+                        correlation_id: corr,
+                        conversation_id: conv_id,
+                        peer: rcpt,
+                        request_body: body,
+                        request_created_at: created_at,
+                        request_delivery_state: Some(state_from_db(&state)),
+                        task_status,
+                        result_message_id,
+                        result_body,
+                        result_at,
+                    });
+                }
+
+                // Inbound task requests paired with outbound task.result sent to the same peer.
+                let mut in_st = c.prepare(
+                    "SELECT message_id, sender, conversation_id, correlation_id, body, received_at
+                     FROM inbox
+                     WHERE type = ?1 AND quarantined = 0
+                     ORDER BY seq DESC LIMIT 200",
+                )?;
+                let in_rows = in_st
+                    .query_map([MESSAGE_TYPE_TASK_REQUEST], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, i64>(5)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                for (msg_id, sender, conv_id, corr_opt, body, received_at) in in_rows {
+                    let corr = corr_opt.unwrap_or_else(|| msg_id.clone());
+                    let res: Option<(String, String, i64)> = c
+                        .query_row(
+                            "SELECT message_id, body, created_at FROM outbox
+                             WHERE type = ?1 AND is_ack = 0 AND hidden = 0 AND recipient = ?2
+                               AND (correlation_id = ?3 OR correlation_id = ?4)
+                             ORDER BY seq DESC LIMIT 1",
+                            params![MESSAGE_TYPE_TASK_RESULT, sender, corr, msg_id],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()?;
+                    let (task_status, result_message_id, result_body, result_at) = match res {
+                        Some((rid, rbody, rat)) => {
+                            let (st, text) = parse_task_result_body(&rbody);
+                            let label = st.map_or("completed", TaskStatus::as_str).to_owned();
+                            (label, Some(rid), Some(text), Some(rat))
+                        }
+                        None => ("pending".to_owned(), None, None, None),
+                    };
+                    tasks.push(TaskSummary {
+                        direction: Direction::Inbound,
+                        request_message_id: msg_id,
+                        correlation_id: corr,
+                        conversation_id: conv_id,
+                        peer: sender,
+                        request_body: body,
+                        request_created_at: received_at,
+                        request_delivery_state: None,
+                        task_status,
+                        result_message_id,
+                        result_body,
+                        result_at,
+                    });
+                }
+
+                tasks.sort_by(|a, b| {
+                    b.request_created_at
+                        .cmp(&a.request_created_at)
+                        .then_with(|| a.request_message_id.cmp(&b.request_message_id))
+                });
+                Ok(tasks)
+            })
+            .map_err(|e| e.to_api())
+    }
+
     fn changes(&self) -> broadcast::Receiver<ChangeHint> {
         self.changes.subscribe()
+    }
+}
+
+fn validate_room_name(name: &str) -> ApiResult<()> {
+    let n = name.chars().count();
+    if n == 0 || n > MAX_ROOM_NAME_LEN || name.chars().any(char::is_control) {
+        return Err(ApiError::invalid(format!(
+            "room name must be 1..={MAX_ROOM_NAME_LEN} characters without control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn load_room_members(c: &rusqlite::Connection, room_id: &str) -> Result<Vec<String>, StoreError> {
+    let mut st =
+        c.prepare("SELECT agent_id FROM room_members WHERE room_id = ?1 ORDER BY agent_id")?;
+    let rows = st.query_map([room_id], |r| r.get(0))?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r?);
+    }
+    Ok(out)
+}
+
+impl Node {
+    fn validate_room_members(&self, raw: &[String]) -> ApiResult<BTreeSet<String>> {
+        let mut set = BTreeSet::new();
+        for m in raw {
+            let addr: Address = m
+                .parse()
+                .map_err(|_| ApiError::invalid(format!("invalid member address: {m}")))?;
+            if addr == self.own {
+                return Err(ApiError::invalid(
+                    "cannot add this agent's own address as a room member",
+                ));
+            }
+            set.insert(addr.to_string());
+        }
+        if set.len() > MAX_ROOM_MEMBERS {
+            return Err(ApiError::invalid(format!(
+                "room cannot exceed {MAX_ROOM_MEMBERS} members"
+            )));
+        }
+        Ok(set)
     }
 }

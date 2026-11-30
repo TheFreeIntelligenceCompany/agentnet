@@ -410,6 +410,12 @@ pub struct IdentityOutput {
     pub created_at: i64,
     /// Expiry of the current encryption subkey, Unix milliseconds, if it has one.
     pub kem_expires_at: Option<i64>,
+    /// Shareable invite URI (`elipsis://contact/<agent_id>?cert=...`).
+    #[serde(default)]
+    pub invite_uri: String,
+    /// Short deterministic human verification code (`XXXX-XXXX-XXXX`, 60 bits of SHA-256 of `agent_id`).
+    #[serde(default)]
+    pub verification_code: String,
 }
 
 impl From<core::IdentityInfo> for IdentityOutput {
@@ -420,6 +426,8 @@ impl From<core::IdentityInfo> for IdentityOutput {
             inbox_topic: i.inbox_topic,
             created_at: i.created_at,
             kem_expires_at: i.kem_expires_at,
+            invite_uri: i.invite_uri,
+            verification_code: i.verification_code,
         }
     }
 }
@@ -952,6 +960,206 @@ impl From<core::ConversationPage> for ConversationPageOutput {
                 .collect(),
             next_cursor: p.next_cursor,
             has_more: p.has_more,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ rooms & task delegation
+
+/// JSON Schema pattern for room slugs (`[a-z0-9][a-z0-9_-]{0,63}`).
+pub const ROOM_ID_PATTERN: &str = "^[a-z0-9][a-z0-9_-]{0,63}$";
+
+/// Outcome status for `reply_task`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatusDto {
+    /// Task succeeded.
+    Ok,
+    /// Task failed with an error payload.
+    Error,
+}
+
+impl From<TaskStatusDto> for core::TaskStatus {
+    fn from(s: TaskStatusDto) -> Self {
+        match s {
+            TaskStatusDto::Ok => Self::Ok,
+            TaskStatusDto::Error => Self::Error,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRoomInput {
+    /// Human-readable room name, 1 to 64 characters without control characters.
+    #[schemars(length(min = 1, max = 64))]
+    pub name: String,
+    /// Optional explicit room slug (`[a-z0-9][a-z0-9_-]{0,63}`, 1 to 64 characters).
+    /// Omit to generate a random UUIDv4 room_id.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 64), regex(pattern = ROOM_ID_PATTERN))]
+    pub room_id: Option<String>,
+    /// Remote member agent addresses (`an2...`), up to 64 members. All members must be
+    /// trusted contacts before sending a room message.
+    #[serde(default)]
+    #[schemars(length(max = 64))]
+    pub members: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SendRoomMessageInput {
+    /// Room identifier (`[a-z0-9][a-z0-9_-]{0,63}`) created with `create_room`.
+    #[schemars(length(min = 1, max = 64), regex(pattern = ROOM_ID_PATTERN))]
+    pub room_id: String,
+    /// Message text (UTF-8, 1 to 65536 bytes). Sent via pairwise OpenPGP encryption to
+    /// every trusted member of the room (O(N) fan-out; no shared group key).
+    #[schemars(length(min = 1, max = 65536))]
+    pub body: String,
+    /// Optional time to live in seconds, 1 to 2592000.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 2592000))]
+    pub ttl_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRoomInput {
+    /// Room identifier (`[a-z0-9][a-z0-9_-]{0,63}`). Reads conversation `room:<room_id>`.
+    #[schemars(length(min = 1, max = 64), regex(pattern = ROOM_ID_PATTERN))]
+    pub room_id: String,
+    /// Opaque cursor from a previous `next_cursor`.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 512))]
+    pub cursor: Option<String>,
+    /// Maximum entries to return, 1 to 200. Default 50.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 200))]
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DelegateTaskInput {
+    /// Recipient agent address (`an2...`). Must be a known trusted contact.
+    #[schemars(length(min = 4, max = 128), regex(pattern = ADDRESS_PATTERN))]
+    pub recipient: String,
+    /// Task request payload text (UTF-8, 1 to 65536 bytes). Delivered as untrusted data;
+    /// recipients never execute payloads automatically.
+    #[schemars(length(min = 1, max = 65536))]
+    pub body: String,
+    /// Optional conversation id (1 to 128 characters). Omit to start a fresh conversation.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 128), regex(pattern = ID_PATTERN))]
+    pub conversation_id: Option<String>,
+    /// Optional time to live in seconds, 1 to 2592000.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 2592000))]
+    pub ttl_seconds: Option<u64>,
+    /// Optional idempotency key to avoid sending duplicate task requests on retry.
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 128), regex(pattern = ID_PATTERN))]
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyTaskInput {
+    /// `message_id` of the received `task.request` message in the inbox.
+    #[schemars(length(min = 1, max = 128), regex(pattern = ID_PATTERN))]
+    pub request_message_id: String,
+    /// Task result text (UTF-8, 1 to 65536 bytes). Wrapped with `status` into a
+    /// correlated `task.result` message sent back to the requester.
+    #[schemars(length(min = 1, max = 65536))]
+    pub body: String,
+    /// Outcome status: `ok` (default) or `error`.
+    #[serde(default)]
+    pub status: Option<TaskStatusDto>,
+    /// Optional time to live in seconds, 1 to 2592000.
+    #[serde(default)]
+    #[schemars(range(min = 1, max = 2592000))]
+    pub ttl_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RoomOutput {
+    pub room_id: String,
+    pub name: String,
+    pub created_at: i64,
+    pub members: Vec<String>,
+}
+
+impl From<core::RoomInfo> for RoomOutput {
+    fn from(r: core::RoomInfo) -> Self {
+        Self {
+            room_id: r.room_id,
+            name: r.name,
+            created_at: r.created_at,
+            members: r.members,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ListRoomsOutput {
+    pub rooms: Vec<RoomOutput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RoomMemberSendOutput {
+    pub recipient: String,
+    pub message_id: String,
+    pub status: DeliveryState,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SendRoomMessageOutput {
+    pub room_id: String,
+    pub conversation_id: String,
+    /// One entry per room member (pairwise O(N) encrypted fan-out).
+    pub deliveries: Vec<RoomMemberSendOutput>,
+}
+
+impl From<core::RoomSendResponse> for SendRoomMessageOutput {
+    fn from(r: core::RoomSendResponse) -> Self {
+        Self {
+            room_id: r.room_id,
+            conversation_id: r.conversation_id,
+            deliveries: r
+                .deliveries
+                .into_iter()
+                .map(|d| RoomMemberSendOutput {
+                    recipient: d.recipient,
+                    message_id: d.message_id,
+                    status: d.status.into(),
+                    expires_at: d.expires_at,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DelegateTaskOutput {
+    pub message_id: String,
+    /// Correlation id echoed by the recipient's `task.result`.
+    pub correlation_id: String,
+    pub conversation_id: String,
+    pub state: DeliveryState,
+    pub expires_at: i64,
+    pub deduplicated: bool,
+}
+
+impl From<core::DelegateTaskResponse> for DelegateTaskOutput {
+    fn from(r: core::DelegateTaskResponse) -> Self {
+        Self {
+            message_id: r.message_id,
+            correlation_id: r.correlation_id,
+            conversation_id: r.conversation_id,
+            state: r.state.into(),
+            expires_at: r.expires_at,
+            deduplicated: r.deduplicated,
         }
     }
 }

@@ -374,6 +374,74 @@ pub fn discovered(a: &DiscoveredAgent) -> String {
     out
 }
 
+pub fn room(r: &RoomInfo) -> String {
+    let members = if r.members.is_empty() {
+        "(none)".to_owned()
+    } else {
+        r.members.join(", ")
+    };
+    format!(
+        "{} name={:?} members=[{}] created={}",
+        clean(&r.room_id),
+        clean(&r.name),
+        clean(&members),
+        time(r.created_at)
+    )
+}
+
+pub fn conversation_entry(e: &ConversationEntry) -> String {
+    let dir = match e.direction {
+        Direction::Inbound => "in ",
+        Direction::Outbound => "out",
+    };
+    let st = e
+        .state
+        .map(|s| format!(" [{}]", state(s)))
+        .unwrap_or_default();
+    let corr = e
+        .correlation_id
+        .as_deref()
+        .map(|c| format!(" corr={}", clean(c)))
+        .unwrap_or_default();
+    format!(
+        "{dir} {} peer={} {} [{}]{st}{corr}\n    {}",
+        clean(&e.message_id),
+        clean(&e.peer),
+        clean(&e.message_type),
+        time(e.created_at),
+        clean(&e.body).replace('\n', "\n    ")
+    )
+}
+
+pub fn task_summary(t: &TaskSummary) -> String {
+    let dir = match t.direction {
+        Direction::Inbound => "in ",
+        Direction::Outbound => "out",
+    };
+    let delivery = t
+        .request_delivery_state
+        .map(|s| format!(" delivery={}", state(s)))
+        .unwrap_or_default();
+    let mut out = format!(
+        "{dir} {} status={} corr={} peer={}{delivery} [{}]\n    request: {}",
+        clean(&t.request_message_id),
+        clean(&t.task_status),
+        clean(&t.correlation_id),
+        clean(&t.peer),
+        time(t.request_created_at),
+        clean(&t.request_body).replace('\n', "\n             ")
+    );
+    if let Some(res_body) = &t.result_body {
+        let rid = t.result_message_id.as_deref().unwrap_or("?");
+        out.push_str(&format!(
+            "\n    result ({}): {}",
+            clean(rid),
+            clean(res_body).replace('\n', "\n             ")
+        ));
+    }
+    out
+}
+
 #[cfg(test)]
 mod hint_tests {
     use super::*;

@@ -577,7 +577,7 @@ impl Node {
     /// Test hook: row count of one of the engine's tables.
     #[doc(hidden)]
     pub fn debug_table_count(&self, table: &str) -> u64 {
-        const TABLES: [&str; 11] = [
+        const TABLES: [&str; 13] = [
             "revocations",
             "adverts",
             "contacts",
@@ -587,6 +587,8 @@ impl Node {
             "transport_seen",
             "triggers",
             "events",
+            "rooms",
+            "room_members",
             "kv",
             "sqlite_master",
         ];

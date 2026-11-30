@@ -38,6 +38,7 @@ struct State {
     adverts: HashMap<String, (u64, Option<AdvertInfo>)>,
     /// What "other agents" advertised (all topics, filtered by `topic` on read).
     discovered: Vec<(String, DiscoveredAgent)>,
+    rooms: HashMap<String, RoomInfo>,
 }
 
 /// Topics the fake host authorizes for discovery.
@@ -218,9 +219,12 @@ impl FakeAgent {
 impl AgentApi for FakeAgent {
     async fn get_identity(&self) -> ApiResult<IdentityInfo> {
         self.check()?;
+        let contact_record = format!("record:{SELF_ADDRESS}");
         Ok(IdentityInfo {
             agent_id: SELF_ADDRESS.into(),
-            contact_record: format!("record:{SELF_ADDRESS}"),
+            invite_uri: elipsis_core::invite::encode_invite_uri(SELF_ADDRESS, &contact_record),
+            verification_code: elipsis_core::invite::verification_code(SELF_ADDRESS),
+            contact_record,
             inbox_topic: "/elipsis/1/inbox-03/proto".into(),
             created_at: 1_700_000_000_000,
             kem_expires_at: Some(1_800_000_000_000),
@@ -666,6 +670,151 @@ impl AgentApi for FakeAgent {
             next_cursor: Some(cursor(page.last().map_or(after as u64, |(i, _)| *i as u64))),
             agents: page.iter().map(|(_, a)| (*a).clone()).collect(),
         })
+    }
+
+    async fn create_room(&self, req: CreateRoomRequest) -> ApiResult<RoomInfo> {
+        self.check()?;
+        let mut s = self.st();
+        s.seq += 1;
+        let room_id = req.room_id.unwrap_or_else(|| format!("room-{}", s.seq));
+        if s.rooms.contains_key(&room_id) {
+            return Err(ApiError::new(ErrorCode::Conflict, "room already exists"));
+        }
+        let info = RoomInfo {
+            room_id: room_id.clone(),
+            name: req.name,
+            created_at: now(),
+            members: req.members,
+        };
+        s.rooms.insert(room_id, info.clone());
+        Ok(info)
+    }
+
+    async fn list_rooms(&self) -> ApiResult<Vec<RoomInfo>> {
+        self.check()?;
+        let s = self.st();
+        let mut out: Vec<RoomInfo> = s.rooms.values().cloned().collect();
+        out.sort_by(|a, b| a.room_id.cmp(&b.room_id));
+        Ok(out)
+    }
+
+    async fn update_room_members(&self, req: UpdateRoomMembersRequest) -> ApiResult<RoomInfo> {
+        self.check()?;
+        let mut s = self.st();
+        let r = s
+            .rooms
+            .get_mut(&req.room_id)
+            .ok_or_else(|| ApiError::not_found("no such room"))?;
+        r.members.retain(|m| !req.remove.contains(m));
+        for m in req.add {
+            if !r.members.contains(&m) {
+                r.members.push(m);
+            }
+        }
+        Ok(r.clone())
+    }
+
+    async fn send_room_message(&self, req: SendRoomMessageRequest) -> ApiResult<RoomSendResponse> {
+        self.check()?;
+        let room = self
+            .st()
+            .rooms
+            .get(&req.room_id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("no such room"))?;
+        let conv_id = room_conversation_id(&req.room_id);
+        let mut deliveries = Vec::new();
+        for m in &room.members {
+            let sent = self
+                .send_message(SendMessageRequest {
+                    recipient: m.clone(),
+                    body: req.body.clone(),
+                    message_type: Some(MESSAGE_TYPE_ROOM_MESSAGE.into()),
+                    conversation_id: Some(conv_id.clone()),
+                    ttl_seconds: req.ttl_seconds,
+                    ..Default::default()
+                })
+                .await?;
+            deliveries.push(RoomMemberSend {
+                recipient: m.clone(),
+                message_id: sent.message_id,
+                status: sent.status,
+                expires_at: sent.expires_at,
+            });
+        }
+        Ok(RoomSendResponse {
+            room_id: req.room_id,
+            conversation_id: conv_id,
+            deliveries,
+        })
+    }
+
+    async fn read_room(&self, req: ReadRoomRequest) -> ApiResult<ConversationPage> {
+        self.check()?;
+        self.read_conversation(
+            room_conversation_id(&req.room_id),
+            PageRequest {
+                cursor: req.cursor,
+                limit: req.limit,
+            },
+        )
+        .await
+    }
+
+    async fn delegate_task(&self, req: DelegateTaskRequest) -> ApiResult<DelegateTaskResponse> {
+        self.check()?;
+        let corr = {
+            let mut s = self.st();
+            s.seq += 1;
+            format!("corr-{}", s.seq)
+        };
+        let sent = self
+            .send_message(SendMessageRequest {
+                recipient: req.recipient,
+                body: req.body,
+                message_type: Some("task.request".into()),
+                conversation_id: req.conversation_id,
+                correlation_id: Some(corr.clone()),
+                ttl_seconds: req.ttl_seconds,
+                idempotency_key: req.idempotency_key,
+            })
+            .await?;
+        Ok(DelegateTaskResponse {
+            message_id: sent.message_id,
+            correlation_id: corr,
+            conversation_id: sent.conversation_id,
+            state: sent.status,
+            expires_at: sent.expires_at,
+            deduplicated: sent.deduplicated,
+        })
+    }
+
+    async fn reply_task(&self, req: ReplyTaskRequest) -> ApiResult<SendMessageResponse> {
+        self.check()?;
+        let orig = self
+            .get_message(GetMessageRequest {
+                message_id: req.request_message_id,
+                sender: None,
+            })
+            .await?;
+        let status = req.status.unwrap_or(TaskStatus::Ok);
+        let body = encode_task_result_body(status, &req.body);
+        let corr = orig.correlation_id.unwrap_or(orig.message_id);
+        self.send_message(SendMessageRequest {
+            recipient: orig.sender,
+            body,
+            message_type: Some("task.result".into()),
+            conversation_id: orig.conversation_id,
+            correlation_id: Some(corr),
+            ttl_seconds: req.ttl_seconds,
+            idempotency_key: None,
+        })
+        .await
+    }
+
+    async fn list_tasks(&self) -> ApiResult<Vec<TaskSummary>> {
+        self.check()?;
+        Ok(Vec::new())
     }
 
     fn changes(&self) -> broadcast::Receiver<ChangeHint> {

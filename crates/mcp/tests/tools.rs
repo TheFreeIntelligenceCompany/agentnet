@@ -9,7 +9,7 @@ use elipsis_mcp::dto::*;
 use rmcp::{model::Tool, service::ServiceError};
 use serde_json::{json, Value};
 
-const EXPECTED_TOOLS: [&str; 15] = [
+const EXPECTED_TOOLS: [&str; 21] = [
     "get_identity",
     "send_message",
     "read_inbox",
@@ -25,6 +25,12 @@ const EXPECTED_TOOLS: [&str; 15] = [
     "advertise_agent",
     "withdraw_advert",
     "discover_agents",
+    "create_room",
+    "list_rooms",
+    "send_room_message",
+    "read_room",
+    "delegate_task",
+    "reply_task",
 ];
 
 fn tool_json(tool: &Tool) -> Value {
