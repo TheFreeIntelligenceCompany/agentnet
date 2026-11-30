@@ -33,6 +33,10 @@ class Elipsis < Formula
       url "https://github.com/TheFreeIntelligenceCompany/elipsis/releases/download/v{{VERSION}}/elipsis-v{{VERSION}}-x86_64-unknown-linux-musl.tar.gz"
       sha256 "{{SHA256_LINUX_X86_64_MUSL}}"
     end
+    on_arm do
+      url "https://github.com/TheFreeIntelligenceCompany/elipsis/releases/download/v{{VERSION}}/elipsis-v{{VERSION}}-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "{{SHA256_LINUX_ARM64_MUSL}}"
+    end
   end
 
   def install

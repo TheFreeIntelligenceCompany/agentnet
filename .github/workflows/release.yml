@@ -1,11 +1,12 @@
-# Elipsis Release Packaging Workflow
+# Elipsis Multi-Channel Release Packaging Workflow
 #
 # Triggers ONLY on version tags (`v*`) or manual `workflow_dispatch` dry-runs.
-# Publishes a GitHub Release ONLY when triggered by a `v*` tag push; manual
-# `workflow_dispatch` runs always skip GitHub Release publication and upload
-# build artifacts + SHA256SUMS.txt instead.
+# Publishes GitHub Releases, npm packages (if NPM_TOKEN is set), GHCR Docker
+# images, and Homebrew tap updates (if HOMEBREW_TAP_TOKEN is set) ONLY when
+# triggered by a `v*` tag push. Manual `workflow_dispatch` runs ALWAYS stay in
+# dry-run mode and upload build/npm/formula artifacts instead.
 #
-# STATUS: UNTESTED until a release workflow run (manual dry-run or authorized tag).
+# STATUS: UNTESTED until a release workflow run (run workflow_dispatch first).
 # Publishing a real release tag requires explicit authorization from the
 # repository holder (AGENTS.md, docs/releasing.md).
 
@@ -18,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry-run mode (workflow_dispatch never publishes a GitHub Release; uploads artifacts instead)"
+        description: "Dry-run mode (workflow_dispatch never publishes; uploads tarballs, npm packs, and rendered Homebrew formula)"
         type: boolean
         default: true
 
@@ -32,7 +33,7 @@ env:
 
 jobs:
   build:
-    name: Build (${{ matrix.target }})
+    name: Build (${{ matrix.artifact_target }})
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -41,22 +42,39 @@ jobs:
       matrix:
         include:
           - target: x86_64-unknown-linux-musl
+            artifact_target: x86_64-unknown-linux-musl
             os: ubuntu-latest
             features: "--no-default-features --features crypto-rust"
             static_musl: true
             openssl_brew: false
             openssl_apt: false
+          - target: aarch64-unknown-linux-musl
+            artifact_target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+            features: "--no-default-features --features crypto-rust"
+            static_musl: true
+            openssl_brew: false
+            openssl_apt: false
           - target: x86_64-unknown-linux-gnu
+            artifact_target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             features: ""
             static_musl: false
             openssl_brew: false
             openssl_apt: true
           - target: aarch64-apple-darwin
+            artifact_target: aarch64-apple-darwin
             os: macos-14
             features: ""
             static_musl: false
             openssl_brew: true
+            openssl_apt: false
+          - target: aarch64-apple-darwin
+            artifact_target: aarch64-apple-darwin-standalone
+            os: macos-14
+            features: "--no-default-features --features crypto-rust"
+            static_musl: false
+            openssl_brew: false
             openssl_apt: false
 
     steps:
@@ -72,7 +90,7 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           else
             SHORT_SHA="${GITHUB_SHA:0:7}"
-            TAG="dryrun-${SHORT_SHA}"
+            TAG="v0.0.0-dryrun.${SHORT_SHA}"
           fi
           echo "value=${TAG}" >> "${GITHUB_OUTPUT}"
           echo "Resolved release tag: ${TAG}"
@@ -110,12 +128,15 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.target }}
+          key: release-${{ matrix.artifact_target }}
 
       - name: Build elipsis binary (locked)
         shell: bash
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C target-feature=+crt-static"
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
           set -euo pipefail
           # shellcheck disable=SC2086
@@ -124,15 +145,13 @@ jobs:
             -p elipsis-cli \
             ${{ matrix.features }}
 
-      - name: Verify static ELF linking (x86_64-unknown-linux-musl)
+      - name: Verify static ELF linking (musl)
         if: ${{ matrix.static_musl }}
         shell: bash
         run: |
           set -euo pipefail
           BIN="target/${{ matrix.target }}/release/elipsis"
           file "${BIN}"
-          # Verify true static linking (handles both static and static-pie ELF binaries):
-          # must have LOAD segments, NO PT_INTERP dynamic linker, and NO DT_NEEDED entries.
           readelf -lW "${BIN}" | grep -q "LOAD"
           if readelf -lW "${BIN}" | grep -q "INTERP"; then
             echo "ERROR: static musl binary has a PT_INTERP dynamic linker!" >&2
@@ -165,12 +184,12 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.tag.outputs.value }}"
-          TARGET="${{ matrix.target }}"
-          PKG_NAME="elipsis-${TAG}-${TARGET}"
+          ART="${{ matrix.artifact_target }}"
+          PKG_NAME="elipsis-${TAG}-${ART}"
           STAGE="stage/${PKG_NAME}"
           mkdir -p "${STAGE}/docs" dist
 
-          cp "target/${TARGET}/release/elipsis" "${STAGE}/elipsis"
+          cp "target/${{ matrix.target }}/release/elipsis" "${STAGE}/elipsis"
           chmod 0755 "${STAGE}/elipsis"
           cp LICENSE "${STAGE}/LICENSE"
           cp README.md "${STAGE}/README.md"
@@ -191,20 +210,38 @@ jobs:
       - name: Upload target tarball
         uses: actions/upload-artifact@v4
         with:
-          name: tarball-${{ matrix.target }}
+          name: tarball-${{ matrix.artifact_target }}
           path: dist/elipsis-*.tar.gz
           retention-days: 14
 
   release:
-    name: Checksums & GitHub Release
+    name: Checksums, Formula & GitHub Release
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Resolve release tag and semver
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            TAG="v0.0.0-dryrun.${SHORT_SHA}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -222,13 +259,38 @@ jobs:
           cat SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
 
-      - name: Upload combined release bundle (always available for dry-run inspection)
+      - name: Render Homebrew formula (dist/elipsis.rb)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          VERSION="${{ steps.meta.outputs.version }}"
+          sum_for() {
+            awk -v f="$1" '$2 == f { print $1; exit }' dist/SHA256SUMS.txt
+          }
+          SHA_DARWIN_ARM64="$(sum_for "elipsis-${TAG}-aarch64-apple-darwin.tar.gz")"
+          SHA_LINUX_X64="$(sum_for "elipsis-${TAG}-x86_64-unknown-linux-musl.tar.gz")"
+          SHA_LINUX_ARM64="$(sum_for "elipsis-${TAG}-aarch64-unknown-linux-musl.tar.gz")"
+          [ -n "${SHA_DARWIN_ARM64}" ] && [ -n "${SHA_LINUX_X64}" ] && [ -n "${SHA_LINUX_ARM64}" ]
+          sed \
+            -e "s/{{VERSION}}/${VERSION}/g" \
+            -e "s/{{SHA256_DARWIN_ARM64}}/${SHA_DARWIN_ARM64}/g" \
+            -e "s/{{SHA256_LINUX_X86_64_MUSL}}/${SHA_LINUX_X64}/g" \
+            -e "s/{{SHA256_LINUX_ARM64_MUSL}}/${SHA_LINUX_ARM64}/g" \
+            deploy/homebrew/elipsis.rb.tmpl > dist/elipsis.rb
+          if grep -q '{{' dist/elipsis.rb; then
+            echo "ERROR: unresolved template placeholder in dist/elipsis.rb" >&2
+            exit 1
+          fi
+
+      - name: Upload combined release bundle
         uses: actions/upload-artifact@v4
         with:
           name: release-bundle
           path: |
             dist/elipsis-*.tar.gz
             dist/SHA256SUMS.txt
+            dist/elipsis.rb
           retention-days: 14
 
       - name: Report dry-run skip
@@ -236,7 +298,7 @@ jobs:
         shell: bash
         run: |
           echo "Skipping GitHub Release publication (event=${GITHUB_EVENT_NAME}, ref=${GITHUB_REF}, dry_run=${{ inputs.dry_run }})."
-          echo "Download the 'release-bundle' workflow artifact to inspect tarballs and SHA256SUMS.txt."
+          echo "Download the 'release-bundle' workflow artifact to inspect tarballs, SHA256SUMS.txt, and dist/elipsis.rb."
 
       - name: Publish GitHub Release (v* tags only)
         if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
@@ -255,9 +317,11 @@ jobs:
 
           ### Artifacts
 
-          - \`elipsis-${TAG}-x86_64-unknown-linux-musl.tar.gz\` — 100% static Linux x86_64 binary (\`--no-default-features --features crypto-rust\`, zero OpenSSL / zero shared libs)
+          - \`elipsis-${TAG}-x86_64-unknown-linux-musl.tar.gz\` — 100% static Linux x86_64 binary (\`crypto-rust\`, zero OpenSSL / zero shared libs)
+          - \`elipsis-${TAG}-aarch64-unknown-linux-musl.tar.gz\` — 100% static Linux arm64 binary (\`crypto-rust\`, zero OpenSSL / zero shared libs)
           - \`elipsis-${TAG}-x86_64-unknown-linux-gnu.tar.gz\` — Linux x86_64 binary (default \`crypto-openssl\`, dynamically links system OpenSSL 3)
           - \`elipsis-${TAG}-aarch64-apple-darwin.tar.gz\` — macOS Apple Silicon binary (default \`crypto-openssl\`, dynamically links Homebrew \`openssl@3\`)
+          - \`elipsis-${TAG}-aarch64-apple-darwin-standalone.tar.gz\` — macOS Apple Silicon self-contained binary (\`crypto-rust\`, zero Homebrew OpenSSL dependency)
           - \`SHA256SUMS.txt\` — SHA-256 checksums for all release archives
 
           ### Third-party licensing (LGPL-2.0-or-later)
@@ -275,3 +339,164 @@ jobs:
             --title "Elipsis ${TAG}" \
             --notes-file release-notes.md \
             --verify-tag
+
+  npm:
+    name: Stage & Publish npm Packages
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+
+      - name: Stage and pack npm packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/stage-npm-packages.sh \
+            --version "${{ needs.release.outputs.version }}" \
+            --dist-dir dist \
+            --out-dir npm-stage \
+            --pack
+
+      - name: Smoke-test staged npm wrapper on Linux x64
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/npm-smoke/node_modules/@thefreeintelligencecompany
+          cp -R npm-stage/elipsis-linux-x64 /tmp/npm-smoke/node_modules/@thefreeintelligencecompany/elipsis-linux-x64
+          cp -R npm-stage/elipsis /tmp/npm-smoke/node_modules/@thefreeintelligencecompany/elipsis
+          node /tmp/npm-smoke/node_modules/@thefreeintelligencecompany/elipsis/bin/elipsis.js --version
+          node /tmp/npm-smoke/node_modules/@thefreeintelligencecompany/elipsis/bin/elipsis.js --help >/dev/null
+
+      - name: Upload staged npm tarballs
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-packages
+          path: npm-stage/tarballs/*.tgz
+          retention-days: 14
+
+      - name: Publish npm packages (v* tags only, when NPM_TOKEN is configured)
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "NPM_TOKEN secret is not configured; skipping npm publish."
+            exit 0
+          fi
+          # Publish platform packages first so optionalDependencies resolve immediately.
+          for pkg in npm-stage/elipsis-darwin-arm64 npm-stage/elipsis-linux-x64 npm-stage/elipsis-linux-arm64; do
+            [ -f "${pkg}/package.json" ] || continue
+            (cd "${pkg}" && npm publish --access public)
+          done
+          (cd npm-stage/elipsis && npm publish --access public)
+
+  docker:
+    name: Build & Push GHCR Relay Image
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU (for multi-arch tag pushes)
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (v* tags only)
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and smoke-test relay container (dry-run)
+        if: ${{ github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v') }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.relay
+          platforms: linux/amd64
+          load: true
+          tags: elipsis-relay:dryrun
+
+      - name: Smoke-test dry-run image
+        if: ${{ github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v') }}
+        run: docker run --rm elipsis-relay:dryrun --version
+
+      - name: Build and push multi-arch GHCR image (v* tags only)
+        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.relay
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/thefreeintelligencecompany/elipsis-relay:${{ needs.release.outputs.tag }}
+            ghcr.io/thefreeintelligencecompany/elipsis-relay:latest
+
+  homebrew:
+    name: Update Homebrew Tap (optional)
+    needs: release
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-bundle
+          path: dist
+
+      - name: Push rendered Formula/elipsis.rb to homebrew-tap (when HOMEBREW_TAP_TOKEN is configured)
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${TAP_TOKEN}" ]; then
+            echo "HOMEBREW_TAP_TOKEN secret is not configured; skipping automatic tap push (dist/elipsis.rb is in release-bundle artifact)."
+            exit 0
+          fi
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/TheFreeIntelligenceCompany/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp dist/elipsis.rb tap/Formula/elipsis.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/elipsis.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew formula unchanged."
+          else
+            git commit -m "elipsis ${TAG}"
+            git push origin HEAD
+          fi

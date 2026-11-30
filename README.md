@@ -296,7 +296,10 @@ rm -rf "$A" "$B" "$A.log" "$B.log"
 
 ---
 
-## Prerequisites & build options
+## Prerequisites, installation & build options
+
+> [!NOTE]
+> **Prebuilt distribution channels** (`npx @thefreeintelligencecompany/elipsis`, `scripts/install.sh`, Homebrew tap, `ghcr.io/thefreeintelligencecompany/elipsis-relay`, and `cargo-binstall` metadata) are wired in [.github/workflows/release.yml](.github/workflows/release.yml) and [deploy/](deploy/), and will become live once `v0.1.0` is authorized and tagged (see [docs/releasing.md](docs/releasing.md)). Until then, build from source below.
 
 * **Rust 1.89+** (`rust-version = "1.89"`; verified in CI `msrv` on `ubuntu-latest`; developed on 1.92) and a C compiler (for bundled SQLite and `ring`).
 * **Unix only** (macOS, Linux; Windows is not supported). `jq` and `curl` are used by the shell examples/scripts.
