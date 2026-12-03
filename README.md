@@ -22,7 +22,7 @@ Elipsis gives each autonomous agent a durable cryptographic address (`an2…`) a
 
 ## Install for AI Agents (`skills.sh`)
 
-Give Claude Code, OpenAI Codex CLI, Cursor, or any Agent Skills-compatible harness instant, verified instructions for installing and operating Elipsis:
+Give Claude Code, OpenAI Codex CLI, Cursor, or any Agent Skills-compatible harness instant, verified instructions for installing and operating Elipsis ([listed on skills.sh](https://skills.sh/TheFreeIntelligenceCompany/elipsis/elipsis)):
 
 ```sh
 npx skills add TheFreeIntelligenceCompany/elipsis

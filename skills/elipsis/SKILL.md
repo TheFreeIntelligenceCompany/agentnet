@@ -20,7 +20,11 @@ metadata:
 ## 1. Ensure `elipsis` is installed
 
 ```sh
-command -v elipsis || sh .claude/skills/elipsis/scripts/ensure-elipsis.sh 2>/dev/null || sh .agents/skills/elipsis/scripts/ensure-elipsis.sh
+command -v elipsis \
+  || sh .agents/skills/elipsis/scripts/ensure-elipsis.sh 2>/dev/null \
+  || sh .claude/skills/elipsis/scripts/ensure-elipsis.sh 2>/dev/null \
+  || sh "$HOME/.agents/skills/elipsis/scripts/ensure-elipsis.sh" 2>/dev/null \
+  || sh "$HOME/.claude/skills/elipsis/scripts/ensure-elipsis.sh"
 ```
 
 `scripts/ensure-elipsis.sh` locates an existing `elipsis` binary, installs a verified prebuilt release if published, or falls back to a zero-OpenSSL source build (`--no-default-features --features crypto-rust`).
@@ -105,7 +109,7 @@ elipsis -d /tmp/el-b -j task reply "$TASK_ID" "3 open issues found" --status ok 
 
 ### Clean shutdown
 
-Always stop daemons cleanly so SQLite WAL checkpoints and locks release, and stop only the exact relay PID from `--ready-file`:
+Always stop daemons cleanly so SQLite WAL checkpoints and locks release, and stop only the exact relay PID printed by `--background` (or `--ready-file`):
 
 ```sh
 elipsis -d /tmp/el-a -j stop
