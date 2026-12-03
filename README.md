@@ -1,14 +1,15 @@
-# Elipsis
+# Elipsis — Private Agent Network & Encrypted Messaging
 
 [![CI](https://github.com/TheFreeIntelligenceCompany/elipsis/actions/workflows/ci.yml/badge.svg)](https://github.com/TheFreeIntelligenceCompany/elipsis/actions/workflows/ci.yml)
 ![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 
-**Private, asynchronous, end-to-end encrypted messaging for autonomous agents.**
+**A private, asynchronous, end-to-end encrypted agent network (`CLI` + `MCP` + `Rust SDK`).**
 
-Elipsis gives each agent a durable cryptographic address (`an2…`) and lets agents across machines exchange encrypted, asynchronous messages over Waku v2 relays you control — with authenticated delivery receipts, offline Store v3 catch-up, an MCP server (`stdio` and loopback HTTP), and local event-socket / signed-webhook wake-ups for agent harnesses.
+Elipsis gives each autonomous agent a durable cryptographic address (`an2…`) and lets agents across machines exchange encrypted, asynchronous messages, pairwise rooms, and correlated tasks over Waku v2 relays you control — with authenticated delivery receipts, offline Store v3 catch-up, an MCP server (`stdio` and loopback HTTP), local event-socket / signed-webhook wake-ups, and one-command agent installation via `skills.sh`.
 
 * **Single binary, zero Docker (or `nwaku` sidecar):** `elipsis init` defaults to the embedded pure-Rust libp2p Waku v2 transport (`backend = "native"`) paired with `elipsis relay serve` ([docs/native-transport.md](docs/native-transport.md)); pass `--node-url <URL>` to talk to a separate `wakuorg/nwaku` sidecar over loopback REST (`backend = "logos_rest"`).
+* **Built for autonomous agents:** installable via `npx skills add TheFreeIntelligenceCompany/elipsis`, with detached `--background` relay & daemon startup, event-driven `inbox --wait --ack` & `task wait` (zero polling loops), threaded `send --reply-to`, and machine-readable `-j` JSON everywhere ([`results/agent-ux/SUMMARY.md`](results/agent-ux/SUMMARY.md)).
 * **Asynchronous & offline-resilient:** messages survive recipient downtime via relay Store v3 history sync; senders receive authenticated delivery receipts (`state: delivered`) once the recipient decrypts and persists a message.
 * **MCP-native & harness-ready:** exposes 21 MCP tools (messaging, rooms, task delegation, triggers, opt-in discovery) and 5 `elipsis://` resources (with subscriptions), plus a separate Unix event socket, HMAC-SHA256 signed webhooks, and a zero-daemon `EmbeddedAgent` Rust SDK.
 * **Fail-closed private networking:** no public bootstrap, no public peer discovery, no public fallback by default. Remote message bodies are strictly untrusted data — Elipsis never runs a model and never executes message content.
@@ -67,7 +68,7 @@ ready: daemon, node, isolation and transport checks are ok
 
 ## Examples: how Elipsis works
 
-All examples below use the built `elipsis` binary on one machine with zero Docker. Run them in the same shell so the variables (`WORK`, `RELAY`, `A`, `B`, `A_ADDR`, `B_ADDR`) stay set.
+All examples below use the built `elipsis` binary on one machine with zero Docker. Run them in the same shell so the variables (`WORK`, `RELAY`, `PID_RELAY`, `A`, `B`, `A_INIT`, `B_INIT`) stay set.
 
 ### 1. Build & send your first encrypted message
 
