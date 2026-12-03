@@ -2,6 +2,7 @@
 //! (including terminal escape sequences) are neutralised before printing.
 
 use elipsis_core::api::*;
+use elipsis_core::envelope::MESSAGE_TYPE_TASK_RESULT;
 use serde_json::Value;
 
 use std::path::Path;
@@ -167,6 +168,15 @@ pub fn inbox_record(r: &InboxRecord) -> String {
     } else {
         format!(" {}", meta.join(" "))
     };
+    let body_display = if r.message_type == MESSAGE_TYPE_TASK_RESULT {
+        let (st, text) = parse_task_result_body(&r.body);
+        match st {
+            Some(s) => format!("[{}] {}", s.as_str(), clean(&text)),
+            None => clean(&text),
+        }
+    } else {
+        clean(&r.body)
+    };
     format!(
         "{} from {} [{}] {} [{}]{}{}{}\n    {}",
         clean(&r.message_id),
@@ -177,7 +187,7 @@ pub fn inbox_record(r: &InboxRecord) -> String {
         meta_str,
         if r.acknowledged { " (acked)" } else { "" },
         if r.quarantined { " (QUARANTINED)" } else { "" },
-        clean(&r.body).replace('\n', "\n    ")
+        body_display.replace('\n', "\n    ")
     )
 }
 

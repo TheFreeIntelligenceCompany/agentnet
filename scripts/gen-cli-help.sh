@@ -21,7 +21,7 @@ for c in init serve stop status send inbox ack outbox room task identity contact
   emit "$c"
 done
 for c in "room create" "room list" "room add-member" "room remove-member" "room send" "room read" \
-         "task send" "task reply" "task list" \
+         "task send" "task wait" "task reply" "task list" \
          "identity show" "identity export" "identity import" "identity rotate-kem" \
          "identity revoke" "identity migrate" \
          "contact add" "contact list" "contact trust" "contact remove" "contact revoke" \

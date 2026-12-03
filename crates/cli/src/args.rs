@@ -7,12 +7,11 @@ use elipsis_core::api::{TaskStatus, Trust};
 
 const EXIT_CODES: &str = "\
 QUICKSTART (ZERO DOCKER, NATIVE RUST WAKU V2):
-  1. Relay:   elipsis relay serve --listen /ip4/127.0.0.1/tcp/60000 --memory-only
-  2. Init:    elipsis -d /tmp/a init --peer <RELAY_MULTIADDR>
-  3. Serve:   elipsis -d /tmp/a serve &
-  4. Ready:   elipsis -d /tmp/a doctor --ready --wait 30
-  5. Contact: elipsis -d /tmp/a contact add @b.cert --expect <B_ADDR> --alias bob
-  6. Message: elipsis -d /tmp/a send bob 'hi' --wait 10 | inbox | status
+  1. Relay:   elipsis -j relay serve --background --listen /ip4/127.0.0.1/tcp/0 --memory-only
+  2. Init:    elipsis -d /tmp/a -j init --peer <RELAY_MULTIADDR>   # prints invite_uri & verification_code
+  3. Serve:   elipsis -d /tmp/a -j serve --background               # detaches & waits until ready
+  4. Contact: elipsis -d /tmp/a contact add <INVITE_URI> --verify-code <CODE> --alias bob
+  5. Message: elipsis -d /tmp/a send bob 'hi' --wait 10 | inbox --unread --wait 30 --ack
   Tip: pass `-j` / `--json` on any command for machine output; `<cmd> --help` for flags.
 
 COMMAND GROUPS:
@@ -93,12 +92,29 @@ pub enum Command {
         #[arg(long, value_name = "URL")]
         node_url: Option<String>,
     },
-    /// Run the daemon in the foreground until Ctrl-C or SIGTERM.
+    /// Run the daemon in the foreground until Ctrl-C or SIGTERM, or detach with `--background`.
     ///
     /// Takes the exclusive data-directory lock, opens the engine, serves the
     /// control/event socket and, if enabled in elipsis.toml, the signed webhook
-    /// and the loopback HTTP MCP endpoint.
-    Serve,
+    /// and the loopback HTTP MCP endpoint. With `--background`, spawns in a fresh
+    /// process group (survives shell-tool job cleanup), waits until ready, and prints
+    /// the PID and log path.
+    Serve {
+        /// Detach into a background process group, wait until ready, and return.
+        #[arg(short = 'b', long)]
+        background: bool,
+        /// With `--background`, wait up to SECONDS for messaging readiness (default 30; `0` skips waiting).
+        #[arg(
+            long,
+            default_value_t = 30,
+            value_name = "SECONDS",
+            requires = "background"
+        )]
+        wait_ready: u64,
+        /// With `--background`, append daemon stdout/stderr to FILE (default: `<data_dir>/daemon.log`).
+        #[arg(long, value_name = "FILE", requires = "background")]
+        log_file: Option<PathBuf>,
+    },
     /// Ask the running daemon for this data directory to shut down cleanly.
     Stop,
     /// Show daemon/network/queue status (no argument) or delivery state of a sent message (`<MESSAGE_ID>`).
@@ -119,11 +135,14 @@ pub enum Command {
         #[arg(long, num_args = 0..=1, default_missing_value = "30", value_name = "SECONDS")]
         wait: Option<u64>,
         /// Conversation id (default: a fresh one).
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", conflicts_with = "reply_to")]
         conversation: Option<String>,
         /// Correlation id linking this message to a prior message or request.
-        #[arg(long, value_name = "ID")]
+        #[arg(long, value_name = "ID", conflicts_with = "reply_to")]
         correlation: Option<String>,
+        /// Reply to an inbound message id (inherits its conversation_id and sets correlation_id).
+        #[arg(long, value_name = "MESSAGE_ID")]
+        reply_to: Option<String>,
         /// Time to live in seconds (default and maximum come from elipsis.toml).
         #[arg(long, value_name = "SECONDS")]
         ttl: Option<u64>,
@@ -131,7 +150,7 @@ pub enum Command {
         #[arg(long, value_name = "KEY")]
         idempotency_key: Option<String>,
     },
-    /// Read received messages, inspect quarantine (`--quarantined`), or release a quarantined message (`--release`).
+    /// Read received messages, wait for new ones (`--wait`), inspect quarantine (`--quarantined`), or release a quarantined message (`--release`).
     Inbox {
         /// Only messages not yet acknowledged.
         #[arg(long)]
@@ -145,20 +164,38 @@ pub enum Command {
         /// Only this conversation.
         #[arg(long, value_name = "ID")]
         conversation: Option<String>,
+        /// Filter by sender alias or `an2...` address (also disambiguates colliding `--message-id`s).
+        #[arg(long, value_name = "CONTACT", conflicts_with_all = ["quarantined", "release"])]
+        sender: Option<String>,
+        /// Filter by message type (`message`, `room.message`, `task.request`, `task.result`).
+        #[arg(long = "type", value_name = "TYPE", conflicts_with_all = ["quarantined", "release", "message_id"])]
+        message_type: Option<String>,
+        /// Wait up to SECONDS (default 30) for at least one matching message to arrive (event-driven; exits 3 on timeout).
+        #[arg(
+            long,
+            num_args = 0..=1,
+            default_missing_value = "30",
+            value_name = "SECONDS",
+            conflicts_with_all = ["quarantined", "release", "message_id"]
+        )]
+        wait: Option<u64>,
+        /// Acknowledge every returned message locally after printing.
+        #[arg(long, conflicts_with_all = ["quarantined", "release"])]
+        ack: bool,
         /// Also include quarantined messages alongside regular inbox messages.
         #[arg(long)]
         include_quarantined: bool,
         /// List only quarantined messages (oldest first, one page at a time).
         #[arg(
             long,
-            conflicts_with_all = ["unread", "conversation", "include_quarantined", "message_id", "release"]
+            conflicts_with_all = ["unread", "conversation", "include_quarantined", "message_id", "release", "sender", "message_type", "wait", "ack"]
         )]
         quarantined: bool,
         /// Move a quarantined message into the inbox (its sender must be trusted by now).
         #[arg(
             long,
             value_name = "ID",
-            conflicts_with_all = ["unread", "limit", "cursor", "conversation", "include_quarantined", "quarantined", "message_id", "sender"]
+            conflicts_with_all = ["unread", "limit", "cursor", "conversation", "include_quarantined", "quarantined", "message_id", "sender", "message_type", "wait", "ack"]
         )]
         release: Option<String>,
         /// Show only the message with this id (as given by a `message.received` event;
@@ -166,12 +203,9 @@ pub enum Command {
         #[arg(
             long,
             value_name = "ID",
-            conflicts_with_all = ["unread", "limit", "cursor", "conversation", "include_quarantined", "quarantined", "release"]
+            conflicts_with_all = ["unread", "limit", "cursor", "conversation", "include_quarantined", "quarantined", "release", "message_type", "wait"]
         )]
         message_id: Option<String>,
-        /// With --message-id: the sender alias or address, to disambiguate colliding ids.
-        #[arg(long, value_name = "CONTACT", requires = "message_id")]
-        sender: Option<String>,
     },
     /// Mark a received message as processed locally (idempotent; unrelated to the delivery receipt).
     Ack {
@@ -258,13 +292,15 @@ pub enum Command {
         /// Readiness mode: also exit 7 (and say why on stderr) when the daemon socket
         /// is unavailable, the node is unreachable, the transport is not ready, the
         /// isolation audit fails, the local inbox database fails, the identity is
-        /// revoked, or a required check was skipped. Output is unchanged.
+        /// revoked, or a required check was skipped. Output is unchanged unless `-q` is set.
         #[arg(long)]
         ready: bool,
-        /// With `--ready`, poll every second for up to SECONDS until the instance is
-        /// ready (or the deadline expires).
+        /// With `--ready`, poll up to SECONDS until the instance is ready (or the deadline expires).
         #[arg(long, value_name = "SECONDS", requires = "ready")]
         wait: Option<u64>,
+        /// With `--ready`, suppress full check output on success and print a single compact ready response.
+        #[arg(short = 'q', long, requires = "ready")]
+        quiet: bool,
         /// Accept a detected store rollback / unknown history / import so the next
         /// start does not hold older messages, and release the held ones. Requires
         /// the daemon to be stopped.
@@ -499,9 +535,12 @@ pub enum TaskCmd {
         recipient: String,
         /// Task payload body (UTF-8, untrusted data; `-` reads from stdin).
         body: String,
-        /// Wait up to SECONDS (default 30) for a correlated `task.result` reply from the recipient.
+        /// Wait up to SECONDS (default 30) for a correlated `task.result` reply from the recipient (event-driven; auto-acknowledges the result unless `--no-ack` is set).
         #[arg(long, num_args = 0..=1, default_missing_value = "30", value_name = "SECONDS")]
         wait_result: Option<u64>,
+        /// With `--wait-result`, do not automatically acknowledge the received `task.result` in the inbox.
+        #[arg(long, requires = "wait_result")]
+        no_ack: bool,
         /// Optional conversation id.
         #[arg(long, value_name = "ID")]
         conversation: Option<String>,
@@ -512,7 +551,16 @@ pub enum TaskCmd {
         #[arg(long, value_name = "KEY")]
         idempotency_key: Option<String>,
     },
-    /// Reply to an inbound `task.request` with a correlated `task.result`.
+    /// Wait for an inbound pending `task.request` (event-driven; exits 3 on timeout).
+    Wait {
+        /// Maximum seconds to wait (default 30).
+        #[arg(default_value_t = 30, value_name = "SECONDS")]
+        seconds: u64,
+        /// Only match tasks from this sender alias or `an2...` address.
+        #[arg(long, value_name = "CONTACT")]
+        sender: Option<String>,
+    },
+    /// Reply to an inbound `task.request` with a correlated `task.result` (auto-acknowledges the request unless `--no-ack` is set).
     Reply {
         /// `message_id` of the received `task.request` in the inbox.
         request_message_id: String,
@@ -521,6 +569,12 @@ pub enum TaskCmd {
         /// Task outcome status (`ok` or `error`, default `ok`).
         #[arg(long, value_enum, default_value_t = TaskStatusArg::Ok)]
         status: TaskStatusArg,
+        /// Wait up to SECONDS (default 30) for the authenticated `delivered` receipt before returning.
+        #[arg(long, num_args = 0..=1, default_missing_value = "30", value_name = "SECONDS")]
+        wait: Option<u64>,
+        /// Do not automatically acknowledge the original `task.request` in the inbox.
+        #[arg(long)]
+        no_ack: bool,
         /// Time to live in seconds.
         #[arg(long, value_name = "SECONDS")]
         ttl: Option<u64>,
@@ -662,6 +716,15 @@ pub enum RelayCmd {
         /// Explicitly allow `--metrics-listen` to bind a non-loopback address (metrics/health endpoints have no authentication).
         #[arg(long)]
         metrics_allow_non_loopback: bool,
+        /// Atomically write startup JSON (`peer_id`, `pid`, `multiaddrs`, ...) to FILE once listening.
+        #[arg(long, value_name = "FILE")]
+        ready_file: Option<PathBuf>,
+        /// Detach into a background process group, wait until listening, and print startup info (`pid`, `peer_id`, `multiaddrs`).
+        #[arg(short = 'b', long)]
+        background: bool,
+        /// With `--background`, append relay stdout/stderr to FILE (default: `<relay_dir>/relay.log`, or discarded with `--memory-only`).
+        #[arg(long, value_name = "FILE", requires = "background")]
+        log_file: Option<PathBuf>,
     },
     /// Generate a fresh 32-byte secp256k1 node key and print its deterministic libp2p peer ID.
     Keygen,
