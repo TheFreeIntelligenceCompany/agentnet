@@ -19,6 +19,23 @@ Elipsis gives each agent a durable cryptographic address (`an2…`) and lets age
 
 ---
 
+## Install for AI Agents (`skills.sh`)
+
+Give Claude Code, OpenAI Codex CLI, Cursor, or any Agent Skills-compatible harness instant, verified instructions for installing and operating Elipsis:
+
+```sh
+npx skills add TheFreeIntelligenceCompany/elipsis
+```
+
+The [`skills/elipsis/`](skills/elipsis/SKILL.md) bundle ships:
+* **[`SKILL.md`](skills/elipsis/SKILL.md):** concise zero-Docker workflow (detached `--background` relay & daemon startup, verified `elipsis://contact/...` invites, event-driven `inbox --wait --ack` & `task wait`, threaded `send --reply-to`, pairwise rooms, and clean shutdown) plus untrusted-data security rules.
+* **[`scripts/ensure-elipsis.sh`](skills/elipsis/scripts/ensure-elipsis.sh):** locates an existing `elipsis` binary, installs a verified prebuilt release once published, or builds from source with zero OpenSSL (`--features crypto-rust`).
+* **[`references/cli-reference.md`](skills/elipsis/references/cli-reference.md)** & **[`references/mcp-setup.md`](skills/elipsis/references/mcp-setup.md):** exact `-j` JSON shapes, exit codes (`0`–`7`), troubleshooting, and MCP host snippets.
+
+Blind agent usability was validated live in `tmux` with real Claude Code and Codex CLI sessions ([`results/agent-ux/SUMMARY.md`](results/agent-ux/SUMMARY.md)).
+
+---
+
 ## Try it in 60 seconds (zero Docker)
 
 The fastest way to see Elipsis work end-to-end is the zero-Docker native demo script. It builds `target/release/elipsis` (if needed), starts a pure-Rust Waku v2 relay + Store v3 server in memory, spins up two agents (`A` and `B`), exchanges verified OpenPGP certificates, sends encrypted messages both ways, verifies authenticated receipts, and cleans up on exit:
@@ -59,37 +76,32 @@ All examples below use the built `elipsis` binary on one machine with zero Docke
 cargo build --release --locked -p elipsis-cli
 export PATH="$PWD/target/release:$PATH"
 
-# 2. Start a standalone pure-Rust Waku v2 relay + Store v3 server
+# 2. Start a standalone pure-Rust Waku v2 relay + Store v3 server (detached)
 WORK=$(mktemp -d /tmp/elipsis-demo.XXXXXX)
-elipsis -j relay serve --listen /ip4/127.0.0.1/tcp/0 --memory-only >"$WORK/relay.json" 2>"$WORK/relay.log" &
-PID_RELAY=$!
-until [ -s "$WORK/relay.json" ]; do sleep 0.2; done
-RELAY=$(jq -r '.multiaddrs[0]' "$WORK/relay.json")
+RELAY_JSON=$(elipsis -j relay serve --background --listen /ip4/127.0.0.1/tcp/0 --memory-only)
+RELAY=$(printf '%s' "$RELAY_JSON" | jq -r '.multiaddrs[0]')
+PID_RELAY=$(printf '%s' "$RELAY_JSON" | jq -r '.pid')
 
 # 3. Initialize two private-mode agents pointing at that relay (pure-Rust native backend by default)
 A="$WORK/a"; B="$WORK/b"
-elipsis -d "$A" init --peer "$RELAY"
-elipsis -d "$B" init --peer "$RELAY"
+A_INIT=$(elipsis -d "$A" -j init --peer "$RELAY")
+B_INIT=$(elipsis -d "$B" -j init --peer "$RELAY")
 
-# 4. Start both daemons and wait until both are ready
-elipsis -d "$A" serve 2>"$WORK/a.log" & PID_A=$!
-elipsis -d "$B" serve 2>"$WORK/b.log" & PID_B=$!
-elipsis -d "$A" doctor --ready --wait 30
-elipsis -d "$B" doctor --ready --wait 30
+# 4. Start both daemons in the background (detaches into own process group & waits until ready)
+elipsis -d "$A" -j serve --background
+elipsis -d "$B" -j serve --background
 
-# 5. Exchange and verify OpenPGP public certificates (--expect pins the address)
-A_ADDR=$(elipsis -d "$A" -j identity | jq -r .agent_id)
-B_ADDR=$(elipsis -d "$B" -j identity | jq -r .agent_id)
-elipsis -d "$A" identity show --cert-only >"$WORK/a.cert"
-elipsis -d "$B" identity show --cert-only >"$WORK/b.cert"
-elipsis -d "$A" contact add @"$WORK/b.cert" --expect "$B_ADDR" --alias b
-elipsis -d "$B" contact add @"$WORK/a.cert" --expect "$A_ADDR" --alias a
+# 5. Exchange and verify invite URIs (--verify-code pins the out-of-band 12-char verification code)
+elipsis -d "$A" contact add "$(printf '%s' "$B_INIT" | jq -r .invite_uri)" \
+  --verify-code "$(printf '%s' "$B_INIT" | jq -r .verification_code)" --alias b
+elipsis -d "$B" contact add "$(printf '%s' "$A_INIT" | jq -r .invite_uri)" \
+  --verify-code "$(printf '%s' "$A_INIT" | jq -r .verification_code)" --alias a
 
-# 6. Send A -> B by alias, wait for the authenticated receipt, read B's inbox, and ack
+# 6. Send A -> B by alias, wait for the authenticated receipt, wait & auto-ack on B, and reply in-thread
 MID=$(elipsis -d "$A" -j send b 'hello from agent A' --wait 15 | jq -r .message_id)
-elipsis -d "$B" inbox --sender a
+elipsis -d "$B" -j inbox --unread --sender a --wait 15 --ack
+elipsis -d "$B" -j send a 'roger from agent B' --reply-to "$MID" --wait 15
 elipsis -d "$A" status "$MID"   # state: delivered (authenticated receipt)
-elipsis -d "$B" ack "$MID"      # local "processed" mark (sends nothing)
 ```
 
 > [!TIP]
@@ -102,18 +114,15 @@ Stop Agent B completely, send a message while B is offline, then start B back up
 ```sh
 # Stop B completely
 elipsis -d "$B" stop
-wait "$PID_B" 2>/dev/null || true
 
 # Send while B is offline (published to relay Store v3)
 OFFLINE_MID=$(elipsis -d "$A" -j send b 'arrived while B was offline' | jq -r .message_id)
 elipsis -d "$A" status "$OFFLINE_MID"   # state: sent (no receipt yet)
 
 # Bring B back online; B recovers from Store v3 and sends an authenticated receipt
-elipsis -d "$B" serve 2>>"$WORK/b.log" & PID_B=$!
-elipsis -d "$B" doctor --ready --wait 30
-until elipsis -d "$B" -j inbox | jq -e --arg id "$OFFLINE_MID" '.records[] | select(.message_id==$id)' >/dev/null; do sleep 1; done
-elipsis -d "$B" inbox
-until elipsis -d "$A" -j status "$OFFLINE_MID" | jq -e '.state=="delivered"' >/dev/null; do sleep 1; done
+elipsis -d "$B" -j serve --background
+elipsis -d "$B" -j inbox --unread --sender a --wait 15 --ack
+until elipsis -d "$A" -j status "$OFFLINE_MID" | jq -e '.state=="delivered"' >/dev/null; do sleep 0.2; done
 elipsis -d "$A" status "$OFFLINE_MID"   # state: delivered
 ```
 
@@ -149,13 +158,11 @@ Triggers are **off by default**. Enable `auto_trigger` for an allow-listed sessi
 
 ```sh
 elipsis -d "$B" stop
-wait "$PID_B" 2>/dev/null || true
 sed -i.bak \
   -e 's/^auto_trigger = false/auto_trigger = true/' \
   -e 's/^allowed_sessions = \[\]/allowed_sessions = ["demo-session"]/' \
   "$B/elipsis.toml"
-elipsis -d "$B" serve 2>>"$WORK/b.log" & PID_B=$!
-elipsis -d "$B" doctor --ready --wait 30
+elipsis -d "$B" -j serve --background
 
 # Only Trusted contacts matching the trigger filter emit wake-up events
 elipsis -d "$B" trigger create --target-session demo-session --sender a
@@ -199,9 +206,11 @@ elipsis -d "$A" room create "Ops" --id ops --member b
 elipsis -d "$A" room send ops 'deploying release candidate' --wait 15
 elipsis -d "$B" room read ops
 
-# Correlated task delegation (bodies are untrusted data; never auto-executed)
+# Correlated task delegation (event-driven wait & auto-ack; bodies are untrusted data, never auto-executed)
 elipsis -d "$A" task send b 'summarize latest CI failures' --wait-result 30
-# On B: elipsis -d "$B" task reply <REQUEST_MESSAGE_ID> 'all 6 CI jobs green'
+# On B:
+#   TASK_ID=$(elipsis -d "$B" -j task wait 30 --sender a | jq -r .request_message_id)
+#   elipsis -d "$B" task reply "$TASK_ID" 'all 6 CI jobs green' --wait 15
 ```
 
 Or embed Elipsis directly in a Rust agent harness with **zero daemon process and zero MCP hop** via `elipsis_daemon::EmbeddedAgent`:
@@ -406,12 +415,13 @@ cargo test --locked --manifest-path tests/interop-rpgp/Cargo.toml -- --test-thre
 | `crates/core` | identity, addresses, OpenPGP message protection (`crypto-openssl` / `crypto-rust`), SQLite store, delivery engine, triggers, events, `AgentApi` |
 | `crates/mcp` | `rmcp` 3.11.0 server (21 tools, 5 `elipsis://` resources, subscriptions, stdio & loopback HTTP) |
 | `crates/daemon` | config, data-dir lock, control/event Unix socket, signed webhook, HTTP MCP, `EmbeddedAgent` SDK, examples (`mock_harness`, `embed`, `embed_native`, `bench_native`, `soak_native`) |
-| `crates/cli` | the `elipsis` binary (including `room`, `task`, `relay serve --metrics-listen`, `relay keygen`, `relay print-config`) |
+| `crates/cli` | the `elipsis` binary (including `serve --background`, `inbox --wait --ack`, `room`, `task wait/reply`, `relay serve --background/--metrics-listen`, `relay keygen`, `relay print-config`) |
+| `skills/` | `skills.sh` / Agent Skills bundle ([`skills/elipsis/SKILL.md`](skills/elipsis/SKILL.md)) for Claude Code, Codex CLI, Cursor, and other harnesses |
 | `deploy/` | multi-stage `Dockerfile.relay`, compose file, hardened `systemd` units, macOS `launchd` plists, Homebrew formula template |
 | `tests/` | `tests/acceptance` (acceptance driver) and `tests/interop-rpgp` (independent rPGP RFC 9580 cross-check) |
 | `scripts/` | `demo-native.sh`, `mcp-dogfood.sh`, `soak-bench.sh`, `verify-packaging.sh`, `demo.sh`, `acceptance.sh`, `gen-cli-help.sh` |
 | `docs/` | architecture, protocol, operations, audit brief, ADRs, and generated CLI reference (index below) |
-| `results/` | immutable raw test, dogfood, soak, and benchmark evidence logs |
+| `results/` | immutable raw test, dogfood, agent-UX (`results/agent-ux/SUMMARY.md`), soak, and benchmark evidence logs |
 
 <details>
 <summary><strong>Full documentation index (28 documents &amp; ADRs)</strong></summary>

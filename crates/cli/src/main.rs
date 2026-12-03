@@ -9,6 +9,7 @@ mod doctor;
 mod relay;
 mod render;
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -298,6 +299,244 @@ fn resolve_discovery_topic(dir: &Path, topic: Option<String>) -> CliResult<Strin
     }
 }
 
+fn adaptive_delay(attempt: u32, fast_ms: u64, max_ms: u64) -> std::time::Duration {
+    let ms = if attempt < 4 {
+        fast_ms
+    } else if attempt < 10 {
+        (fast_ms * 2).min(max_ms)
+    } else {
+        max_ms
+    };
+    std::time::Duration::from_millis(ms)
+}
+
+async fn contact_alias_map(r: &RemoteAgent) -> HashMap<String, String> {
+    let Ok(contacts) = r.list_contacts().await else {
+        return HashMap::new();
+    };
+    contacts
+        .into_iter()
+        .filter_map(|c| c.alias.map(|a| (c.address, a)))
+        .collect()
+}
+
+fn enrich_inbox_record_json(
+    rec: &InboxRecord,
+    aliases: &HashMap<String, String>,
+) -> serde_json::Value {
+    let mut v = serde_json::to_value(rec).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        if let Some(alias) = aliases.get(&rec.sender) {
+            obj.insert("sender_alias".into(), json!(alias));
+        }
+    }
+    v
+}
+
+fn enrich_task_summary_json(
+    t: &TaskSummary,
+    aliases: &HashMap<String, String>,
+) -> serde_json::Value {
+    let mut v = serde_json::to_value(t).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        if let Some(alias) = aliases.get(&t.peer) {
+            obj.insert("peer_alias".into(), json!(alias));
+        }
+    }
+    v
+}
+
+fn enrich_conversation_entry_json(
+    e: &ConversationEntry,
+    aliases: &HashMap<String, String>,
+) -> serde_json::Value {
+    let mut v = serde_json::to_value(e).unwrap_or_else(|_| json!({}));
+    if let Some(obj) = v.as_object_mut() {
+        if let Some(alias) = aliases.get(&e.peer) {
+            obj.insert("peer_alias".into(), json!(alias));
+        }
+    }
+    v
+}
+
+fn open_background_log(path: &Path) -> CliResult<(std::process::Stdio, std::process::Stdio)> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                CliError::other(format!("creating parent dir for {}: {e}", path.display()))
+            })?;
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| CliError::other(format!("opening log file {}: {e}", path.display())))?;
+    let err_file = file
+        .try_clone()
+        .map_err(|e| CliError::other(format!("duplicating log handle {}: {e}", path.display())))?;
+    Ok((
+        std::process::Stdio::from(file),
+        std::process::Stdio::from(err_file),
+    ))
+}
+
+fn read_log_snippet(path: &Path) -> String {
+    let Ok(bytes) = std::fs::read(path) else {
+        return String::new();
+    };
+    let tail = if bytes.len() > 1500 {
+        &bytes[bytes.len() - 1500..]
+    } else {
+        &bytes[..]
+    };
+    String::from_utf8_lossy(tail).trim().to_owned()
+}
+
+fn spawn_detached(
+    args: &[std::ffi::OsString],
+    stdout: std::process::Stdio,
+    stderr: std::process::Stdio,
+) -> CliResult<std::process::Child> {
+    let exe = std::env::current_exe()
+        .map_err(|e| CliError::other(format!("resolving current executable: {e}")))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd.spawn()
+        .map_err(|e| CliError::other(format!("spawning background process: {e}")))
+}
+
+async fn current_event_cursor(r: &RemoteAgent) -> CliResult<Option<String>> {
+    let mut cur: Option<String> = None;
+    loop {
+        let page = r
+            .read_events(PageRequest {
+                cursor: cur.clone(),
+                limit: Some(200),
+            })
+            .await?;
+        if let Some(c) = page.next_cursor {
+            cur = Some(c);
+        }
+        if !page.has_more {
+            break;
+        }
+    }
+    Ok(cur)
+}
+
+/// Wait until the daemon pushes a new event, a short fallback tick elapses, or `deadline` expires.
+/// Returns `false` if `deadline` has been reached.
+async fn wait_for_event_or_tick(
+    stream: &mut Option<EventStream>,
+    deadline: tokio::time::Instant,
+    fallback_ms: u64,
+) -> bool {
+    let now = tokio::time::Instant::now();
+    if now >= deadline {
+        return false;
+    }
+    let remaining = deadline.saturating_duration_since(now);
+    let step = remaining.min(std::time::Duration::from_millis(fallback_ms));
+    if let Some(ev_stream) = stream.as_mut() {
+        match tokio::time::timeout(step, ev_stream.next()).await {
+            Ok(Ok(Some(_))) => true,
+            Ok(Ok(None)) | Ok(Err(_)) => {
+                *stream = None;
+                tokio::time::Instant::now() < deadline
+            }
+            Err(_) => tokio::time::Instant::now() < deadline,
+        }
+    } else {
+        tokio::time::sleep(step).await;
+        tokio::time::Instant::now() < deadline
+    }
+}
+
+async fn wait_for_delivery(
+    r: &RemoteAgent,
+    dir: &Path,
+    message_id: &str,
+    secs: u64,
+) -> CliResult<MessageStatus> {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut attempt = 0u32;
+    loop {
+        let st = r.get_message_status(message_id.to_owned()).await?;
+        match st.state {
+            DeliveryState::Delivered => return Ok(st),
+            DeliveryState::Failed | DeliveryState::Expired => {
+                let detail = st
+                    .last_error
+                    .as_deref()
+                    .map(|e| format!(": {e}"))
+                    .unwrap_or_default();
+                return Err(CliError::new(
+                    exit::UNAVAILABLE,
+                    "delivery_failed",
+                    format!(
+                        "message {} {}{detail}",
+                        st.message_id,
+                        render::state(st.state)
+                    ),
+                ));
+            }
+            DeliveryState::Queued | DeliveryState::Sent => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(CliError::new(
+                        exit::UNAVAILABLE,
+                        "timeout",
+                        format!(
+                            "message {} still {} after {secs}s (check later with `{}`)",
+                            st.message_id,
+                            render::state(st.state),
+                            render::cmd(dir, &format!("status {}", st.message_id))
+                        ),
+                    ));
+                }
+                let delay = adaptive_delay(attempt, 25, 100)
+                    .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+                attempt = attempt.saturating_add(1);
+                tokio::time::sleep(delay).await;
+            }
+        }
+    }
+}
+
+fn write_ready_file_atomic(path: &Path, content: &str) -> CliResult<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                CliError::other(format!("creating parent dir for {}: {e}", path.display()))
+            })?;
+        }
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    std::fs::write(&tmp, content)
+        .map_err(|e| CliError::other(format!("writing {}: {e}", tmp.display())))?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        CliError::other(format!(
+            "renaming {} -> {}: {e}",
+            tmp.display(),
+            path.display()
+        ))
+    })
+}
+
 async fn run(cli: Cli) -> CliResult<i32> {
     let dir = cli.data_dir.clone().unwrap_or_else(default_data_dir);
     let json = cli.json;
@@ -314,6 +553,8 @@ async fn run(cli: Cli) -> CliResult<i32> {
             let out = json!({
                 "data_dir": dir,
                 "address": rep.identity.agent_id,
+                "invite_uri": rep.identity.invite_uri,
+                "verification_code": rep.identity.verification_code,
                 "contact_record": rep.identity.contact_record,
                 "peers_configured": !rep.peers_missing,
                 "backend": if native { "native" } else { "logos_rest" },
@@ -325,10 +566,11 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     None => String::new(),
                 };
                 let mut s = format!(
-                    "Created {} (directory 0700, files 0600)\nAddress: {}\n{peer_line}Public certificate (share it with peers; they must verify the address out of band):\n{}\n",
+                    "Created {} (directory 0700, files 0600)\nAddress: {}\nVerification code: {}\n{peer_line}Invite URI:\n{}\n",
                     dir.display(),
                     rep.identity.agent_id,
-                    rep.identity.contact_record
+                    rep.identity.verification_code,
+                    rep.identity.invite_uri,
                 );
                 if rep.peers_missing {
                     s.push_str(&format!(
@@ -344,20 +586,117 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 s
             });
         }
-        Command::Serve => {
-            let d = Daemon::start(&dir).await?;
-            eprintln!(
-                "elipsis daemon running for {} (socket {}); stop with Ctrl-C or SIGTERM",
-                d.node().address(),
-                d.socket_path().display()
-            );
-            if let Some(a) = d.http_addr() {
+        Command::Serve {
+            background,
+            wait_ready,
+            log_file,
+        } => {
+            if background {
+                if !dir.join("elipsis.toml").exists() {
+                    return Err(CliError::new(
+                        exit::INVALID,
+                        "not_initialized",
+                        format!(
+                            "{} is not initialized (missing elipsis.toml); run `{}` first",
+                            dir.display(),
+                            render::cmd(&dir, "init --peer <RELAY_MULTIADDR>")
+                        ),
+                    ));
+                }
+                let log_path = log_file.unwrap_or_else(|| dir.join("daemon.log"));
+                let (out_io, err_io) = open_background_log(&log_path)?;
+                let child_args: Vec<std::ffi::OsString> = vec![
+                    std::ffi::OsString::from("-d"),
+                    dir.as_os_str().to_owned(),
+                    std::ffi::OsString::from("serve"),
+                ];
+                let mut child = spawn_detached(&child_args, out_io, err_io)?;
+                let pid = child.id();
+                let mut ready = false;
+                if wait_ready > 0 {
+                    let deadline =
+                        tokio::time::Instant::now() + std::time::Duration::from_secs(wait_ready);
+                    let mut attempt = 0u32;
+                    loop {
+                        if let Ok(Some(status)) = child.try_wait() {
+                            let snippet = read_log_snippet(&log_path);
+                            let detail = if snippet.is_empty() {
+                                format!(
+                                    "background daemon exited early ({status}); see {}",
+                                    log_path.display()
+                                )
+                            } else {
+                                format!(
+                                    "background daemon exited early ({status}); see {}:\n{snippet}",
+                                    log_path.display()
+                                )
+                            };
+                            return Err(CliError::new(exit::UNAVAILABLE, "daemon_exited", detail));
+                        }
+                        let checks = doctor::run(&dir).await;
+                        let failed = checks.iter().any(|c| c.level == doctor::Level::Fail);
+                        let not_ready = doctor::readiness_failures(&dir, &checks);
+                        if !failed && not_ready.is_empty() {
+                            ready = true;
+                            break;
+                        }
+                        if tokio::time::Instant::now() >= deadline {
+                            let reasons = if not_ready.is_empty() {
+                                checks
+                                    .iter()
+                                    .filter(|c| c.level == doctor::Level::Fail)
+                                    .map(|c| format!("{}: {}", c.name, c.detail))
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            } else {
+                                not_ready.join("; ")
+                            };
+                            return Err(CliError::new(
+                                exit::DOCTOR_FAILED,
+                                "not_ready",
+                                format!(
+                                    "daemon (pid {pid}) started but not ready after {wait_ready}s: {reasons} (log: {})",
+                                    log_path.display()
+                                ),
+                            ));
+                        }
+                        let delay = adaptive_delay(attempt, 100, 500)
+                            .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+                        attempt = attempt.saturating_add(1);
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+                let out = json!({
+                    "started": true,
+                    "ready": ready,
+                    "pid": pid,
+                    "data_dir": dir,
+                    "log_file": log_path,
+                });
+                emit(json, &out, |_| {
+                    format!(
+                        "daemon started (pid {pid}, {}) for {} (log: {}; stop with `{}`)",
+                        if ready { "ready" } else { "starting" },
+                        dir.display(),
+                        log_path.display(),
+                        render::cmd(&dir, "stop"),
+                    )
+                });
+            } else {
+                let d = Daemon::start(&dir).await?;
                 eprintln!(
-                    "HTTP MCP on http://{a}/mcp (bearer token in {})",
-                    dir.join("mcp-http.token").display()
+                    "elipsis daemon running for {} (socket {}); stop with Ctrl-C or SIGTERM",
+                    d.node().address(),
+                    d.socket_path().display()
                 );
+                if let Some(a) = d.http_addr() {
+                    eprintln!(
+                        "HTTP MCP on http://{a}/mcp (bearer token in {})",
+                        dir.join("mcp-http.token").display()
+                    );
+                }
+                d.run_until_signal().await?;
             }
-            d.run_until_signal().await?;
         }
         Command::Stop => {
             remote().shutdown().await?;
@@ -772,6 +1111,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     if let Some(secs) = wait {
                         let deadline =
                             tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+                        let mut attempt = 0u32;
                         loop {
                             let mut all_delivered = true;
                             for d in &mut resp.deliveries {
@@ -826,7 +1166,11 @@ async fn run(cli: Cli) -> CliResult<i32> {
                                     ),
                                 ));
                             }
-                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                            let delay = adaptive_delay(attempt, 25, 100).min(
+                                deadline.saturating_duration_since(tokio::time::Instant::now()),
+                            );
+                            attempt = attempt.saturating_add(1);
+                            tokio::time::sleep(delay).await;
                         }
                     }
                     emit(json, &resp, |res| {
@@ -859,21 +1203,36 @@ async fn run(cli: Cli) -> CliResult<i32> {
                             limit,
                         })
                         .await?;
-                    emit(json, &page, |p| {
-                        if p.entries.is_empty() {
-                            return "no messages in room".to_owned();
-                        }
-                        let mut out = p
+                    if json {
+                        let aliases = contact_alias_map(&r).await;
+                        let entries: Vec<serde_json::Value> = page
                             .entries
                             .iter()
-                            .map(render::conversation_entry)
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        if let (true, Some(c)) = (p.has_more, &p.next_cursor) {
-                            out.push_str(&format!("\nmore available: --cursor {c}"));
-                        }
-                        out
-                    });
+                            .map(|e| enrich_conversation_entry_json(e, &aliases))
+                            .collect();
+                        print_json(&json!({
+                            "conversation_id": page.conversation_id,
+                            "entries": entries,
+                            "next_cursor": page.next_cursor,
+                            "has_more": page.has_more,
+                        }));
+                    } else {
+                        emit(false, &page, |p| {
+                            if p.entries.is_empty() {
+                                return "no messages in room".to_owned();
+                            }
+                            let mut out = p
+                                .entries
+                                .iter()
+                                .map(render::conversation_entry)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if let (true, Some(c)) = (p.has_more, &p.next_cursor) {
+                                out.push_str(&format!("\nmore available: --cursor {c}"));
+                            }
+                            out
+                        });
+                    }
                 }
             }
         }
@@ -884,6 +1243,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     recipient,
                     body,
                     wait_result,
+                    no_ack,
                     conversation,
                     ttl,
                     idempotency_key,
@@ -893,6 +1253,11 @@ async fn run(cli: Cli) -> CliResult<i32> {
                         read_text_arg("-", "task payload")?
                     } else {
                         body
+                    };
+                    let ev_cursor = if wait_result.is_some() {
+                        current_event_cursor(&r).await.ok().flatten()
+                    } else {
+                        None
                     };
                     let resp = r
                         .delegate_task(DelegateTaskRequest {
@@ -906,6 +1271,8 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     if let Some(secs) = wait_result {
                         let deadline =
                             tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
+                        let mut ev_stream = EventStream::connect(&dir, ev_cursor).await.ok();
+                        let aliases = contact_alias_map(&r).await;
                         let mut inbox_cursor: Option<String> = None;
                         loop {
                             let page = r
@@ -923,9 +1290,12 @@ async fn run(cli: Cli) -> CliResult<i32> {
                                     && rec.correlation_id.as_deref()
                                         == Some(resp.correlation_id.as_str())
                                 {
+                                    if !no_ack {
+                                        let _ = r.acknowledge_message(rec.message_id.clone()).await;
+                                    }
                                     let (status, result_body) = parse_task_result_body(&rec.body);
                                     let status_str = status.map_or("completed", TaskStatus::as_str);
-                                    let out = json!({
+                                    let mut out = json!({
                                         "request_message_id": resp.message_id,
                                         "result_message_id": rec.message_id,
                                         "correlation_id": resp.correlation_id,
@@ -934,12 +1304,20 @@ async fn run(cli: Cli) -> CliResult<i32> {
                                         "status": status_str,
                                         "body": result_body,
                                         "received_at": rec.received_at,
+                                        "acknowledged": !no_ack,
                                     });
+                                    if let Some(alias) = aliases.get(&rec.sender) {
+                                        out["sender_alias"] = json!(alias);
+                                    }
+                                    let sender_label = aliases
+                                        .get(&rec.sender)
+                                        .map(|a| format!("{a} ({})", rec.sender))
+                                        .unwrap_or_else(|| rec.sender.clone());
                                     emit(json, &out, |_| {
                                         format!(
                                             "task.result [{}] from {} corr={} message_id={}\n    {}",
                                             status_str,
-                                            rec.sender,
+                                            sender_label,
                                             resp.correlation_id,
                                             rec.message_id,
                                             render::clean(&result_body).replace('\n', "\n    ")
@@ -971,7 +1349,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                                     ),
                                 ));
                             }
-                            if tokio::time::Instant::now() >= deadline {
+                            if !wait_for_event_or_tick(&mut ev_stream, deadline, 250).await {
                                 return Err(CliError::new(
                                     exit::UNAVAILABLE,
                                     "timeout",
@@ -981,7 +1359,6 @@ async fn run(cli: Cli) -> CliResult<i32> {
                                     ),
                                 ));
                             }
-                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
                         }
                     } else {
                         emit(json, &resp, |res| {
@@ -1001,10 +1378,42 @@ async fn run(cli: Cli) -> CliResult<i32> {
                         });
                     }
                 }
+                TaskCmd::Wait { seconds, sender } => {
+                    let sender_filter = match sender {
+                        Some(s) => Some(resolve_contact(&r, &dir, &s).await?),
+                        None => None,
+                    };
+                    let deadline =
+                        tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
+                    let ev_cursor = current_event_cursor(&r).await.ok().flatten();
+                    let mut ev_stream = EventStream::connect(&dir, ev_cursor).await.ok();
+                    let aliases = contact_alias_map(&r).await;
+                    loop {
+                        let tasks = r.list_tasks().await?;
+                        if let Some(task) = tasks.into_iter().find(|t| {
+                            t.direction == Direction::Inbound
+                                && t.task_status == "pending"
+                                && sender_filter.as_deref().is_none_or(|s| t.peer == s)
+                        }) {
+                            let enriched = enrich_task_summary_json(&task, &aliases);
+                            emit(json, &enriched, |_| render::task_summary(&task));
+                            return Ok(exit::OK);
+                        }
+                        if !wait_for_event_or_tick(&mut ev_stream, deadline, 250).await {
+                            return Err(CliError::new(
+                                exit::UNAVAILABLE,
+                                "timeout",
+                                format!("timed out after {seconds}s waiting for an inbound task.request"),
+                            ));
+                        }
+                    }
+                }
                 TaskCmd::Reply {
                     request_message_id,
                     body,
                     status,
+                    wait,
+                    no_ack,
                     ttl,
                 } => {
                     let body = if body == "-" {
@@ -1014,25 +1423,38 @@ async fn run(cli: Cli) -> CliResult<i32> {
                     };
                     let res = r
                         .reply_task(ReplyTaskRequest {
-                            request_message_id,
+                            request_message_id: request_message_id.clone(),
                             body,
                             status: Some(status.into()),
                             ttl_seconds: ttl,
                         })
                         .await?;
-                    emit(json, &res, |r| {
-                        format!(
-                            "{} message_id={} conversation={} expires={}",
-                            render::state(r.status),
-                            r.message_id,
-                            r.conversation_id,
-                            render::time(r.expires_at)
-                        )
-                    });
+                    if !no_ack {
+                        let _ = r.acknowledge_message(request_message_id).await;
+                    }
+                    if let Some(secs) = wait {
+                        let st = wait_for_delivery(&r, &dir, &res.message_id, secs).await?;
+                        emit(json, &st, render::status);
+                    } else {
+                        emit(json, &res, |r| {
+                            format!(
+                                "{} message_id={} conversation={} expires={}",
+                                render::state(r.status),
+                                r.message_id,
+                                r.conversation_id,
+                                render::time(r.expires_at)
+                            )
+                        });
+                    }
                 }
                 TaskCmd::List => {
                     let tasks = r.list_tasks().await?;
-                    emit(json, &tasks, |tasks| {
+                    let aliases = contact_alias_map(&r).await;
+                    let enriched: Vec<serde_json::Value> = tasks
+                        .iter()
+                        .map(|t| enrich_task_summary_json(t, &aliases))
+                        .collect();
+                    emit(json, &enriched, |_| {
                         if tasks.is_empty() {
                             "no tasks".to_owned()
                         } else {
@@ -1052,11 +1474,23 @@ async fn run(cli: Cli) -> CliResult<i32> {
             wait,
             conversation,
             correlation,
+            reply_to,
             ttl,
             idempotency_key,
         } => {
             let r = remote();
             let recipient = resolve_contact(&r, &dir, &recipient).await?;
+            let (conversation_id, correlation_id) = if let Some(reply_id) = reply_to {
+                let orig = r
+                    .get_message(GetMessageRequest {
+                        message_id: reply_id.clone(),
+                        sender: Some(recipient.clone()),
+                    })
+                    .await?;
+                (orig.conversation_id, Some(reply_id))
+            } else {
+                (conversation, correlation)
+            };
             let body = if body == "-" {
                 read_text_arg("-", "message body")?
             } else {
@@ -1066,55 +1500,16 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 .send_message(SendMessageRequest {
                     recipient,
                     body,
-                    conversation_id: conversation,
-                    correlation_id: correlation,
+                    conversation_id,
+                    correlation_id,
                     ttl_seconds: ttl,
                     idempotency_key,
                     ..Default::default()
                 })
                 .await?;
             if let Some(secs) = wait {
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
-                loop {
-                    let st = r.get_message_status(res.message_id.clone()).await?;
-                    match st.state {
-                        DeliveryState::Delivered => {
-                            emit(json, &st, render::status);
-                            break;
-                        }
-                        DeliveryState::Failed | DeliveryState::Expired => {
-                            let detail = st
-                                .last_error
-                                .as_deref()
-                                .map(|e| format!(": {e}"))
-                                .unwrap_or_default();
-                            return Err(CliError::new(
-                                exit::UNAVAILABLE,
-                                "delivery_failed",
-                                format!(
-                                    "message {} {}{detail}",
-                                    st.message_id,
-                                    render::state(st.state)
-                                ),
-                            ));
-                        }
-                        DeliveryState::Queued | DeliveryState::Sent => {
-                            if tokio::time::Instant::now() >= deadline {
-                                return Err(CliError::new(
-                                    exit::UNAVAILABLE,
-                                    "timeout",
-                                    format!(
-                                        "message {} still {} after {secs}s (check later with `{}`)",
-                                        st.message_id,
-                                        render::state(st.state),
-                                        render::cmd(&dir, &format!("status {}", st.message_id))
-                                    ),
-                                ));
-                            }
-                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                        }
-                    }
-                }
+                let st = wait_for_delivery(&r, &dir, &res.message_id, secs).await?;
+                emit(json, &st, render::status);
             } else {
                 emit(json, &res, |r| {
                     format!(
@@ -1137,11 +1532,14 @@ async fn run(cli: Cli) -> CliResult<i32> {
             limit,
             cursor,
             conversation,
+            sender,
+            message_type,
+            wait,
+            ack,
             include_quarantined,
             quarantined,
             release,
             message_id,
-            sender,
         } => {
             let r = remote();
             if let Some(release_id) = release {
@@ -1157,17 +1555,23 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 let res = r
                     .list_quarantined_page(PageRequest { cursor, limit })
                     .await?;
-                emit(json, &res, |r| {
-                    if r.records.is_empty() {
+                let aliases = contact_alias_map(&r).await;
+                let out = json!({
+                    "records": res.records.iter().map(|rec| enrich_inbox_record_json(rec, &aliases)).collect::<Vec<_>>(),
+                    "next_cursor": res.next_cursor,
+                    "has_more": res.has_more,
+                });
+                emit(json, &out, |_| {
+                    if res.records.is_empty() {
                         return "quarantine is empty".to_owned();
                     }
-                    let mut s = r
+                    let mut s = res
                         .records
                         .iter()
                         .map(render::inbox_record)
                         .collect::<Vec<_>>()
                         .join("\n");
-                    if let (true, Some(c)) = (r.has_more, &r.next_cursor) {
+                    if let (true, Some(c)) = (res.has_more, &res.next_cursor) {
                         s.push_str(&format!("\nmore available: --cursor {c}"));
                     }
                     s
@@ -1180,30 +1584,124 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 let rec = r
                     .get_message(GetMessageRequest { message_id, sender })
                     .await?;
-                emit(json, &rec, render::inbox_record);
+                if ack {
+                    let _ = r.acknowledge_message(rec.message_id.clone()).await;
+                }
+                let aliases = contact_alias_map(&r).await;
+                let out = enrich_inbox_record_json(&rec, &aliases);
+                emit(json, &out, |_| render::inbox_record(&rec));
             } else {
-                let res = r
-                    .read_inbox(ReadInboxRequest {
-                        cursor,
-                        limit,
-                        unread_only: unread,
-                        conversation_id: conversation,
-                        include_quarantined,
-                    })
-                    .await?;
-                emit(json, &res, |r| {
+                let sender_filter = match sender {
+                    Some(s) => Some(resolve_contact(&r, &dir, &s).await?),
+                    None => None,
+                };
+                let has_client_filter = sender_filter.is_some() || message_type.is_some();
+                let target_limit = limit.unwrap_or(50) as usize;
+                let deadline =
+                    wait.map(|s| tokio::time::Instant::now() + std::time::Duration::from_secs(s));
+                let ev_cursor = if deadline.is_some() {
+                    current_event_cursor(&r).await.ok().flatten()
+                } else {
+                    None
+                };
+                let mut ev_stream = if deadline.is_some() {
+                    EventStream::connect(&dir, ev_cursor).await.ok()
+                } else {
+                    None
+                };
+                let aliases = contact_alias_map(&r).await;
+
+                let res = loop {
+                    let mut collected = Vec::new();
+                    let mut cur = cursor.clone();
+                    let mut last_cursor;
+                    let mut has_more;
+                    loop {
+                        let page = r
+                            .read_inbox(ReadInboxRequest {
+                                cursor: cur.clone(),
+                                limit: if has_client_filter { Some(200) } else { limit },
+                                unread_only: unread,
+                                conversation_id: conversation.clone(),
+                                include_quarantined,
+                            })
+                            .await?;
+                        last_cursor = page.next_cursor.clone();
+                        has_more = page.has_more;
+                        for rec in page.records {
+                            let sender_ok =
+                                sender_filter.as_deref().is_none_or(|s| rec.sender == s);
+                            let type_ok = message_type
+                                .as_deref()
+                                .is_none_or(|t| rec.message_type == t);
+                            if sender_ok && type_ok {
+                                collected.push(rec);
+                                if collected.len() >= target_limit {
+                                    break;
+                                }
+                            }
+                        }
+                        if !has_client_filter || collected.len() >= target_limit || !has_more {
+                            break;
+                        }
+                        cur = last_cursor.clone();
+                    }
+
+                    if !collected.is_empty() || deadline.is_none() {
+                        break ReadInboxResponse {
+                            records: collected,
+                            next_cursor: last_cursor,
+                            has_more,
+                        };
+                    }
+                    let dl = deadline.expect("checked above");
+                    if !wait_for_event_or_tick(&mut ev_stream, dl, 250).await {
+                        return Err(CliError::new(
+                            exit::UNAVAILABLE,
+                            "timeout",
+                            format!(
+                                "timed out after {}s waiting for a matching inbox message",
+                                wait.unwrap_or(30)
+                            ),
+                        ));
+                    }
+                };
+
+                if ack {
+                    for rec in &res.records {
+                        let _ = r.acknowledge_message(rec.message_id.clone()).await;
+                    }
+                }
+                let out = json!({
+                    "records": res.records.iter().map(|rec| {
+                        let mut v = enrich_inbox_record_json(rec, &aliases);
+                        if ack {
+                            if let Some(obj) = v.as_object_mut() {
+                                obj.insert("acknowledged".into(), json!(true));
+                            }
+                        }
+                        v
+                    }).collect::<Vec<_>>(),
+                    "next_cursor": res.next_cursor,
+                    "has_more": res.has_more,
+                });
+                emit(json, &out, |_| {
                     let mut s = String::new();
-                    for rec in &r.records {
+                    for rec in &res.records {
                         s.push_str(&render::inbox_record(rec));
                         s.push('\n');
                     }
-                    if r.records.is_empty() {
+                    if res.records.is_empty() {
                         s.push_str("inbox is empty\n");
                     }
-                    if let Some(c) = &r.next_cursor {
+                    if let Some(c) = &res.next_cursor {
                         s.push_str(&format!(
                             "next_cursor={c}{}",
-                            if r.has_more { " (more available)" } else { "" }
+                            if res.has_more {
+                                " (more available)"
+                            } else {
+                                ""
+                            }
                         ));
                     }
                     s
@@ -1455,6 +1953,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
         Command::Doctor {
             ready,
             wait,
+            quiet,
             accept_rollback,
         } => {
             if accept_rollback {
@@ -1471,6 +1970,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
             let deadline = wait
                 .filter(|&s| ready && s > 0)
                 .map(|s| tokio::time::Instant::now() + std::time::Duration::from_secs(s));
+            let mut attempt = 0u32;
             let checks = loop {
                 let checks = doctor::run(&dir).await;
                 let failed = checks.iter().any(|c| c.level == doctor::Level::Fail);
@@ -1484,12 +1984,28 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 {
                     break checks;
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let delay = adaptive_delay(attempt, 100, 500);
+                let delay = match deadline {
+                    Some(d) => delay.min(d.saturating_duration_since(tokio::time::Instant::now())),
+                    None => delay,
+                };
+                attempt = attempt.saturating_add(1);
+                tokio::time::sleep(delay).await;
             };
             let failed = checks.iter().any(|c| c.level == doctor::Level::Fail);
+            let not_ready = if ready {
+                doctor::readiness_failures(&dir, &checks)
+            } else {
+                Vec::new()
+            };
+            if ready && quiet && !failed && not_ready.is_empty() {
+                emit(json, &json!({"ready": true, "data_dir": dir}), |_| {
+                    "ready".to_owned()
+                });
+                return Ok(exit::OK);
+            }
             emit(json, &checks, |cs| render::doctor(cs));
             if ready {
-                let not_ready = doctor::readiness_failures(&dir, &checks);
                 if !not_ready.is_empty() {
                     eprintln!("NOT READY: messaging is not operational:");
                     for l in &not_ready {
@@ -1560,8 +2076,11 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 retention_capacity,
                 metrics_listen,
                 metrics_allow_non_loopback,
+                ready_file,
+                background,
+                log_file,
             } => {
-                let metrics_cfg = match metrics_listen {
+                let metrics_cfg = match &metrics_listen {
                     Some(raw) => {
                         let listen: std::net::SocketAddr = raw.parse().map_err(|e| {
                             CliError::new(
@@ -1599,6 +2118,174 @@ async fn run(cli: Cli) -> CliResult<i32> {
                         "invalid_argument",
                         "refusing to listen on a non-loopback address without --allow-peer <PEER_ID> (fail-closed default); pass --allow-peer for each authorized agent peer ID (printed by `elipsis init`), or pass --open to explicitly admit any peer matching cluster/shard",
                     ));
+                }
+                if background {
+                    let temp_rf = ready_file.is_none();
+                    let rf = match ready_file {
+                        Some(p) => {
+                            let _ = std::fs::remove_file(&p);
+                            p
+                        }
+                        None => {
+                            let nanos = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_nanos())
+                                .unwrap_or(0);
+                            std::env::temp_dir().join(format!(
+                                "elipsis-relay-ready-{}-{nanos}.json",
+                                std::process::id()
+                            ))
+                        }
+                    };
+                    let mut child_args: Vec<std::ffi::OsString> = vec![
+                        std::ffi::OsString::from("-d"),
+                        dir.as_os_str().to_owned(),
+                        std::ffi::OsString::from("relay"),
+                        std::ffi::OsString::from("serve"),
+                    ];
+                    for addr in &listen_addrs {
+                        child_args.push(std::ffi::OsString::from("--listen"));
+                        child_args.push(std::ffi::OsString::from(addr));
+                    }
+                    if let Some(ref rd) = relay_dir {
+                        child_args.push(std::ffi::OsString::from("--relay-dir"));
+                        child_args.push(rd.as_os_str().to_owned());
+                    }
+                    if memory_only {
+                        child_args.push(std::ffi::OsString::from("--memory-only"));
+                    }
+                    child_args.push(std::ffi::OsString::from("--cluster-id"));
+                    child_args.push(std::ffi::OsString::from(cluster_id.to_string()));
+                    if let Some(ref nkf) = node_key_file {
+                        child_args.push(std::ffi::OsString::from("--node-key-file"));
+                        child_args.push(nkf.as_os_str().to_owned());
+                    }
+                    for ap in &allow_peer {
+                        child_args.push(std::ffi::OsString::from("--allow-peer"));
+                        child_args.push(std::ffi::OsString::from(ap));
+                    }
+                    if open {
+                        child_args.push(std::ffi::OsString::from("--open"));
+                    }
+                    child_args.push(std::ffi::OsString::from("--retention-seconds"));
+                    child_args.push(std::ffi::OsString::from(retention_seconds.to_string()));
+                    child_args.push(std::ffi::OsString::from("--retention-capacity"));
+                    child_args.push(std::ffi::OsString::from(retention_capacity.to_string()));
+                    if let Some(ref ml) = metrics_listen {
+                        child_args.push(std::ffi::OsString::from("--metrics-listen"));
+                        child_args.push(std::ffi::OsString::from(ml));
+                    }
+                    if metrics_allow_non_loopback {
+                        child_args.push(std::ffi::OsString::from("--metrics-allow-non-loopback"));
+                    }
+                    child_args.push(std::ffi::OsString::from("--ready-file"));
+                    child_args.push(rf.as_os_str().to_owned());
+
+                    let resolved_log = match log_file {
+                        Some(p) => Some(p),
+                        None if !memory_only => {
+                            let rdir = relay_dir.clone().unwrap_or_else(|| dir.join("relay"));
+                            let dd = elipsis_daemon::DataDir::new(&rdir);
+                            dd.create_private()?;
+                            Some(rdir.join("relay.log"))
+                        }
+                        None => None,
+                    };
+                    let (out_io, err_io) = match &resolved_log {
+                        Some(p) => open_background_log(p)?,
+                        None => (std::process::Stdio::null(), std::process::Stdio::null()),
+                    };
+
+                    let mut child = spawn_detached(&child_args, out_io, err_io)?;
+                    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+                    let mut attempt = 0u32;
+                    let raw = loop {
+                        if let Ok(content) = std::fs::read_to_string(&rf) {
+                            if !content.trim().is_empty() {
+                                break content;
+                            }
+                        }
+                        if let Ok(Some(status)) = child.try_wait() {
+                            if temp_rf {
+                                let _ = std::fs::remove_file(&rf);
+                            }
+                            let detail = match &resolved_log {
+                                Some(lp) => {
+                                    let snippet = read_log_snippet(lp);
+                                    if snippet.is_empty() {
+                                        format!(
+                                            "background relay exited early ({status}); see {}",
+                                            lp.display()
+                                        )
+                                    } else {
+                                        format!(
+                                            "background relay exited early ({status}); see {}:\n{snippet}",
+                                            lp.display()
+                                        )
+                                    }
+                                }
+                                None => format!(
+                                    "background relay exited early ({status}); re-run with `--log-file <PATH>` or without `--background` to see stderr"
+                                ),
+                            };
+                            return Err(CliError::new(exit::UNAVAILABLE, "relay_exited", detail));
+                        }
+                        if tokio::time::Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            if temp_rf {
+                                let _ = std::fs::remove_file(&rf);
+                            }
+                            return Err(CliError::new(
+                                exit::UNAVAILABLE,
+                                "timeout",
+                                "background relay did not become ready within 30s",
+                            ));
+                        }
+                        let delay = adaptive_delay(attempt, 25, 100)
+                            .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+                        attempt = attempt.saturating_add(1);
+                        tokio::time::sleep(delay).await;
+                    };
+                    if temp_rf {
+                        let _ = std::fs::remove_file(&rf);
+                    }
+                    let mut out: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+                        CliError::other(format!("parsing relay ready file {}: {e}", rf.display()))
+                    })?;
+                    if let Some(ref lp) = resolved_log {
+                        out["log_file"] = json!(lp);
+                    }
+                    let pid = out["pid"].as_u64().unwrap_or(u64::from(child.id()));
+                    let peer_id = out["peer_id"].as_str().unwrap_or("?").to_owned();
+                    let addrs: Vec<String> = out["multiaddrs"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let metrics_addr_str = out["metrics_addr"].as_str().map(str::to_owned);
+                    emit(json, &out, |_| {
+                        let mut s = format!(
+                            "Native Waku v2 relay listening in background (pid={pid}, cluster_id={cluster_id}, peer_id={peer_id})\n"
+                        );
+                        for a in &addrs {
+                            s.push_str(&format!("  {a}\n"));
+                        }
+                        if let Some(ref ma) = metrics_addr_str {
+                            s.push_str(&format!(
+                                "Metrics: http://{ma}/metrics (health: http://{ma}/healthz)\n"
+                            ));
+                        }
+                        if let Some(ref lp) = resolved_log {
+                            s.push_str(&format!("Log: {}\n", lp.display()));
+                        }
+                        s.push_str(&format!("Stop with: kill {pid}"));
+                        s
+                    });
+                    return Ok(exit::OK);
                 }
                 let (_relay_lock, node_key_hex, store_db_path) = if memory_only {
                     let key = match node_key_file {
@@ -1688,6 +2375,7 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 let addrs = relay.multiaddrs();
                 let metrics_addr_str = relay.metrics_addr().map(|a| a.to_string());
                 let mut out = json!({
+                    "pid": std::process::id(),
                     "peer_id": relay.peer_id().to_string(),
                     "cluster_id": cluster_id,
                     "multiaddrs": addrs,
@@ -1695,6 +2383,10 @@ async fn run(cli: Cli) -> CliResult<i32> {
                 });
                 if let Some(ref ma) = metrics_addr_str {
                     out["metrics_addr"] = json!(ma);
+                }
+                if let Some(ref rf) = ready_file {
+                    let payload = format!("{out}\n");
+                    write_ready_file_atomic(rf, &payload)?;
                 }
                 emit(json, &out, |_| {
                     let mut s = format!(

@@ -600,6 +600,7 @@ fn new_room_and_task_subcommands_have_help() {
         &["room", "read"],
         &["task"],
         &["task", "send"],
+        &["task", "wait"],
         &["task", "reply"],
         &["task", "list"],
     ];
@@ -609,4 +610,313 @@ fn new_room_and_task_subcommands_have_help() {
         let o = elipsis(t.path(), &a);
         assert!(o.status.success(), "{c:?} --help failed: {}", stderr(&o));
     }
+}
+
+#[tokio::test]
+async fn agent_ux_event_driven_wait_filters_auto_ack_reply_to_and_ready_file() {
+    let t = tempfile::tempdir().unwrap();
+    let ready_file = t.path().join("relay.json");
+    let mut relay = ChildGuard::new(
+        Command::new(BIN)
+            .args([
+                "-j",
+                "relay",
+                "serve",
+                "--listen",
+                "/ip4/127.0.0.1/tcp/0",
+                "--memory-only",
+                "--ready-file",
+                ready_file.to_str().unwrap(),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    let mut relay_json: Option<serde_json::Value> = None;
+    for _ in 0..200 {
+        if let Ok(raw) = std::fs::read_to_string(&ready_file) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                relay_json = Some(v);
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let relay_json = relay_json.expect("relay --ready-file should be written atomically");
+    assert!(relay_json["pid"].as_u64().unwrap_or(0) > 0);
+    let relay_maddr = relay_json["multiaddrs"][0].as_str().unwrap().to_owned();
+
+    let a = t.path().join("a");
+    let b = t.path().join("b");
+    let init_a = json_ok(&a, &["init", "--peer", &relay_maddr]);
+    let init_b = json_ok(&b, &["init", "--peer", &relay_maddr]);
+    // `init` directly includes invite_uri and verification_code (no extra `identity` call).
+    let inv_a = init_a["invite_uri"].as_str().unwrap().to_owned();
+    let code_a = init_a["verification_code"].as_str().unwrap().to_owned();
+    let inv_b = init_b["invite_uri"].as_str().unwrap().to_owned();
+    let code_b = init_b["verification_code"].as_str().unwrap().to_owned();
+    assert!(inv_a.starts_with("elipsis://contact/an2"));
+    assert_eq!(code_a.len(), 14);
+
+    let mut daemon_a = ChildGuard::new(
+        Command::new(BIN)
+            .args(["-d", a.to_str().unwrap(), "serve"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut daemon_b = ChildGuard::new(
+        Command::new(BIN)
+            .args(["-d", b.to_str().unwrap(), "serve"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+
+    // Compact `doctor --ready --wait 30 -q` returns `{"ready": true, ...}`.
+    let qa = json_ok(&a, &["doctor", "--ready", "--wait", "30", "-q"]);
+    let qb = json_ok(&b, &["doctor", "--ready", "--wait", "30", "-q"]);
+    assert_eq!(qa["ready"], true);
+    assert_eq!(qb["ready"], true);
+
+    json_ok(
+        &a,
+        &[
+            "contact",
+            "add",
+            &inv_b,
+            "--verify-code",
+            &code_b,
+            "--alias",
+            "bob",
+        ],
+    );
+    json_ok(
+        &b,
+        &[
+            "contact",
+            "add",
+            &inv_a,
+            "--verify-code",
+            &code_a,
+            "--alias",
+            "alice",
+        ],
+    );
+
+    // 1. Event-driven `inbox --unread --sender alice --type message --wait 15 --ack` + `send --reply-to`.
+    let b_wait = b.clone();
+    let waiter = tokio::task::spawn_blocking(move || {
+        json_ok(
+            &b_wait,
+            &[
+                "inbox", "--unread", "--sender", "alice", "--type", "message", "--wait", "15",
+                "--ack",
+            ],
+        )
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let sent = json_ok(&a, &["send", "bob", "hello event-driven", "--wait", "15"]);
+    assert_eq!(sent["state"], "delivered");
+    let got = waiter.await.unwrap();
+    let rec = &got["records"][0];
+    assert_eq!(rec["body"], "hello event-driven");
+    assert_eq!(rec["sender_alias"], "alice");
+    assert_eq!(rec["acknowledged"], true);
+    let orig_mid = rec["message_id"].as_str().unwrap().to_owned();
+    let orig_conv = rec["conversation_id"].as_str().unwrap().to_owned();
+
+    // Unread inbox on B should now be empty (auto-acked by `--ack`).
+    assert!(json_ok(&b, &["inbox", "--unread"])["records"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    // B replies with `--reply-to`, preserving conversation_id + correlation_id!
+    let a_wait = a.clone();
+    let a_waiter = tokio::task::spawn_blocking(move || {
+        json_ok(
+            &a_wait,
+            &[
+                "inbox", "--unread", "--sender", "bob", "--type", "message", "--wait", "15",
+                "--ack",
+            ],
+        )
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let rep = json_ok(
+        &b,
+        &[
+            "send",
+            "alice",
+            "threaded reply",
+            "--reply-to",
+            &orig_mid,
+            "--wait",
+            "15",
+        ],
+    );
+    assert_eq!(rep["state"], "delivered");
+    let a_got = a_waiter.await.unwrap();
+    assert_eq!(a_got["records"][0]["conversation_id"], orig_conv);
+    assert_eq!(a_got["records"][0]["correlation_id"], orig_mid);
+    assert_eq!(a_got["records"][0]["sender_alias"], "bob");
+
+    // 2. Event-driven `task wait` + `task reply --wait` (auto-acks request) + `task send --wait-result` (auto-acks result).
+    let b_task = b.clone();
+    let worker = tokio::task::spawn_blocking(move || {
+        let req = json_ok(&b_task, &["task", "wait", "15", "--sender", "alice"]);
+        assert_eq!(req["peer_alias"], "alice");
+        let req_id = req["request_message_id"].as_str().unwrap();
+        let rep = json_ok(
+            &b_task,
+            &[
+                "task", "reply", req_id, "42", "--status", "ok", "--wait", "15",
+            ],
+        );
+        assert_eq!(rep["state"], "delivered");
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let res = json_ok(
+        &a,
+        &[
+            "task",
+            "send",
+            "bob",
+            "compute answer",
+            "--wait-result",
+            "15",
+        ],
+    );
+    worker.await.unwrap();
+    assert_eq!(res["status"], "ok");
+    assert_eq!(res["body"], "42");
+    assert_eq!(res["sender_alias"], "bob");
+    assert_eq!(res["acknowledged"], true);
+
+    // Neither A nor B should have leftover unread task messages!
+    assert!(json_ok(&a, &["inbox", "--unread"])["records"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(json_ok(&b, &["inbox", "--unread"])["records"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    daemon_a.stop();
+    daemon_b.stop();
+    relay.stop();
+}
+
+struct PidGuard(u32);
+impl Drop for PidGuard {
+    fn drop(&mut self) {
+        let _ = Command::new("kill")
+            .args(["-TERM", &self.0.to_string()])
+            .status();
+    }
+}
+
+#[tokio::test]
+async fn background_relay_and_daemon_lifecycle_and_room_read_peer_alias() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a");
+    let b = tmp.path().join("b");
+    let uninit = tmp.path().join("uninit");
+
+    // 0. `serve --background` on an uninitialized dir fails cleanly with exit 4.
+    let bad = elipsis(&uninit, &["serve", "--background"]);
+    assert_eq!(bad.status.code(), Some(4), "stderr={}", stderr(&bad));
+
+    // 1. Start relay in background (`--background`): returns startup JSON once listening.
+    let relay_out = Command::new(BIN)
+        .args([
+            "-j",
+            "relay",
+            "serve",
+            "--background",
+            "--listen",
+            "/ip4/127.0.0.1/tcp/0",
+            "--memory-only",
+        ])
+        .output()
+        .expect("run relay serve --background");
+    assert!(
+        relay_out.status.success(),
+        "relay --background failed: {}",
+        stderr(&relay_out)
+    );
+    let relay_json: Value = serde_json::from_slice(&relay_out.stdout).expect("relay json");
+    let relay_pid = relay_json["pid"].as_u64().expect("relay pid") as u32;
+    let _relay_guard = PidGuard(relay_pid);
+    let relay_addr = relay_json["multiaddrs"][0]
+        .as_str()
+        .expect("relay multiaddr")
+        .to_owned();
+
+    // 2. Init A & B and start both with `serve --background` (waits until ready automatically).
+    let init_a = json_ok(&a, &["init", "--peer", &relay_addr]);
+    let init_b = json_ok(&b, &["init", "--peer", &relay_addr]);
+
+    let serve_a = json_ok(&a, &["serve", "--background"]);
+    assert_eq!(serve_a["started"], true);
+    assert_eq!(serve_a["ready"], true);
+    assert!(serve_a["pid"].as_u64().unwrap_or(0) > 0);
+    assert!(Path::new(serve_a["log_file"].as_str().unwrap()).exists());
+
+    let serve_b = json_ok(&b, &["serve", "--background"]);
+    assert_eq!(serve_b["started"], true);
+    assert_eq!(serve_b["ready"], true);
+
+    // 3. Exchange invites and verify `room read` includes `peer_alias` on both sides.
+    json_ok(
+        &a,
+        &[
+            "contact",
+            "add",
+            init_b["invite_uri"].as_str().unwrap(),
+            "--verify-code",
+            init_b["verification_code"].as_str().unwrap(),
+            "--alias",
+            "bob",
+        ],
+    );
+    json_ok(
+        &b,
+        &[
+            "contact",
+            "add",
+            init_a["invite_uri"].as_str().unwrap(),
+            "--verify-code",
+            init_a["verification_code"].as_str().unwrap(),
+            "--alias",
+            "alice",
+        ],
+    );
+
+    json_ok(
+        &a,
+        &["room", "create", "Ops", "--id", "ops", "--member", "bob"],
+    );
+    let sent = json_ok(&a, &["room", "send", "ops", "room ping", "--wait", "15"]);
+    assert_eq!(sent["deliveries"][0]["status"], "delivered");
+
+    let a_room = json_ok(&a, &["room", "read", "ops"]);
+    assert_eq!(a_room["entries"][0]["peer_alias"], "bob");
+
+    // Bob didn't even need `room create` locally to read the received room timeline.
+    let b_room = json_ok(&b, &["room", "read", "ops"]);
+    assert_eq!(b_room["entries"][0]["peer_alias"], "alice");
+    assert_eq!(b_room["entries"][0]["body"], "room ping");
+
+    // 4. Clean shutdown via `elipsis stop`.
+    let stop_a = json_ok(&a, &["stop"]);
+    assert_eq!(stop_a["stopped"], true);
+    let stop_b = json_ok(&b, &["stop"]);
+    assert_eq!(stop_b["stopped"], true);
 }

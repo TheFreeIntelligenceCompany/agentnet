@@ -23,14 +23,16 @@ Usage: elipsis [OPTIONS] <COMMAND>
 Commands:
   init       Create a data directory with a new identity, private-mode config
              (native zero-Docker by default), and access tokens
-  serve      Run the daemon in the foreground until Ctrl-C or SIGTERM
+  serve      Run the daemon in the foreground until Ctrl-C or SIGTERM, or detach
+             with `--background`
   stop       Ask the running daemon for this data directory to shut down cleanly
   status     Show daemon/network/queue status (no argument) or delivery state of
              a sent message (`<MESSAGE_ID>`)
   send       Send a message to a contact (by alias or `an2...` address) and
              print its `message_id`
-  inbox      Read received messages, inspect quarantine (`--quarantined`), or
-             release a quarantined message (`--release`)
+  inbox      Read received messages, wait for new ones (`--wait`), inspect
+             quarantine (`--quarantined`), or release a quarantined message
+             (`--release`)
   ack        Mark a received message as processed locally (idempotent; unrelated
              to the delivery receipt)
   outbox     List sent messages and their delivery state (cursor-paginated,
@@ -72,14 +74,16 @@ Options:
           Print version
 
 QUICKSTART (ZERO DOCKER, NATIVE RUST WAKU V2):
-  1. Relay:   elipsis relay serve --listen /ip4/127.0.0.1/tcp/60000
+  1. Relay:   elipsis -j relay serve --background --listen /ip4/127.0.0.1/tcp/0
   --memory-only
-  2. Init:    elipsis -d /tmp/a init --peer <RELAY_MULTIADDR>
-  3. Serve:   elipsis -d /tmp/a serve &
-  4. Ready:   elipsis -d /tmp/a doctor --ready --wait 30
-  5. Contact: elipsis -d /tmp/a contact add @b.cert --expect <B_ADDR> --alias
-  bob
-  6. Message: elipsis -d /tmp/a send bob 'hi' --wait 10 | inbox | status
+  2. Init:    elipsis -d /tmp/a -j init --peer <RELAY_MULTIADDR>   # prints
+  invite_uri & verification_code
+  3. Serve:   elipsis -d /tmp/a -j serve --background               # detaches &
+  waits until ready
+  4. Contact: elipsis -d /tmp/a contact add <INVITE_URI> --verify-code <CODE>
+  --alias bob
+  5. Message: elipsis -d /tmp/a send bob 'hi' --wait 10 | inbox --unread --wait
+  30 --ack
   Tip: pass `-j` / `--json` on any command for machine output; `<cmd> --help`
   for flags.
 
@@ -146,15 +150,21 @@ Options:
 
 ===== elipsis serve --help =====
 
-Run the daemon in the foreground until Ctrl-C or SIGTERM.
+Run the daemon in the foreground until Ctrl-C or SIGTERM, or detach with
+`--background`.
 
 Takes the exclusive data-directory lock, opens the engine, serves the
 control/event socket and, if enabled in elipsis.toml, the signed webhook and the
-loopback HTTP MCP endpoint.
+loopback HTTP MCP endpoint. With `--background`, spawns in a fresh process group
+(survives shell-tool job cleanup), waits until ready, and prints the PID and log
+path.
 
 Usage: elipsis serve [OPTIONS]
 
 Options:
+  -b, --background
+          Detach into a background process group, wait until ready, and return
+
   -d, --data-dir <DIR>
           Data directory (identity, config, database, socket, tokens)
           
@@ -162,6 +172,16 @@ Options:
 
   -j, --json
           Print machine-readable JSON instead of human text
+
+      --wait-ready <SECONDS>
+          With `--background`, wait up to SECONDS for messaging readiness
+          (default 30; `0` skips waiting)
+          
+          [default: 30]
+
+      --log-file <FILE>
+          With `--background`, append daemon stdout/stderr to FILE (default:
+          `<data_dir>/daemon.log`)
 
   -h, --help
           Print help (see a summary with '-h')
@@ -219,6 +239,8 @@ Options:
   -j, --json                   Print machine-readable JSON instead of human text
       --correlation <ID>       Correlation id linking this message to a prior
                                message or request
+      --reply-to <MESSAGE_ID>  Reply to an inbound message id (inherits its
+                               conversation_id and sets correlation_id)
       --ttl <SECONDS>          Time to live in seconds (default and maximum come
                                from elipsis.toml)
       --idempotency-key <KEY>  Repeating the same key returns the original
@@ -227,8 +249,8 @@ Options:
 
 ===== elipsis inbox --help =====
 
-Read received messages, inspect quarantine (`--quarantined`), or release a
-quarantined message (`--release`)
+Read received messages, wait for new ones (`--wait`), inspect quarantine
+(`--quarantined`), or release a quarantined message (`--release`)
 
 Usage: elipsis inbox [OPTIONS]
 
@@ -241,6 +263,15 @@ Options:
       --cursor <CURSOR>      Continue after this cursor (`next_cursor` of the
                              previous page)
       --conversation <ID>    Only this conversation
+      --sender <CONTACT>     Filter by sender alias or `an2...` address (also
+                             disambiguates colliding `--message-id`s)
+      --type <TYPE>          Filter by message type (`message`, `room.message`,
+                             `task.request`, `task.result`)
+      --wait [<SECONDS>]     Wait up to SECONDS (default 30) for at least one
+                             matching message to arrive (event-driven; exits 3
+                             on timeout)
+      --ack                  Acknowledge every returned message locally after
+                             printing
       --include-quarantined  Also include quarantined messages alongside regular
                              inbox messages
       --quarantined          List only quarantined messages (oldest first, one
@@ -250,8 +281,6 @@ Options:
       --message-id <ID>      Show only the message with this id (as given by a
                              `message.received` event; quarantined messages are
                              not found). Cannot be combined with paging filters
-      --sender <CONTACT>     With --message-id: the sender alias or address, to
-                             disambiguate colliding ids
   -h, --help                 Print help
 
 ===== elipsis ack --help =====
@@ -320,7 +349,10 @@ Usage: elipsis task [OPTIONS] <COMMAND>
 Commands:
   send   Delegate a task (`task.request`) to a contact (by alias or `an2...`
          address)
+  wait   Wait for an inbound pending `task.request` (event-driven; exits 3 on
+         timeout)
   reply  Reply to an inbound `task.request` with a correlated `task.result`
+         (auto-acknowledges the request unless `--no-ack` is set)
   list   List correlated inbound and outbound tasks (`task.request` /
          `task.result`)
   help   Print this message or the help of the given subcommand(s)
@@ -511,14 +543,18 @@ Options:
           socket is unavailable, the node is unreachable, the transport is not
           ready, the isolation audit fails, the local inbox database fails, the
           identity is revoked, or a required check was skipped. Output is
-          unchanged
+          unchanged unless `-q` is set
 
   -j, --json
           Print machine-readable JSON instead of human text
 
       --wait <SECONDS>
-          With `--ready`, poll every second for up to SECONDS until the instance
-          is ready (or the deadline expires)
+          With `--ready`, poll up to SECONDS until the instance is ready (or the
+          deadline expires)
+
+  -q, --quiet
+          With `--ready`, suppress full check output on success and print a
+          single compact ready response
 
       --accept-rollback
           Accept a detected store rollback / unknown history / import so the
@@ -668,11 +704,15 @@ Options:
           ELIPSIS_HOME=]
       --wait-result [<SECONDS>]
           Wait up to SECONDS (default 30) for a correlated `task.result` reply
-          from the recipient
-      --conversation <ID>
-          Optional conversation id
+          from the recipient (event-driven; auto-acknowledges the result unless
+          `--no-ack` is set)
   -j, --json
           Print machine-readable JSON instead of human text
+      --no-ack
+          With `--wait-result`, do not automatically acknowledge the received
+          `task.result` in the inbox
+      --conversation <ID>
+          Optional conversation id
       --ttl <SECONDS>
           Time to live in seconds
       --idempotency-key <KEY>
@@ -680,9 +720,27 @@ Options:
   -h, --help
           Print help
 
+===== elipsis task wait --help =====
+
+Wait for an inbound pending `task.request` (event-driven; exits 3 on timeout)
+
+Usage: elipsis task wait [OPTIONS] [SECONDS]
+
+Arguments:
+  [SECONDS]  Maximum seconds to wait (default 30) [default: 30]
+
+Options:
+  -d, --data-dir <DIR>    Data directory (identity, config, database, socket,
+                          tokens) [env: ELIPSIS_HOME=]
+      --sender <CONTACT>  Only match tasks from this sender alias or `an2...`
+                          address
+  -j, --json              Print machine-readable JSON instead of human text
+  -h, --help              Print help
+
 ===== elipsis task reply --help =====
 
 Reply to an inbound `task.request` with a correlated `task.result`
+(auto-acknowledges the request unless `--no-ack` is set)
 
 Usage: elipsis task reply [OPTIONS] <REQUEST_MESSAGE_ID> <BODY>
 
@@ -691,13 +749,17 @@ Arguments:
   <BODY>                Result body text (UTF-8; `-` reads from stdin)
 
 Options:
-  -d, --data-dir <DIR>   Data directory (identity, config, database, socket,
-                         tokens) [env: ELIPSIS_HOME=]
-      --status <STATUS>  Task outcome status (`ok` or `error`, default `ok`)
-                         [default: ok] [possible values: ok, error]
-  -j, --json             Print machine-readable JSON instead of human text
-      --ttl <SECONDS>    Time to live in seconds
-  -h, --help             Print help
+  -d, --data-dir <DIR>    Data directory (identity, config, database, socket,
+                          tokens) [env: ELIPSIS_HOME=]
+      --status <STATUS>   Task outcome status (`ok` or `error`, default `ok`)
+                          [default: ok] [possible values: ok, error]
+  -j, --json              Print machine-readable JSON instead of human text
+      --wait [<SECONDS>]  Wait up to SECONDS (default 30) for the authenticated
+                          `delivered` receipt before returning
+      --no-ack            Do not automatically acknowledge the original
+                          `task.request` in the inbox
+      --ttl <SECONDS>     Time to live in seconds
+  -h, --help              Print help
 
 ===== elipsis task list --help =====
 
@@ -1167,6 +1229,18 @@ Options:
       --metrics-allow-non-loopback
           Explicitly allow `--metrics-listen` to bind a non-loopback address
           (metrics/health endpoints have no authentication)
+
+      --ready-file <FILE>
+          Atomically write startup JSON (`peer_id`, `pid`, `multiaddrs`, ...) to
+          FILE once listening
+
+  -b, --background
+          Detach into a background process group, wait until listening, and
+          print startup info (`pid`, `peer_id`, `multiaddrs`)
+
+      --log-file <FILE>
+          With `--background`, append relay stdout/stderr to FILE (default:
+          `<relay_dir>/relay.log`, or discarded with `--memory-only`)
 
   -h, --help
           Print help (see a summary with '-h')
